@@ -112,7 +112,7 @@ stays click-through in frozen mode too, so element lookup still reaches the app.
 | Mouse hook | Swallows and forwards input during capture | Never waits for anything |
 | Watchdog | Ends the process when capture mode is stuck | Never logs or waits first |
 | Detection | Owns the UI Automation client | Answers only the newest cursor point |
-| Storage (milestone 3) | Encodes the PNG and writes the library | Never delays the clipboard copy |
+| Storage (milestone 4) | Encodes the PNG and writes the library | Never delays the clipboard copy |
 
 The mouse hook thread exists only during capture, plus up to 3 s after it when
 a swallowed button is still held: it then swallows only that button's release,

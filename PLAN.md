@@ -8,6 +8,11 @@ Chosen by the owner on 2026-12-17.
 
 - Highlight the window, pane or control under the cursor, and click to capture.
 - Drag a region, with a magnifier, crosshair, pixel coordinates and size.
+- Move the pointer with the arrow keys, one pixel at a time or ten with Shift,
+  also in the middle of a drag. Enter acts as the mouse button, so a capture can
+  be finished without the mouse.
+- Optionally adjust a dragged region before it is copied: nudge its edges, then
+  press Enter. Off by default, because it adds a step to every capture.
 - Delayed capture, for menus.
 - Repeat the last region with one hotkey.
 - Scrolling capture: you scroll by hand while capta stitches the frames.
@@ -46,6 +51,8 @@ start from the tray menu or a key pressed during capture.
 **Settings**
 
 - Choose whether the screen freezes or stays live during a capture.
+- Choose whether a dragged region can be adjusted before it is copied.
+- Length of the capture delay.
 
 **Left out:** video and GIF recording, OCR, automatic export to a folder of the
 owner's choice, saved tool styles, and pinning captures on screen.
@@ -82,6 +89,10 @@ owner's choice, saved tool styles, and pinning captures on screen.
   designed to carry an editor or more capture modes. It stays in `reference/`.
 - **Ctrl+Alt+F12 during development,** because Snagit still owns Print Screen.
   Move to Print Screen when capta replaces it.
+- **Capture controls come before the editor,** including repeat and delay. They
+  build on the capture code, the editor does not depend on them, and the owner
+  uses capture every day meanwhile. Scrolling capture stays last, because it is
+  hard and the owner is content to wait for it.
 - **Elastic License 2.0,** as in `xllock`.
 - **Settings live in a file,** `%LOCALAPPDATA%\capta\settings.toml`, opened from
   the tray menu and read when each capture starts. A settings window can come
@@ -119,7 +130,7 @@ owner's choice, saved tool styles, and pinning captures on screen.
 
 | Part | Choice |
 | --- | --- |
-| Language | Rust. `eframe` 0.38 needs 1.95 or newer, so raise the 1.92 pin at milestone 3. |
+| Language | Rust. `eframe` 0.38 needs 1.95 or newer, so raise the 1.92 pin at milestone 4. |
 | Tray, hotkeys, overlay, hook, detection, clipboard, preview | `windows` 0.101, called directly with no helper crates |
 | Editor and library window | `eframe`/`egui` 0.38, in its own process |
 | Library index | `rusqlite` 0.44 with bundled SQLite |
@@ -139,13 +150,16 @@ Each one leaves a usable app.
 2. **Highlighting.** Done on 2026-12-17. Element detection through UI
    Automation with child-window and window fallbacks, wheel steps out to the
    screen, click to take the highlight, in both frozen and live mode.
-3. **Editor.** Start with a small egui test of Korean typing, startup time and
+3. **Capture controls.** Arrow keys and Enter, the setting to adjust a region
+   before copying, repeat the last region, and delayed capture. Also try to
+   shorten the 160-390 ms between the hotkey and the frozen picture, because
+   short-lived tooltips can be missed.
+4. **Editor.** Start with a small egui test of Korean typing, startup time and
    memory. Then store captures on disk, the preview, the editor process, arrows,
    boxes, highlighter, text, step numbers, redaction, crop, undo, copy, save, and
    opening existing images.
-4. **Library.** Recent strip, grid by day, search, reopening with edits, size
+5. **Library.** Recent strip, grid by day, search, reopening with edits, size
    warning, and the trash with restore and empty.
-5. **Delay and repeat.**
 6. **Finishing touches.** Cut-out, resize, border, shadow, combining captures.
 7. **Scrolling capture.** Last, because it is the hardest.
 
@@ -153,11 +167,11 @@ Each one leaves a usable app.
 
 | Question | Decide by | Notes |
 | --- | --- | --- |
-| Does the 20 MB memory target mean the working set or private memory? | Milestone 3 | UI Automation brought the idle working set to about 20 MB and 25-40 MB after captures, mostly shared Windows libraries. Private memory stayed at 2-5 MB. See Targets. |
-| Does egui hold up for Korean typing? | Milestone 3, before building on it | Its Windows IME support improved in 2026 but has open bugs. If it fails, compare `windows-reactor` and Direct2D. |
-| What draws annotations? | Milestone 3 | Screen and export must match. Proposed: Direct2D draws them into a bitmap, and egui only shows it. |
-| Size limit and day count? | Milestone 4 | Proposed defaults: warn at 5 GB, offer 30 days. Both adjustable. |
-| Which keys start delay and scrolling during a capture? | Milestone 5 | |
+| Does the 20 MB memory target mean the working set or private memory? | Milestone 4 | UI Automation brought the idle working set to about 20 MB and 25-40 MB after captures, mostly shared Windows libraries. Private memory stayed at 2-5 MB. See Targets. |
+| Does egui hold up for Korean typing? | Milestone 4, before building on it | Its Windows IME support improved in 2026 but has open bugs. If it fails, compare `windows-reactor` and Direct2D. |
+| What draws annotations? | Milestone 4 | Screen and export must match. Proposed: Direct2D draws them into a bitmap, and egui only shows it. |
+| Size limit and day count? | Milestone 5 | Proposed defaults: warn at 5 GB, offer 30 days. Both adjustable. |
+| Which key starts scrolling during a capture? | Milestone 7 | |
 | Keep the name capta? | Before a public release | A Rust audio crate already uses it on crates.io. Products and trademarks have not been checked. |
 
 ## Targets
@@ -183,6 +197,5 @@ Guesses to test against, not measurements:
 
 ## Next step
 
-Start milestone 3 with the small egui test of Korean typing, startup time and
-memory, after raising the Rust pin to 1.95. Settle the memory question above
-at the same time, since the editor process will be measured the same way.
+Start milestone 3. Arrow keys and Enter come first, then repeat and delay, then
+adjusting a region, and the freeze timing last.
