@@ -83,6 +83,27 @@ owner's choice, saved tool styles, and pinning captures on screen.
 - **Ctrl+Alt+F12 during development,** because Snagit still owns Print Screen.
   Move to Print Screen when capta replaces it.
 - **Elastic License 2.0,** as in `xllock`.
+- **Settings live in a file,** `%LOCALAPPDATA%\capta\settings.toml`, opened from
+  the tray menu and read when each capture starts. A settings window can come
+  once there are enough settings to need one. A mistake in the file is shown
+  once as a notification, and the capture uses the defaults.
+- **The overlay is drawn with GDI and plain memory, not Direct2D.** Measured
+  in milestone 1 on the owner's PC (two monitors, 1920 x 2280 desktop, other
+  programs using about half the CPU): painting and pushing one frame with the
+  magnifier took a median of 4-9 ms and a 95th percentile of 5-18 ms. In live
+  mode the 15 x 15 screen copy for the magnifier costs more, a median of 6-10
+  ms per mouse move, and Direct2D would not change that.
+- **Screens are copied with `BitBlt`,** without `CAPTUREBLT`, which is not
+  needed for menus and tooltips with the compositor on and can make the pointer
+  flicker. Copying the whole desktop took 90-270 ms, so frozen mode shows the
+  overlay first and copies the screen right after. The overlay is excluded
+  from screen copies, so it never appears in the copy. Windows Graphics
+  Capture stays unused unless HDR screens or protected windows turn out to
+  need it; neither has been tried.
+- **The pointer, when included, is drawn as it was when the capture started,**
+  in both modes, because during the capture it is over the overlay.
+- **A click without a drag does nothing yet** and the capture carries on.
+  Milestone 2 makes it take the highlighted element.
 
 ## Tech stack
 
@@ -102,9 +123,9 @@ that first uses it.
 
 Each one leaves a usable app.
 
-1. **Region capture.** Tray icon, main hotkey, overlay, drag with magnifier, copy
-   to the clipboard, Esc to cancel, and the settings for freeze or live and for
-   the mouse cursor.
+1. **Region capture.** Done on 2026-12-17. Tray icon, main hotkey, overlay, drag
+   with magnifier, copy to the clipboard, Esc to cancel, and the settings for
+   freeze or live and for the mouse cursor.
 2. **Highlighting.** Element detection and wheel steps, at least as good as the
    prototype.
 3. **Editor.** Start with a small egui test of Korean typing, startup time and
@@ -121,9 +142,6 @@ Each one leaves a usable app.
 
 | Question | Decide by | Notes |
 | --- | --- | --- |
-| Edit settings in a file or a window? | Milestone 1 | Proposed: a small settings file opened from the tray menu, and a window once there are enough settings to need one. |
-| Draw the overlay with GDI or Direct2D? | Milestone 1 | GDI painting took about 3-7 ms per highlight change in the prototype. The magnifier repaints on every mouse move, so measure that first. |
-| Copy the screen with `BitBlt` or Windows Graphics Capture? | Milestone 1 | `BitBlt` worked in the prototype. HDR screens and protected windows are untested. |
 | Is detection fast enough on a busy PC? | Milestone 2 | See the timings in [docs/ui-detection.md](docs/ui-detection.md). |
 | Does egui hold up for Korean typing? | Milestone 3, before building on it | Its Windows IME support improved in 2026 but has open bugs. If it fails, compare `windows-reactor` and Direct2D. |
 | What draws annotations? | Milestone 3 | Screen and export must match. Proposed: Direct2D draws them into a bitmap, and egui only shows it. |
@@ -135,12 +153,15 @@ Each one leaves a usable app.
 
 Guesses to test against, not measurements:
 
-- Hotkey to visible overlay: under 100 ms.
+- Hotkey to visible overlay: under 100 ms. Milestone 1 measured 24-98 ms, and
+  frozen mode had its picture 160-390 ms after the hotkey.
 - Memory while idle in the tray, with the editor closed: under 20 MB.
+  Milestone 1 measured a working set of 11-12 MB, of which about 1.4 MB is
+  private.
 - Preview click to usable editor: under 500 ms.
 
 ## Next step
 
-Start milestone 1. Build tray, hotkey, overlay, drag and copy as one thin path
-in live mode, which the prototype already shows working. Then add frozen mode
-and its setting, and the magnifier last.
+Start milestone 2: element highlighting and wheel steps. Port detection from
+the prototype as [ARCHITECTURE.md](ARCHITECTURE.md) describes, and decide what
+a click without a drag takes when no element answers in time.

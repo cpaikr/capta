@@ -7,8 +7,10 @@ under the cursor. Scroll the wheel to widen the selection, click to copy it,
 and mark it up in a quick editor if needed. Past captures stay in a searchable
 library on your PC.
 
-**Status:** scaffold only. The app does nothing yet. A separate prototype in
-[`reference/`](reference/README.md) shows the highlighting and copying working.
+**Status:** region capture works (milestone 1 of [PLAN.md](PLAN.md)):
+Ctrl+Alt+F12 or the tray icon, drag a region, and it is on the clipboard.
+Highlighting, the editor and the library are not built yet. A separate
+prototype in [`reference/`](reference/README.md) shows highlighting working.
 
 ## Why another screenshot tool
 
@@ -23,13 +25,16 @@ Needs Windows 11 and Rust with the MSVC toolchain. `rust-toolchain.toml` pins
 the version.
 
 ```powershell
-cargo run
+cargo run --release
 ```
+
+capta then sits in the notification area. Its settings file and log are in
+`%LOCALAPPDATA%\capta`; the tray menu opens the settings file.
 
 ## Documents
 
 - [PLAN.md](PLAN.md): scope, decisions, milestones and the next step
-- [ARCHITECTURE.md](ARCHITECTURE.md): intended structure
+- [ARCHITECTURE.md](ARCHITECTURE.md): structure, built and intended
 - [docs/ui-detection.md](docs/ui-detection.md): what the prototype proved and measured
 - [AGENTS.md](AGENTS.md): working rules for this repository
 
