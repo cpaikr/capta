@@ -1,0 +1,232 @@
+//! Monitors, copying screen pixels, and the mouse pointer.
+
+use capta_core::geom::{Point, Rect};
+use capta_core::image::Image;
+use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
+    DeleteObject, GdiFlush, GetDC, GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromPoint, ReleaseDC, SRCCOPY, SelectObject,
+};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CURSOR_SHOWING, CURSORINFO, CopyIcon, DI_NORMAL, DestroyIcon, DrawIconEx, GetCursorInfo, GetCursorPos, GetIconInfo,
+    GetSystemMetrics, HICON, ICONINFO, SM_CXDRAG, SM_CXVIRTUALSCREEN, SM_CYDRAG, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN,
+};
+use windows::core::{Error, Result};
+
+/// The rectangle around every monitor, in physical pixels.
+pub fn virtual_desktop() -> Rect {
+    // SAFETY: GetSystemMetrics has no preconditions.
+    unsafe {
+        let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        Rect::at(Point::new(x, y), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN))
+    }
+}
+
+/// The monitor nearest to `p`, and its effective DPI.
+pub fn monitor_at(p: Point) -> (Rect, u32) {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>().try_into().unwrap_or(0), ..Default::default() };
+    // SAFETY: valid out pointers; MONITOR_DEFAULTTONEAREST always gives a monitor.
+    unsafe {
+        let monitor = MonitorFromPoint(POINT { x: p.x, y: p.y }, MONITOR_DEFAULTTONEAREST);
+        let (mut dpi, mut unused) = (96, 96);
+        if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi, &raw mut unused).is_err() {
+            dpi = 96;
+        }
+        if GetMonitorInfoW(monitor, &raw mut info).as_bool() {
+            (rect_from(info.rcMonitor), dpi)
+        } else {
+            (virtual_desktop(), dpi)
+        }
+    }
+}
+
+pub fn cursor_pos() -> Point {
+    let mut p = POINT::default();
+    // SAFETY: valid out pointer. On failure the point stays at the origin.
+    unsafe {
+        let _ = GetCursorPos(&raw mut p);
+    }
+    Point::new(p.x, p.y)
+}
+
+/// How far the mouse must move with the button down before it counts as a
+/// drag, as set in Windows.
+pub fn drag_threshold() -> i32 {
+    // SAFETY: GetSystemMetrics has no preconditions.
+    unsafe { GetSystemMetrics(SM_CXDRAG).max(GetSystemMetrics(SM_CYDRAG)) }
+}
+
+fn rect_from(r: RECT) -> Rect {
+    Rect::new(r.left, r.top, r.right, r.bottom)
+}
+
+/// A 32-bit top-down DIB section selected into its own memory DC. The pixels
+/// can be read and written directly once `GdiFlush` has run.
+pub struct Dib {
+    pub dc: HDC,
+    bitmap: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u32,
+    width: i32,
+    height: i32,
+}
+
+impl Dib {
+    pub fn new(width: i32, height: i32) -> Result<Dib> {
+        if width <= 0 || height <= 0 {
+            return Err(Error::empty());
+        }
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>().try_into().unwrap_or(0),
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // SAFETY: every handle is checked, and released below or in Drop.
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            if dc.is_invalid() {
+                return Err(Error::from_thread());
+            }
+            let mut bits = std::ptr::null_mut();
+            let bitmap = match CreateDIBSection(Some(dc), &raw const info, DIB_RGB_COLORS, &raw mut bits, None, 0) {
+                Ok(b) if !bits.is_null() => b,
+                Ok(b) => {
+                    let _ = DeleteObject(b.into());
+                    let _ = DeleteDC(dc);
+                    return Err(Error::empty());
+                }
+                Err(e) => {
+                    let _ = DeleteDC(dc);
+                    return Err(e);
+                }
+            };
+            let old = SelectObject(dc, bitmap.into());
+            Ok(Dib { dc, bitmap, old, bits: bits.cast(), width, height })
+        }
+    }
+
+    pub fn width(&self) -> i32 {
+        self.width
+    }
+
+    pub fn height(&self) -> i32 {
+        self.height
+    }
+
+    /// The pixels, after waiting for GDI to finish drawing into them.
+    pub fn pixels(&mut self) -> &mut [u32] {
+        let len = usize::try_from(self.width).unwrap_or(0) * usize::try_from(self.height).unwrap_or(0);
+        // SAFETY: the DIB section holds width * height pixels and stays alive
+        // and selected while `self` does; GdiFlush makes GDI's writes visible,
+        // and `&mut self` keeps any other access out.
+        unsafe {
+            let _ = GdiFlush();
+            std::slice::from_raw_parts_mut(self.bits, len)
+        }
+    }
+
+    pub fn snapshot(&mut self) -> Option<Image> {
+        let (width, height) = (self.width, self.height);
+        Image::from_pixels(width, height, self.pixels().to_vec())
+    }
+}
+
+impl Drop for Dib {
+    fn drop(&mut self) {
+        // SAFETY: deselect before deleting, as GDI requires.
+        unsafe {
+            SelectObject(self.dc, self.old);
+            let _ = DeleteObject(self.bitmap.into());
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
+
+/// Copy `area` of the screen. Windows excluded from capture, such as the
+/// overlay, are left out. `CAPTUREBLT` is not used: with the compositor on,
+/// layered windows such as menus and tooltips are copied without it, and it
+/// can make the pointer flicker.
+pub fn copy(area: Rect) -> Result<Image> {
+    let mut dib = Dib::new(area.width(), area.height())?;
+    // SAFETY: the screen DC is released on every path.
+    let copied = unsafe {
+        let screen = GetDC(None);
+        let result = BitBlt(dib.dc, 0, 0, area.width(), area.height(), Some(screen), area.left, area.top, SRCCOPY);
+        ReleaseDC(None, screen);
+        result
+    };
+    copied?;
+    let mut image = dib.snapshot().ok_or_else(Error::empty)?;
+    image.make_opaque();
+    Ok(image)
+}
+
+/// The mouse pointer as it looked when a capture started.
+pub struct Pointer {
+    icon: HICON,
+    /// Where the pointer image's top-left corner goes on the desktop.
+    at: Point,
+}
+
+impl Pointer {
+    /// `None` when the pointer is hidden, for example while typing.
+    pub fn take() -> Option<Pointer> {
+        let mut info = CURSORINFO { cbSize: size_of::<CURSORINFO>().try_into().unwrap_or(0), ..Default::default() };
+        // SAFETY: valid out pointers. The copied icon is destroyed in Drop, and
+        // GetIconInfo's bitmaps are deleted here.
+        unsafe {
+            GetCursorInfo(&raw mut info).ok()?;
+            if info.flags != CURSOR_SHOWING || info.hCursor.is_invalid() {
+                return None;
+            }
+            let icon = CopyIcon(HICON(info.hCursor.0)).ok()?;
+            let mut icon_info = ICONINFO::default();
+            let hotspot = if GetIconInfo(icon, &raw mut icon_info).is_ok() {
+                let _ = DeleteObject(icon_info.hbmMask.into());
+                if !icon_info.hbmColor.is_invalid() {
+                    let _ = DeleteObject(icon_info.hbmColor.into());
+                }
+                Point::new(
+                    i32::try_from(icon_info.xHotspot).unwrap_or(0),
+                    i32::try_from(icon_info.yHotspot).unwrap_or(0),
+                )
+            } else {
+                Point::default()
+            };
+            Some(Pointer { icon, at: Point::new(info.ptScreenPos.x - hotspot.x, info.ptScreenPos.y - hotspot.y) })
+        }
+    }
+
+    /// Draw the pointer into `image`, which shows the desktop from `origin`.
+    pub fn draw_into(&self, image: &mut Image, origin: Point) -> Result<()> {
+        let mut dib = Dib::new(image.width(), image.height())?;
+        dib.pixels().copy_from_slice(image.pixels());
+        // SAFETY: drawing into our own DIB with an icon we own.
+        unsafe {
+            DrawIconEx(dib.dc, self.at.x - origin.x, self.at.y - origin.y, self.icon, 0, 0, 0, None, DI_NORMAL)?;
+        }
+        image.pixels_mut().copy_from_slice(dib.pixels());
+        image.make_opaque();
+        Ok(())
+    }
+}
+
+impl Drop for Pointer {
+    fn drop(&mut self) {
+        // SAFETY: the icon is our own copy.
+        unsafe {
+            let _ = DestroyIcon(self.icon);
+        }
+    }
+}

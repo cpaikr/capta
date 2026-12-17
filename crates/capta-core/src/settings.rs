@@ -36,8 +36,11 @@ include_cursor = false
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingsError {
-    /// Not valid TOML. Holds the parser's message, which names the line.
-    Syntax(String),
+    /// Not valid TOML. `line` counts from 1; 0 when the parser gave no place.
+    Syntax {
+        line: usize,
+        message: String,
+    },
     UnknownKey(String),
     Invalid {
         key: &'static str,
@@ -48,7 +51,8 @@ pub enum SettingsError {
 impl fmt::Display for SettingsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            SettingsError::Syntax(message) => write!(f, "{}", message.trim_end()),
+            SettingsError::Syntax { line: 0, message } => write!(f, "{message}"),
+            SettingsError::Syntax { line, message } => write!(f, "line {line}: {message}"),
             SettingsError::UnknownKey(key) => write!(f, "unknown setting \"{key}\""),
             SettingsError::Invalid { key, expected } => write!(f, "\"{key}\" must be {expected}"),
         }
@@ -61,7 +65,12 @@ impl Settings {
     /// Read the settings file. A missing key keeps its default; anything
     /// unknown or malformed is an error, so a typo is never silently ignored.
     pub fn parse(text: &str) -> Result<Settings, SettingsError> {
-        let table: toml::Table = text.parse().map_err(|e: toml::de::Error| SettingsError::Syntax(e.to_string()))?;
+        let table: toml::Table = text.parse().map_err(|e: toml::de::Error| SettingsError::Syntax {
+            line: e.span().map_or(0, |span| text[..span.start.min(text.len())].matches('\n').count() + 1),
+            // One line, without the quoted file text, so it fits a
+            // notification and the log.
+            message: e.message().trim().replace('\n', " "),
+        })?;
         let mut settings = Settings::default();
         for (key, value) in &table {
             match key.as_str() {
@@ -118,8 +127,9 @@ mod tests {
             Settings::parse("include_cursor = \"yes\"").map_err(|e| e.to_string()),
             Err("\"include_cursor\" must be true or false".into())
         );
-        let syntax = Settings::parse("capture = frozen").expect_err("bare word");
-        assert!(matches!(syntax, SettingsError::Syntax(_)), "{syntax:?}");
-        assert!(syntax.to_string().contains("line 1"), "{syntax}");
+        let syntax = Settings::parse("# comment\ncapture = frozen").expect_err("bare word");
+        assert!(matches!(syntax, SettingsError::Syntax { line: 2, .. }), "{syntax:?}");
+        let shown = syntax.to_string();
+        assert!(shown.starts_with("line 2: ") && !shown.contains('\n') && !shown.contains("frozen"), "{shown}");
     }
 }
