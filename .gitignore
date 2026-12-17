@@ -1,0 +1,11 @@
+# Generated project skill placements and sjskills machine-local state.
+/.agents/skills/*
+/.claude/skills/*
+/.claude/worktrees/
+/.sjskills/
+
+# Scratch output, including test screenshots.
+/.tmp/
+
+# Rust build output.
+/target/
