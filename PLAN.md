@@ -24,6 +24,10 @@ Chosen by the owner on 2026-12-17.
 - Copy to the clipboard as soon as the capture is taken.
 - Optionally open a quick editor, then copy or save.
 
+**Settings**
+
+- Choose whether the screen freezes or stays live during a capture.
+
 **Left out:** video and GIF recording, OCR, a capture library, automatic saving
 to a folder, and pinning captures on screen.
 
@@ -36,6 +40,11 @@ to a folder, and pinning captures on screen.
 - **The wheel widens the selection:** element, its parents, the window, the
   screen without the taskbar, the whole screen. "Screen" means the monitor under
   the cursor. The owner tried the wheel and asked for the two screen steps.
+- **Freezing the screen is a setting,** chosen by the owner, so capta supports
+  both modes. Frozen keeps menus and tooltips in the shot. Live shows the screen
+  as it changes and copies it after the overlay is hidden. Highlighting reads
+  the live app in both modes, so a frozen picture can disagree with it.
+  The proposed default is frozen.
 - **New code, not a grown prototype.** The prototype tested one risk and was not
   designed to carry an editor or more capture modes. It stays in `reference/`.
 - **Ctrl+Alt+F12 during development,** because Snagit still owns Print Screen.
@@ -47,7 +56,7 @@ to a folder, and pinning captures on screen.
 Each one leaves a usable app.
 
 1. **Region capture.** Tray icon, hotkey, overlay, drag with magnifier, copy to
-   the clipboard, Esc to cancel.
+   the clipboard, Esc to cancel, and the freeze or live setting.
 2. **Highlighting.** Element detection and wheel steps, at least as good as the
    prototype.
 3. **Quick editor.** Arrows, boxes, highlighter, text, step numbers, redaction,
@@ -60,7 +69,7 @@ Each one leaves a usable app.
 
 | Question | Decide by | Notes |
 | --- | --- | --- |
-| Freeze the screen when capture starts, or keep it live? | Milestone 1 | The prototype keeps it live and copies after hiding the overlay. Freezing keeps menus and tooltips in the shot, but highlighting still reads the live app, so the two can disagree. |
+| Edit settings in a file or a window? | Milestone 1 | Proposed: a small settings file opened from the tray menu, and a window once there are enough settings to need one. |
 | Draw the overlay with GDI or Direct2D? | Milestone 1 | GDI painting took about 3-7 ms per highlight change in the prototype. The magnifier repaints on every mouse move, so measure that first. |
 | Copy the screen with `BitBlt` or Windows Graphics Capture? | Milestone 1 | `BitBlt` worked in the prototype. HDR screens and protected windows are untested. |
 | Is detection fast enough on a busy PC? | Milestone 2 | See the timings in [docs/ui-detection.md](docs/ui-detection.md). |
@@ -76,6 +85,6 @@ Guesses to test against, not measurements:
 
 ## Next step
 
-Start milestone 1. Settle freeze or live first, because it shapes the overlay
-and the capture sequence. Then build tray, hotkey, overlay, drag and copy as one
-thin path, and add the magnifier after that works.
+Start milestone 1. Build tray, hotkey, overlay, drag and copy as one thin path
+in live mode, which the prototype already shows working. Then add frozen mode
+and its setting, and the magnifier last.

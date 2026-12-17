@@ -27,6 +27,19 @@ event  (hotkey, mouse moved, button, wheel, detection result, time passed)
 whole capture sequence, including cancel and timeout, can then be tested without
 a desktop.
 
+## Frozen and live capture
+
+The mode is read from settings when a capture starts and stays fixed until it
+ends. It changes only where the pixels come from:
+
+| | Frozen | Live |
+| --- | --- | --- |
+| At the start | Copy every monitor, then show the overlay with that picture | Show the overlay |
+| At the end | Crop the picture already taken | Hide the overlay, then copy the screen |
+
+Selection, dragging and highlighting work the same way in both. The overlay
+stays click-through in frozen mode too, so element lookup still reaches the app.
+
 ## Threads
 
 | Thread | Job | Rule |
