@@ -153,8 +153,11 @@ Each one leaves a usable app.
 
 Guesses to test against, not measurements:
 
-- Hotkey to visible overlay: under 100 ms. Milestone 1 measured 24-98 ms, and
-  frozen mode had its picture 160-390 ms after the hotkey.
+- Hotkey to visible overlay: under 100 ms. In milestone 1, from a real
+  Ctrl+Alt+F12 press, the overlay appeared after 36-66 ms in live mode and
+  47-66 ms in frozen mode. With the CPU at 80-100 % load from other programs,
+  frozen mode took 58-222 ms, and much of that delay came before capta
+  received the key. Frozen mode had its picture 160-390 ms after the hotkey.
 - Memory while idle in the tray, with the editor closed: under 20 MB.
   Milestone 1 measured a working set of 11-12 MB, of which about 1.4 MB is
   private.
