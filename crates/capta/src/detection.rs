@@ -238,7 +238,8 @@ mod tests {
     /// prototype's self-test but without the overlay. It needs a desktop, so
     /// it only runs when asked for:
     /// `cargo test -p capta --release -- --ignored --nocapture lookup_times`.
-    /// Prints counts and times only.
+    /// `CAPTA_PROBE_POINTS` and `CAPTA_PROBE_PAUSE_MS` pick other points and a
+    /// pause before each. Prints counts and times only.
     #[test]
     #[ignore = "needs a desktop; prints lookup times on this PC"]
     fn lookup_times() {
@@ -257,7 +258,16 @@ mod tests {
 
         let desktop = screen::virtual_desktop();
         let mut points = Vec::new();
-        for gy in 0..8 {
+        // CAPTA_PROBE_POINTS="x,y;x,y" probes those points, ten times each.
+        if let Ok(list) = std::env::var("CAPTA_PROBE_POINTS") {
+            for pair in list.split(';') {
+                let (x, y) = pair.split_once(',').expect("x,y");
+                let p = Point::new(x.trim().parse().expect("x"), y.trim().parse().expect("y"));
+                points.extend(std::iter::repeat_n(p, 10));
+            }
+        }
+        let grid_rows = if points.is_empty() { 8 } else { 0 };
+        for gy in 0..grid_rows {
             for gx in 0..6 {
                 let p = Point::new(
                     desktop.left + desktop.width() * (2 * gx + 1) / 12,
@@ -268,7 +278,10 @@ mod tests {
         }
         let (mut leaf_ms, mut final_ms, mut windows_ms) = (Vec::new(), Vec::new(), Vec::new());
         let (mut with_elements, mut levels) = (0, Vec::new());
+        // CAPTA_PROBE_PAUSE_MS waits that long before each point.
+        let pause = std::env::var("CAPTA_PROBE_PAUSE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
         for p in &points {
+            std::thread::sleep(Duration::from_millis(pause));
             let t = Instant::now();
             let _ = windows_at(*p);
             windows_ms.push(t.elapsed().as_secs_f64() * 1000.0);

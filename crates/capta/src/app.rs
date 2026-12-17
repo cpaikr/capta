@@ -490,7 +490,7 @@ impl App {
         let (leftovers, frame_ms) = capture.close();
         log::info(format_args!(
             "capture ended: {end:?} ({}); frames {}; magnifier copies {}",
-            level.map_or_else(|| "region".to_owned(), |l| format!("{l:?}")),
+            level.map_or_else(|| "no highlight".to_owned(), |l| format!("{l:?}")),
             summary(&frame_ms),
             summary(&leftovers.grab_ms)
         ));
