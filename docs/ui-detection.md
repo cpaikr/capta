@@ -2,8 +2,9 @@
 
 What was learned on 2026-12-17, before capta started, from a read-only probe of
 open windows and from the prototype in
-[`reference/snap-prototype`](../reference/snap-prototype/README.md). All of it
-comes from one PC with two monitors.
+[`reference/snap-prototype`](../reference/snap-prototype/README.md), then what
+milestone 2 measured in capta itself. All of it comes from one PC with two
+monitors.
 
 ## It works under an overlay
 
@@ -30,7 +31,7 @@ Share of each window that had a highlight target smaller than half the window:
 This shows that a target exists, not that it is the one a person wants. A low
 figure can be correct: a terminal is mostly one pane.
 
-## Speed
+## Speed in the prototype
 
 Time for one element lookup with the overlay showing:
 
@@ -43,6 +44,37 @@ Time for one element lookup with the overlay showing:
 Lookups were just as slow without the overlay, so the overlay is not the cause.
 Other programs were using 80-87% of the CPU in the later runs. Excel sometimes
 took about 450 ms, and one lookup on the desktop took 2.3 s.
+
+## Speed in capta
+
+Measured in milestone 2 with the release build. The ignored test
+`lookup_times` in `crates/capta/src/detection.rs` repeats the probe without
+the overlay; it prints counts and times only.
+
+| What | Median | 95th percentile | Max |
+| --- | --- | --- | --- |
+| Grid of 48 points, innermost element | 15 ms | 22 ms | 43 ms |
+| Same points, all parents | 52 ms | 71 ms | 93 ms |
+| Same points, windows only | 0.4 ms | | |
+| A test button, innermost element, repeated | 30-58 ms | 60 ms | |
+| The same with 2 s between lookups | 34 ms | | 216 ms |
+| First element of a capture, live runs | 105-470 ms | | |
+| Later lookups in the same capture | 6-90 ms | | |
+
+Every grid point found elements, with 4-9 levels each. The grid ran with the
+CPU at about 8 %; the live runs had other programs using 70-100 % of it.
+Waking 18 visible windows at startup took 1.5 s on the detection thread.
+
+The first element of a capture is the slow one, as in the prototype's heaviest
+runs. The cause was not pinned down: the app under the cursor has usually been
+idle, and the hotkey's Ctrl and Alt reach it first. The 250 ms fallback covers
+the gap, so the window shows first and the element replaces it.
+
+A test app hung with a blocking sleep did not slow capta: the overlay appeared
+in 51-83 ms, the fallback highlighted the button's child window after 250 ms,
+a click took it exactly, and UI Automation gave up after about 420 ms. The next
+capture during the same hang showed its overlay in 110-205 ms and Esc removed
+it at once. After the hang, elements were found again.
 
 ## Rules for capta
 
@@ -63,13 +95,39 @@ took about 450 ms, and one lookup on the desktop took 2.3 s.
 - **Pass through a release whose press came before the capture,** or the app
   underneath is left with a stuck button.
 
+How capta follows them:
+
+- The UI thread puts each point in a one-slot mailbox that the detection
+  thread empties; a newer point overwrites one that was not taken yet.
+- The detection thread sends the innermost element at once, then walks its
+  parents for at most 250 ms and stops early when a newer point is waiting.
+  Each answer carries its capture's number and point, and the session drops
+  answers for an older capture or point.
+- After 250 ms without an answer for the newest point, the session asks for
+  the windows there. `window.rs` answers on the UI thread without sending a
+  message to any other program. An element answer for the same point replaces
+  it.
+- UI Automation's connection timeout is 400 ms and its transaction timeout
+  800 ms, so a hung app frees the detection thread within about half a second.
+- Visible windows are woken at startup and after each capture starts.
+- `capta-core/src/highlight.rs` does the cleanup and adds the window, the
+  screen without the taskbar and the whole screen. Child windows inside a
+  coarse element come before it, which matters when an app answers with one
+  element for its whole client area.
+
+Known limit: after widening with the wheel, moving onto a hung window that
+lies inside the chosen level keeps that level, because a fallback inside the
+picked rectangle does not replace it. A click then takes the wider level.
+
 ## Not tested
 
-- Teams.
+- Teams, Excel, Chrome and Electron apps with clicks and the wheel. They were
+  only probed read-only.
 - Apps running as administrator. A normal process generally cannot see inside
   them.
-- Monitors with different scaling, or placed left of or above the main one.
-- Timeouts and the slow-lookup fallback with real input.
+- Monitors with different scaling, or placed left of or above the main one, so
+  negative coordinates were tested only in unit tests.
+- Anything on the main screen; live tests ran on the second screen only.
 - Whether capta picks the same elements as Snagit.
 
 Custom-drawn apps, games and remote desktops often expose nothing inside the

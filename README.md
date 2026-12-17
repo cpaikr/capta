@@ -7,10 +7,10 @@ under the cursor. Scroll the wheel to widen the selection, click to copy it,
 and mark it up in a quick editor if needed. Past captures stay in a searchable
 library on your PC.
 
-**Status:** region capture works (milestone 1 of [PLAN.md](PLAN.md)):
-Ctrl+Alt+F12 or the tray icon, drag a region, and it is on the clipboard.
-Highlighting, the editor and the library are not built yet. A separate
-prototype in [`reference/`](reference/README.md) shows highlighting working.
+**Status:** capture works (milestones 1 and 2 of [PLAN.md](PLAN.md)):
+Ctrl+Alt+F12 or the tray icon, then click the highlighted control, scroll to
+widen it out to the window or screen, or drag a region. The result is on the
+clipboard. The editor and the library are not built yet.
 
 ## Why another screenshot tool
 
@@ -35,7 +35,7 @@ capta then sits in the notification area. Its settings file and log are in
 
 - [PLAN.md](PLAN.md): scope, decisions, milestones and the next step
 - [ARCHITECTURE.md](ARCHITECTURE.md): structure, built and intended
-- [docs/ui-detection.md](docs/ui-detection.md): what the prototype proved and measured
+- [docs/ui-detection.md](docs/ui-detection.md): how highlighting finds elements, and what was measured
 - [AGENTS.md](AGENTS.md): working rules for this repository
 
 Licensed under the [Elastic License 2.0](LICENSE.md).

@@ -155,7 +155,7 @@ number, so a late answer never reaches the next capture.
 When the newest point has waited 250 ms, the session asks for
 `LookUp::Windows`. The UI thread answers it at once from `window`, which never
 sends a message to another program, so a hung program cannot stall it. The
-same lookup answers a click made before anything was highlighted.
+same lookup answers a click when nothing highlighted lies under it.
 
 `capta-core` gets plain rectangles and turns them into levels with a kind
 (element, child window, window, work area, screen). The overlay words the kind

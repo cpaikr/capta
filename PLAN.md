@@ -102,8 +102,18 @@ owner's choice, saved tool styles, and pinning captures on screen.
   need it; neither has been tried.
 - **The pointer, when included, is drawn as it was when the capture started,**
   in both modes, because during the capture it is over the overlay.
-- **A click without a drag does nothing yet** and the capture carries on.
-  Milestone 2 makes it take the highlighted element.
+- **A click takes what is highlighted, if it lies under the click.** When
+  nothing has answered yet, or the highlight is stale and lies elsewhere, the
+  click takes the windows at the click point, answered at once without asking
+  the app: a child window, else the window, else the screen without the
+  taskbar. A hung app therefore gets its window or child window, never a
+  frozen capture.
+- **Detection is fast enough on a busy PC, because of the fallback.** With
+  other programs using 70-100 % of the CPU, the first element of a capture
+  arrived 105-470 ms after the hotkey, so the window from the 250 ms fallback
+  is often what shows first. Later lookups in the same capture took 6-90 ms,
+  and a quiet grid probe 15 ms. Measurements are in
+  [docs/ui-detection.md](docs/ui-detection.md#speed-in-capta).
 
 ## Tech stack
 
@@ -126,8 +136,9 @@ Each one leaves a usable app.
 1. **Region capture.** Done on 2026-12-17. Tray icon, main hotkey, overlay, drag
    with magnifier, copy to the clipboard, Esc to cancel, and the settings for
    freeze or live and for the mouse cursor.
-2. **Highlighting.** Element detection and wheel steps, at least as good as the
-   prototype.
+2. **Highlighting.** Done on 2026-12-17. Element detection through UI
+   Automation with child-window and window fallbacks, wheel steps out to the
+   screen, click to take the highlight, in both frozen and live mode.
 3. **Editor.** Start with a small egui test of Korean typing, startup time and
    memory. Then store captures on disk, the preview, the editor process, arrows,
    boxes, highlighter, text, step numbers, redaction, crop, undo, copy, save, and
@@ -142,7 +153,7 @@ Each one leaves a usable app.
 
 | Question | Decide by | Notes |
 | --- | --- | --- |
-| Is detection fast enough on a busy PC? | Milestone 2 | See the timings in [docs/ui-detection.md](docs/ui-detection.md). |
+| Does the 20 MB memory target mean the working set or private memory? | Milestone 3 | UI Automation brought the idle working set to about 20 MB and 25-40 MB after captures, mostly shared Windows libraries. Private memory stayed at 2-5 MB. See Targets. |
 | Does egui hold up for Korean typing? | Milestone 3, before building on it | Its Windows IME support improved in 2026 but has open bugs. If it fails, compare `windows-reactor` and Direct2D. |
 | What draws annotations? | Milestone 3 | Screen and export must match. Proposed: Direct2D draws them into a bitmap, and egui only shows it. |
 | Size limit and day count? | Milestone 4 | Proposed defaults: warn at 5 GB, offer 30 days. Both adjustable. |
@@ -158,13 +169,20 @@ Guesses to test against, not measurements:
   47-66 ms in frozen mode. With the CPU at 80-100 % load from other programs,
   frozen mode took 58-222 ms, and much of that delay came before capta
   received the key. Frozen mode had its picture 160-390 ms after the hotkey.
+  In milestone 2, with 70-100 % CPU load from other programs, 36 synthetic
+  Ctrl+Alt+F12 presses took a median of about 100 ms (43-373 ms). capta's own
+  part, from receiving the key to showing the overlay, was 38-101 ms.
 - Memory while idle in the tray, with the editor closed: under 20 MB.
   Milestone 1 measured a working set of 11-12 MB, of which about 1.4 MB is
-  private.
+  private. Milestone 2 loads UI Automation at startup to wake apps early: the
+  idle working set is 20.4-20.5 MB and 25-40 MB after captures, while the
+  private working set stays at 2.1-4.2 MB. Task Manager's default Memory
+  column shows the private figure. Whether the target is met depends on the
+  open question above.
 - Preview click to usable editor: under 500 ms.
 
 ## Next step
 
-Start milestone 2: element highlighting and wheel steps. Port detection from
-the prototype as [ARCHITECTURE.md](ARCHITECTURE.md) describes, and decide what
-a click without a drag takes when no element answers in time.
+Start milestone 3 with the small egui test of Korean typing, startup time and
+memory, after raising the Rust pin to 1.95. Settle the memory question above
+at the same time, since the editor process will be measured the same way.
