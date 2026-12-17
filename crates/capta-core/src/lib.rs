@@ -2,3 +2,10 @@
 //! without a desktop. See `ARCHITECTURE.md` for what belongs here.
 
 #![forbid(unsafe_code)]
+
+pub mod capture;
+pub mod geom;
+pub mod image;
+pub mod input;
+pub mod marks;
+pub mod settings;

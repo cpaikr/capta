@@ -13,6 +13,8 @@ license = "Elastic-2.0"
 
 [workspace.dependencies]
 capta-core = { path = "crates/capta-core" }
+# Only the parser: settings are read into a plain table and checked by hand.
+toml = { version = "1.2", default-features = false, features = ["std", "parse", "serde"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

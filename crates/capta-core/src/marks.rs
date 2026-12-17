@@ -1,0 +1,258 @@
+//! Where the overlay draws its marks: the selection frame, the crosshair and the
+//! loupe (the magnifier with the coordinates and size below it), and what has
+//! to be repainted when they move.
+
+use crate::capture::View;
+use crate::geom::{Point, Rect};
+
+/// Opaque, because in frozen mode anything see-through would show the live
+/// screen behind the overlay instead of the frozen picture.
+pub const ACCENT: u32 = 0xFFFF_8C00;
+pub const LOUPE_FRAME: u32 = 0xFF20_2020;
+pub const LABEL_BACKGROUND: u32 = 0xFF20_2020;
+pub const CENTER_DARK: u32 = 0xFF00_0000;
+pub const CENTER_LIGHT: u32 = 0xFFFF_FFFF;
+
+/// Pixels on each side of the cursor shown in the magnifier.
+pub const MAGNIFIER_REACH: i32 = 7;
+
+/// Sizes in physical pixels for one monitor's scale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Style {
+    pub frame: i32,
+    pub crosshair: i32,
+    pub zoom: i32,
+    pub gap: i32,
+    pub padding: i32,
+}
+
+impl Style {
+    /// `dpi` is the monitor's effective DPI; 96 is 100 % scaling.
+    pub fn for_dpi(dpi: u32) -> Style {
+        let scale = |px: i32| {
+            let dpi = i32::try_from(dpi.clamp(48, 960)).expect("clamped DPI fits in i32");
+            ((px * dpi + 48) / 96).max(1)
+        };
+        Style { frame: scale(1), crosshair: 1, zoom: scale(8), gap: scale(20), padding: scale(4) }
+    }
+
+    /// Side length of the magnified square, without its frame.
+    pub fn magnifier_side(&self) -> i32 {
+        (2 * MAGNIFIER_REACH + 1) * self.zoom
+    }
+}
+
+/// The desktop pixels the magnifier enlarges, centred on the cursor.
+pub fn magnifier_source(cursor: Point) -> Rect {
+    let side = 2 * MAGNIFIER_REACH + 1;
+    Rect::at(Point::new(cursor.x - MAGNIFIER_REACH, cursor.y - MAGNIFIER_REACH), side, side)
+}
+
+/// The text under the magnifier: the cursor position, and the size once a drag
+/// has started.
+pub fn label_text(view: &View) -> String {
+    let at = format!("{}, {}", view.cursor.x, view.cursor.y);
+    match view.selection {
+        Some(s) => format!("{at}    {} \u{d7} {}", s.width(), s.height()),
+        None => at,
+    }
+}
+
+/// Everything drawn over the backdrop for one frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Marks {
+    pub selection: Option<Rect>,
+    /// Horizontal, then vertical.
+    pub crosshair: [Rect; 2],
+    pub loupe: Loupe,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Loupe {
+    /// The whole box, frame included.
+    pub bounds: Rect,
+    /// Where the enlarged pixels go.
+    pub magnifier: Rect,
+    /// The cell showing the pixel under the cursor.
+    pub center: Rect,
+    pub label: Rect,
+}
+
+impl Marks {
+    /// Lay out the marks for `view`. `monitor` is the monitor under the cursor
+    /// and `label_size` the measured size of [`label_text`].
+    pub fn layout(view: &View, monitor: Rect, style: &Style, label_size: (i32, i32)) -> Marks {
+        let c = view.cursor;
+        let crosshair = [
+            Rect::new(monitor.left, c.y, monitor.right, c.y + style.crosshair),
+            Rect::new(c.x, monitor.top, c.x + style.crosshair, monitor.bottom),
+        ];
+        let side = style.magnifier_side();
+        let label_h = label_size.1 + 2 * style.padding;
+        let width = (side + 2 * style.frame).max(label_size.0 + 2 * style.padding);
+        let height = side + 2 * style.frame + label_h;
+        let bounds = place_beside(c, (width, height), style.gap, monitor);
+        let magnifier = Rect::at(Point::new(bounds.left + (width - side) / 2, bounds.top + style.frame), side, side);
+        let center = Rect::at(
+            Point::new(magnifier.left + MAGNIFIER_REACH * style.zoom, magnifier.top + MAGNIFIER_REACH * style.zoom),
+            style.zoom,
+            style.zoom,
+        );
+        let label = Rect::new(bounds.left, bounds.bottom - label_h, bounds.right, bounds.bottom);
+        Marks { selection: view.selection, crosshair, loupe: Loupe { bounds, magnifier, center, label } }
+    }
+
+    /// The frame drawn just outside the selection.
+    pub fn frame(&self, style: &Style) -> Option<Rect> {
+        self.selection.map(|s| s.inflate(style.frame))
+    }
+
+    /// Rectangles that cover every pixel that differs between `self` and
+    /// `next`. They may overlap.
+    pub fn changed(&self, next: &Marks, style: &Style) -> Vec<Rect> {
+        let mut out = selection_change(self.selection, next.selection, style.frame);
+        for (a, b) in self.crosshair.iter().zip(&next.crosshair) {
+            if a != b {
+                out.extend([*a, *b]);
+            }
+        }
+        if self.loupe == next.loupe {
+            // The label text or magnified pixels may change in place.
+            out.push(next.loupe.bounds);
+        } else {
+            out.extend([self.loupe.bounds, next.loupe.bounds]);
+        }
+        out
+    }
+}
+
+/// Put a box of `size` below and right of `cursor`, `gap` away from it, and
+/// flip it to the other side of the cursor when it would leave `monitor`.
+pub fn place_beside(cursor: Point, size: (i32, i32), gap: i32, monitor: Rect) -> Rect {
+    let (w, h) = size;
+    let left = if cursor.x + gap + w <= monitor.right { cursor.x + gap } else { cursor.x - gap - w };
+    let top = if cursor.y + gap + h <= monitor.bottom { cursor.y + gap } else { cursor.y - gap - h };
+    // A monitor smaller than the box: keep its top-left corner visible.
+    let left = left.clamp(monitor.left, (monitor.right - w).max(monitor.left));
+    let top = top.clamp(monitor.top, (monitor.bottom - h).max(monitor.top));
+    Rect::at(Point::new(left, top), w, h)
+}
+
+/// Pixels that change when the selection moves from `old` to `new`, with a
+/// frame `frame` pixels wide outside each. Pixels inside both selections stay
+/// the same, so only thin strips are repainted while dragging.
+fn selection_change(old: Option<Rect>, new: Option<Rect>, frame: i32) -> Vec<Rect> {
+    match (old, new) {
+        (Some(a), Some(b)) if a == b => Vec::new(),
+        (Some(a), Some(b)) => match a.intersect(&b) {
+            Some(both) => {
+                let mut out = a.inflate(frame).subtract(&both);
+                out.extend(b.inflate(frame).subtract(&both));
+                out
+            }
+            None => vec![a.inflate(frame), b.inflate(frame)],
+        },
+        (Some(a), None) | (None, Some(a)) => vec![a.inflate(frame)],
+        (None, None) => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MONITOR: Rect = Rect::new(-1920, 0, 0, 1080);
+
+    fn style() -> Style {
+        Style::for_dpi(96)
+    }
+
+    fn view(x: i32, y: i32, selection: Option<Rect>) -> View {
+        View { cursor: Point::new(x, y), selection }
+    }
+
+    #[test]
+    fn style_scales_with_dpi() {
+        assert_eq!(Style::for_dpi(96), Style { frame: 1, crosshair: 1, zoom: 8, gap: 20, padding: 4 });
+        assert_eq!(Style::for_dpi(144), Style { frame: 2, crosshair: 1, zoom: 12, gap: 30, padding: 6 });
+        assert_eq!(Style::for_dpi(0).frame, 1, "nonsense DPI still draws");
+    }
+
+    #[test]
+    fn magnifier_source_is_centred_on_the_cursor() {
+        let r = magnifier_source(Point::new(-5, 3));
+        assert_eq!(r, Rect::new(-12, -4, 3, 11));
+        assert!(r.contains(Point::new(-5, 3)));
+    }
+
+    #[test]
+    fn label_shows_position_then_size() {
+        assert_eq!(label_text(&view(-1920, 5, None)), "-1920, 5");
+        assert_eq!(label_text(&view(-10, 5, Some(Rect::new(-30, 0, 10, 20)))), "-10, 5    40 \u{d7} 20");
+    }
+
+    #[test]
+    fn loupe_sits_below_right_and_flips_at_monitor_edges() {
+        let size = (100, 50);
+        assert_eq!(place_beside(Point::new(-1000, 500), size, 20, MONITOR), Rect::new(-980, 520, -880, 570));
+        // Near the right and bottom edges it moves to the left and above.
+        assert_eq!(place_beside(Point::new(-50, 1060), size, 20, MONITOR), Rect::new(-170, 990, -70, 1040));
+        // A box larger than the monitor keeps its top-left corner on it.
+        assert_eq!(place_beside(Point::new(-1900, 10), (3000, 2000), 20, MONITOR).top_left(), Point::new(-1920, 0));
+    }
+
+    #[test]
+    fn layout_keeps_the_loupe_parts_inside_its_bounds() {
+        let s = style();
+        let m = Marks::layout(&view(-500, 300, None), MONITOR, &s, (200, 16));
+        let l = m.loupe;
+        assert_eq!(l.bounds.width(), 208, "the label is wider than the magnifier");
+        assert!(l.bounds.encloses(&l.magnifier) && l.bounds.encloses(&l.label) && l.magnifier.encloses(&l.center));
+        assert_eq!(l.magnifier.width(), 15 * 8);
+        assert!(l.label.top >= l.magnifier.bottom);
+        assert_eq!(m.crosshair, [Rect::new(-1920, 300, 0, 301), Rect::new(-500, 0, -499, 1080)]);
+    }
+
+    #[test]
+    fn changed_area_while_dragging_is_thin_strips() {
+        let s = style();
+        let a = Marks::layout(&view(-500, 300, Some(Rect::new(-900, 100, -499, 301))), MONITOR, &s, (100, 16));
+        let b = Marks::layout(&view(-498, 300, Some(Rect::new(-900, 100, -497, 301))), MONITOR, &s, (100, 16));
+        let dirty = a.changed(&b, &s);
+        // Every pixel whose selection state differs is covered.
+        for x in -902..-494 {
+            for y in 98..304 {
+                let p = Point::new(x, y);
+                let class = |m: &Marks| {
+                    let sel = m.selection.expect("dragging");
+                    (sel.contains(p), sel.inflate(1).contains(p))
+                };
+                if class(&a) != class(&b) {
+                    assert!(dirty.iter().any(|r| r.contains(p)), "{p:?} changed but is not repainted");
+                }
+            }
+        }
+        // And only the frames and the new strip are repainted, a small share
+        // of the 400 x 200 selection.
+        let selection_dirty: i32 =
+            selection_change(a.selection, b.selection, 1).iter().map(|r| r.width() * r.height()).sum();
+        assert!(selection_dirty < 400 * 200 / 20, "{selection_dirty}");
+    }
+
+    #[test]
+    fn selection_change_cases() {
+        let r = Rect::new(0, 0, 10, 10);
+        assert!(selection_change(Some(r), Some(r), 1).is_empty());
+        assert_eq!(selection_change(None, Some(r), 1), vec![r.inflate(1)]);
+        assert_eq!(selection_change(Some(r), None, 2), vec![r.inflate(2)]);
+        let far = Rect::new(50, 50, 60, 60);
+        assert_eq!(selection_change(Some(r), Some(far), 1), vec![r.inflate(1), far.inflate(1)]);
+    }
+
+    #[test]
+    fn unchanged_marks_still_repaint_the_loupe() {
+        let s = style();
+        let m = Marks::layout(&view(-500, 300, None), MONITOR, &s, (100, 16));
+        assert_eq!(m.changed(&m, &s), vec![m.loupe.bounds]);
+    }
+}
