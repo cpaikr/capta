@@ -78,7 +78,10 @@ pub struct Lookup {
 ///   leaves it empty or under [`MIN_SIDE`], or when it misses the point.
 /// - Drop a level that is the same as the one below it, or does not enclose
 ///   it, so each step out grows the highlight.
-/// - Child windows only when there are no elements: the two trees do not nest.
+/// - Child windows only when there are no elements, or inside the innermost
+///   element when it is coarser than them: a program that is slow, has hung
+///   or exposes little can answer with one element for the whole window.
+///   Otherwise the two trees do not nest.
 /// - Drop levels covering the whole monitor; the screen level replaces them,
 ///   so a window larger than the monitor is never taken across monitors.
 /// - Offer the monitor without the taskbar, unless a level already is that
@@ -86,15 +89,14 @@ pub struct Lookup {
 pub fn chain(lookup: &Lookup, desktop: Rect) -> Vec<Level> {
     let at = lookup.at;
     let bounds = lookup.window.and_then(|w| w.intersect(&desktop)).unwrap_or(desktop);
-    let (inner, inner_kind) = if lookup.elements.is_empty() {
-        (&lookup.children, LevelKind::ChildWindow)
-    } else {
-        (&lookup.elements, LevelKind::Element)
-    };
-    let candidates = inner
+    let finer_children = lookup
+        .children
         .iter()
-        .map(|&rect| Level { rect, kind: inner_kind })
-        .chain(lookup.window.map(|rect| Level { rect, kind: LevelKind::Window }));
+        .take_while(|c| lookup.elements.first().is_none_or(|e| e.encloses(c) && !same(e, c)))
+        .map(|&rect| Level { rect, kind: LevelKind::ChildWindow });
+    let elements = lookup.elements.iter().map(|&rect| Level { rect, kind: LevelKind::Element });
+    let candidates =
+        finer_children.chain(elements).chain(lookup.window.map(|rect| Level { rect, kind: LevelKind::Window }));
 
     let mut out: Vec<Level> = Vec::new();
     for candidate in candidates {
@@ -277,6 +279,21 @@ mod tests {
         assert_eq!(kinds(&chain(&found, DESKTOP)), [ChildWindow, ChildWindow, Window, WorkArea, Screen]);
         found.elements = vec![r(-1410, 90, -1390, 110)];
         assert_eq!(kinds(&chain(&found, DESKTOP)), [Element, Window, WorkArea, Screen]);
+        // An element the same size as the child window: the element is kept.
+        found.elements = vec![r(-1451, 49, -1349, 151), r(-1500, 0, -1000, 400)];
+        assert_eq!(kinds(&chain(&found, DESKTOP)), [Element, Element, Window, WorkArea, Screen]);
+    }
+
+    #[test]
+    fn child_windows_inside_a_coarse_element_come_first() {
+        // A program that is slow to answer gives one element for its client
+        // area, while the button under the cursor has its own child window.
+        let window = r(-1500, 0, -500, 800);
+        let mut found = lookup((-1400, 100), &[r(-1500, 30, -500, 800)], Some(window));
+        found.children = vec![r(-1450, 50, -1350, 150), r(-1480, 40, -1000, 400), r(-1500, 30, -500, 800)];
+        let levels = chain(&found, DESKTOP);
+        assert_eq!(kinds(&levels), [ChildWindow, ChildWindow, Element, Window, WorkArea, Screen]);
+        assert_eq!(levels[0].rect, r(-1450, 50, -1350, 150));
     }
 
     #[test]
