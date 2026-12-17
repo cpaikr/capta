@@ -168,7 +168,7 @@ mod tests {
     }
 
     fn view(x: i32, y: i32, selection: Option<Rect>) -> View {
-        View { cursor: Point::new(x, y), selection }
+        View { cursor: Point::new(x, y), selection, level: None }
     }
 
     #[test]

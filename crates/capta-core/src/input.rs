@@ -34,8 +34,10 @@ pub enum Input {
     Move,
     Down(Button),
     Up(Button),
-    /// Either wheel.
-    Wheel,
+    /// The vertical wheel, by how much; positive is away from the person.
+    Wheel(i32),
+    /// The horizontal wheel.
+    SideWheel,
     /// Anything else the hook sees.
     Other,
 }
@@ -60,7 +62,8 @@ impl Filter {
     pub fn decide(&mut self, input: Input) -> Verdict {
         match input {
             Input::Move => Verdict::Moved,
-            Input::Wheel => Verdict::Swallow { report: false },
+            Input::Wheel(_) => Verdict::Swallow { report: true },
+            Input::SideWheel => Verdict::Swallow { report: false },
             Input::Other => Verdict::Pass,
             Input::Down(b) => {
                 self.swallowed |= b.bit();
@@ -94,8 +97,8 @@ impl Filter {
     }
 }
 
-/// The left button drags; releasing the right one cancels. The others are only
-/// swallowed.
+/// The left button drags or clicks; releasing the right one cancels. The
+/// others are only swallowed.
 const fn reports(b: Button) -> bool {
     matches!(b, Button::Left | Button::Right)
 }
@@ -136,9 +139,10 @@ mod tests {
     }
 
     #[test]
-    fn wheel_and_middle_are_swallowed_silently() {
+    fn the_wheel_is_reported_and_the_rest_swallowed_silently() {
         let mut f = Filter::default();
-        assert_eq!(f.decide(Input::Wheel), Verdict::Swallow { report: false });
+        assert_eq!(f.decide(Input::Wheel(-120)), Verdict::Swallow { report: true });
+        assert_eq!(f.decide(Input::SideWheel), Verdict::Swallow { report: false });
         assert_eq!(f.decide(Input::Down(Button::Middle)), Verdict::Swallow { report: false });
         assert_eq!(f.decide(Input::Up(Button::Middle)), Verdict::Swallow { report: false });
         assert_eq!(f.decide(Input::Other), Verdict::Pass);
@@ -151,7 +155,8 @@ mod tests {
         f.decide(Input::Down(Button::X1));
         assert!(f.holding());
         assert_eq!(f.drain(Input::Move), Verdict::Pass, "the cursor moves freely");
-        assert_eq!(f.drain(Input::Wheel), Verdict::Pass);
+        assert_eq!(f.drain(Input::Wheel(120)), Verdict::Pass);
+        assert_eq!(f.drain(Input::SideWheel), Verdict::Pass);
         assert_eq!(f.drain(Input::Down(Button::Right)), Verdict::Pass, "new presses reach the apps");
         assert_eq!(f.drain(Input::Up(Button::Right)), Verdict::Pass);
         assert_eq!(f.drain(Input::Up(Button::Left)), Verdict::Swallow { report: false });

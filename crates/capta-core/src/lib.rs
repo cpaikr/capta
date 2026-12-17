@@ -5,6 +5,7 @@
 
 pub mod capture;
 pub mod geom;
+pub mod highlight;
 pub mod image;
 pub mod input;
 pub mod marks;
