@@ -1,9 +1,10 @@
 # Architecture
 
-**Status:** milestones 1 and 2 are built: the tray process, the capture state
-machine, the overlay, the mouse hook, the clipboard copy, and highlighting with
-its detection thread. The editor, the library and the storage thread are still
-intended design.
+**Status:** milestones 1 to 3 are built: the tray process, the capture state
+machine, the overlay, the mouse and keyboard hooks, the clipboard copy,
+highlighting with its detection thread, and the capture controls (keys,
+adjusting a region, repeat and delay). The editor, the library and the storage
+thread are still intended design.
 
 ## Two crates
 
@@ -18,9 +19,9 @@ Split further only when a real need appears.
 
 | `capta-core` module | Holds |
 | --- | --- |
-| `capture` | The capture `Session`: events in, redraw, lookups or end out; stale answers, the 250 ms fallback and the 60 s limit |
+| `capture` | The capture `Session`: events in, redraw, lookups, a pointer move or end out; capture keys, adjusting a region, stale answers, the 250 ms fallback and the time limits. Also the rules for repeating the last region and the countdown's seconds |
 | `highlight` | Turning what was found at a point into levels, and the wheel's place in them |
-| `input` | Which mouse input the hook swallows, and which button and wheel events it reports |
+| `input` | Which mouse input and capture keys the hooks swallow, and which presses they report |
 | `geom`, `image` | Rectangles, pixel buffers, the frozen or live backdrop, the clipboard DIB |
 | `marks` | Layout of the selection frame, crosshair and loupe, and what to repaint |
 | `settings` | The settings file format and its defaults |
@@ -28,11 +29,12 @@ Split further only when a real need appears.
 | `capta` module | Holds |
 | --- | --- |
 | `app` | The hidden window that turns messages into events, and capture mode itself |
-| `hook` | The low-level mouse hook thread |
+| `hook` | The thread with the low-level mouse and keyboard hooks |
 | `detection` | The detection thread, and the window-only lookup the UI thread may call |
 | `uia` | The UI Automation client, used only on the detection thread |
 | `window` | Windows under a point and visible windows, from the window manager alone |
 | `overlay` | The layered window and its painting |
+| `countdown` | The small window that counts down a delayed capture |
 | `screen` | Monitors and their work areas, screen copies and the mouse pointer |
 | `tray`, `clipboard`, `files`, `log` | Tray icon and notifications, clipboard, settings file, log file |
 | `watchdog` | The thread that ends a stuck process |
@@ -76,14 +78,23 @@ rectangle or image. Keep them in one state machine in `capta-core`, which takes
 an event and returns the actions to carry out:
 
 ```text
-event  (mouse moved, button, wheel, lookup answer, time passed) + time since start
+event  (mouse moved, button, wheel, key, lookup answer, time passed) + time since start
   -> capture state
-  -> step (redraw, look up a point, or end: take a rectangle, cancel, time out)
+  -> step (redraw, look up a point, move the pointer,
+           or end: take a rectangle, cancel, delay, time out)
 ```
 
 `capta` turns Windows messages into events and carries out the actions. The
 whole capture sequence, including cancel and timeout, can then be tested without
 a desktop.
+
+Repeat and delay sit outside a session. Repeating the last region takes it at
+once without a session; the app keeps the last taken rectangle in memory only,
+and `capture::repeat` refuses when there is none or the monitors no longer
+cover it. A delay ends the session with `End::Delay`, so capture mode is fully
+left (hooks removed, overlay hidden) while the countdown runs; the countdown
+window never takes focus, is kept out of screen copies, and is destroyed and
+flushed off screen before the next capture starts.
 
 ## Frozen and live capture
 
@@ -92,13 +103,15 @@ ends. It changes only where the pixels come from:
 
 | | Frozen | Live |
 | --- | --- | --- |
-| At the start | Show the overlay, then copy every monitor and show that picture | Show the overlay |
+| At the start | Start copying every monitor on a helper thread, show the overlay, then show that picture | Show the overlay |
 | At the end | Crop the picture already taken | Hide the overlay, then copy the screen |
 
-Frozen mode copies after showing the overlay because copying the whole desktop
-took 90-270 ms. The overlay is excluded from screen copies
-(`WDA_EXCLUDEFROMCAPTURE`), so it is not in the picture. Where exclusion is
-unavailable, frozen mode copies first, and the live magnifier shows black
+Copying the whole desktop took 50-320 ms in milestone 3, so frozen mode starts
+the copy on a helper thread as soon as the hotkey arrives, and installs the
+hooks and shows the overlay meanwhile. The UI thread then waits at most 2 s for
+the picture, less than the watchdog's 3 s. The overlay is excluded from screen
+copies (`WDA_EXCLUDEFROMCAPTURE`), so it is not in the picture. Where exclusion
+is unavailable, frozen mode copies first, and the live magnifier shows black
 rather than itself.
 
 Selection, dragging and highlighting work the same way in both. The overlay
@@ -109,22 +122,37 @@ stays click-through in frozen mode too, so element lookup still reaches the app.
 | Thread | Job | Rule |
 | --- | --- | --- |
 | UI | Windows, painting, capture state | Never calls UI Automation |
-| Mouse hook | Swallows and forwards input during capture | Never waits for anything |
+| Input hook | Swallows and forwards mouse input and capture keys during capture | Never waits for anything |
+| Freeze (frozen mode) | Copies the screen once at the start of a capture | Ends when the copy is done |
 | Watchdog | Ends the process when capture mode is stuck | Never logs or waits first |
 | Detection | Owns the UI Automation client | Answers only the newest cursor point |
 | Storage (milestone 4) | Encodes the PNG and writes the library | Never delays the clipboard copy |
 
-The mouse hook thread exists only during capture, plus up to 3 s after it when
-a swallowed button is still held: it then swallows only that button's release,
-which no app expects, and lets everything else through. Capture mode is one value in
-`app.rs` whose fields are the hook, the Esc hotkey, the timer, the overlay and
-the watchdog arm; dropping it undoes them in that order, so every way out of
-capture, including errors, removes the hook first. A panic aborts the process,
-which also removes the hook and the overlay.
+The input hook thread holds both low-level hooks, mouse and keyboard, and
+exists only during capture, plus up to 3 s after it when a swallowed button or
+key is still held: it then swallows only that release (and a key's repeats),
+which no app expects, and lets everything else through. A key still owed when
+the drain ends is remembered, so the next capture swallows its repeats without
+taking them for a press. The capture keys are the arrows, Enter, Space, Esc and
+D; with Ctrl, Alt or Windows held they pass to the app. The hooks are installed
+before the overlay is shown, so a key pressed as soon as it appears is already
+the capture's.
 
-The watchdog ends the process when the UI thread has not handled a capture
-event or timer tick for 3 s, or when capture mode has lasted 65 s. The UI
-thread itself ends capture at 60 s. If the watchdog finds that it was itself
+Capture mode is one value in `app.rs` whose fields are the hook, the timer,
+the overlay and the watchdog arm; dropping it undoes them in that order, so
+every way out of capture, including errors, removes the hooks first. A panic
+aborts the process, which also removes the hooks and the overlay.
+
+The arrow keys move the real pointer with `SetCursorPos`. The low-level mouse
+hook does not report those moves, and with it installed the pointer lands a
+moment later, so the app works out where the pointer goes, keeping it on a
+monitor, and never reads it back at once.
+
+The session ends a capture after 60 s without mouse or key input, so a
+forgotten capture still ends while someone adjusting a region is not cut off,
+and after 5 minutes in any case. The watchdog ends the process when the UI
+thread has not handled a capture event or timer tick for 3 s, or when capture
+mode has lasted 305 s. If the watchdog finds that it was itself
 paused (a debugger, a suspended VM), it starts counting again instead. It
 writes nothing before ending the process, so such an exit leaves no log line.
 

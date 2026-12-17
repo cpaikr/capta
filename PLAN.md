@@ -106,8 +106,9 @@ owner's choice, saved tool styles, and pinning captures on screen.
   ms per mouse move, and Direct2D would not change that.
 - **Screens are copied with `BitBlt`,** without `CAPTUREBLT`, which is not
   needed for menus and tooltips with the compositor on and can make the pointer
-  flicker. Copying the whole desktop took 90-270 ms, so frozen mode shows the
-  overlay first and copies the screen right after. The overlay is excluded
+  flicker. Copying the whole desktop took 90-270 ms, so frozen mode copies it
+  on a helper thread from the moment the hotkey arrives, while the overlay
+  appears (milestone 3; see Targets). The overlay is excluded
   from screen copies, so it never appears in the copy. Windows Graphics
   Capture stays unused unless HDR screens or protected windows turn out to
   need it; neither has been tried.
@@ -119,6 +120,34 @@ owner's choice, saved tool styles, and pinning captures on screen.
   the app: a child window, else the window, else the screen without the
   taskbar. A hung app therefore gets its window or child window, never a
   frozen capture.
+- **Capture keys go through a low-level keyboard hook,** on the mouse hook's
+  thread, so they never reach the app underneath. Esc moved there from a
+  hotkey. The arrows, Enter, Space, Esc and D are taken only without Ctrl, Alt
+  or Windows, so shortcuts such as Ctrl+Space still reach their app.
+- **Enter acts as the mouse button,** and Space as pressing it: with nothing
+  started Enter takes the highlight, Space starts a region at the pointer, and
+  Space or Enter finishes it. An arrow pressed while the button is held starts
+  the drag at once.
+- **D starts a delayed capture during capture,** and so does "Capture after a
+  delay" in the tray menu. capta leaves capture mode completely and shows a
+  small countdown at the top right of the screen under the pointer, which never
+  takes focus and is not in the shot. Clicking it, or the tray menu's cancel
+  entry, cancels; the main hotkey captures at once. The length is
+  `delay_seconds`, default 3 (1-60).
+- **Repeat the last region with Ctrl+Alt+F11** or the tray menu. It copies at
+  once. The region is any rectangle taken in this run of capta, kept in memory
+  only; with none yet, or one no longer fully on the monitors, a notification
+  says so.
+- **Adjusting a region is off by default** (`adjust_region`). When on, a
+  released drag stays: drag an edge or corner to move it, drag inside to move
+  the whole region, and the arrows move the corner where the drag ended, or
+  the edges last dragged. Enter copies, Esc cancels, and clicking a highlight
+  still copies at once. Regions narrower than about 12 px cannot be moved
+  whole with the mouse, because their edges' grips cover them; the arrows
+  still work.
+- **A forgotten capture ends after 60 s without input,** and any capture after
+  5 minutes, instead of 60 s from the start, so adjusting a region is not cut
+  off. The watchdog's limit moved to 305 s.
 - **Detection is fast enough on a busy PC, because of the fallback.** With
   other programs using 70-100 % of the CPU, the first element of a capture
   arrived 105-470 ms after the hotkey, so the window from the 250 ms fallback
@@ -150,7 +179,7 @@ Each one leaves a usable app.
 2. **Highlighting.** Done on 2026-12-17. Element detection through UI
    Automation with child-window and window fallbacks, wheel steps out to the
    screen, click to take the highlight, in both frozen and live mode.
-3. **Capture controls.** Arrow keys and Enter, the setting to adjust a region
+3. **Capture controls.** Done on 2026-12-18. Arrow keys and Enter, the setting to adjust a region
    before copying, repeat the last region, and delayed capture. Also try to
    shorten the 160-390 ms between the hotkey and the frozen picture, because
    short-lived tooltips can be missed.
@@ -197,5 +226,5 @@ Guesses to test against, not measurements:
 
 ## Next step
 
-Start milestone 3. Arrow keys and Enter come first, then repeat and delay, then
-adjusting a region, and the freeze timing last.
+Start milestone 4 with the small egui test of Korean typing, startup time and
+memory, after raising the Rust pin to 1.95.

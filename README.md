@@ -7,10 +7,27 @@ under the cursor. Scroll the wheel to widen the selection, click to copy it,
 and mark it up in a quick editor if needed. Past captures stay in a searchable
 library on your PC.
 
-**Status:** capture works (milestones 1 and 2 of [PLAN.md](PLAN.md)):
+**Status:** capture works (milestones 1 to 3 of [PLAN.md](PLAN.md)):
 Ctrl+Alt+F12 or the tray icon, then click the highlighted control, scroll to
 widen it out to the window or screen, or drag a region. The result is on the
-clipboard. The editor and the library are not built yet.
+clipboard. Ctrl+Alt+F11 copies the last region again, and the tray menu offers
+a delayed capture. The editor and the library are not built yet.
+
+### Capture keys
+
+| Key | Does |
+| --- | --- |
+| Arrows | Move the pointer 1 pixel, also while dragging |
+| Shift+arrows | Move it 10 pixels |
+| Enter | Take the highlight, or finish a region |
+| Space | Start a region at the pointer; Space or Enter finishes it |
+| Wheel | Widen or narrow the highlight |
+| D | Leave, count down, then start the capture again (for menus) |
+| Esc or right-click | Cancel |
+
+With `adjust_region = true` in the settings, a dragged region stays on screen:
+drag its edges, corners or middle, or nudge the last-dragged corner with the
+arrows, then press Enter to copy it.
 
 ## Why another screenshot tool
 
