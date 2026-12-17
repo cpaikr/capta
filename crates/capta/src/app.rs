@@ -6,6 +6,7 @@
 
 use std::cell::RefCell;
 use std::fmt::Display;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 use capta_core::capture::{End, Event, Session, Step};
@@ -22,9 +23,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer, MSG, PBT_APMSUSPEND,
-    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetTimer, TranslateMessage, WM_DISPLAYCHANGE,
-    WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetTimer, TranslateMessage,
+    WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP,
+    WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{Error, w};
 
@@ -46,6 +47,10 @@ const MENU_DELAY_MS: u32 = 200;
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
 }
+
+/// The message Explorer broadcasts when the taskbar restarts. Kept outside
+/// `App` so it can be recognised while the app is busy.
+static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
 /// Run the tray app until Exit. Returns the process exit code.
 pub fn run() -> Result<(), Error> {
@@ -118,9 +123,16 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
         return LRESULT(0);
     }
     // A message sent while the app is already handling one (for example by
-    // EmptyClipboard to the previous clipboard owner) gets default handling.
+    // EmptyClipboard to the previous clipboard owner, or during a tray
+    // notification) gets default handling. Display changes and a restarted
+    // taskbar matter later too, so those are posted again instead.
     let handled = APP.with(|cell| match cell.try_borrow_mut() {
         Ok(mut app) => app.as_mut().and_then(|a| a.handle(msg, wparam, lparam)),
+        Err(_) if msg == WM_DISPLAYCHANGE || msg == TASKBAR_CREATED.load(Ordering::Relaxed) => {
+            // SAFETY: posting to our own window never waits.
+            let _ = unsafe { PostMessageW(Some(hwnd), msg, wparam, lparam) };
+            Some(LRESULT(0))
+        }
         Err(_) => None,
     });
     // SAFETY: default handling with the arguments we were given.
@@ -172,6 +184,7 @@ impl App {
         tray.add()?;
         // SAFETY: registering a message name has no preconditions.
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+        TASKBAR_CREATED.store(taskbar_created, Ordering::Relaxed);
         let app = App {
             hwnd,
             tray,
@@ -321,7 +334,9 @@ impl App {
         let overlay = Overlay::show(&self.overlay_window, desktop, backdrop, &view, magnified.as_ref())
             .map_err(|e| format!("showing the overlay: {e}"))?;
         let shown_ms = ms_since(started);
+        watchdog::beat();
         let hook = Hook::install(self.hwnd, cursor)?;
+        watchdog::beat();
         let esc = HotKey::register(self.hwnd, HOTKEY_ESC, HOT_KEY_MODIFIERS(MOD_NOREPEAT.0), u32::from(VK_ESCAPE.0));
         if esc.is_none() {
             log::warn("Esc is taken by another program; right-click cancels the capture");
@@ -361,7 +376,9 @@ impl App {
     fn freeze(&mut self) {
         let Some(capture) = &mut self.capture else { return };
         capture.freeze_pending = false;
-        match screen::copy(capture.desktop) {
+        let copied = screen::copy(capture.desktop);
+        watchdog::beat();
+        match copied {
             Ok(picture) => {
                 capture.frozen = Some(picture);
                 capture.overlay.repaint_all();

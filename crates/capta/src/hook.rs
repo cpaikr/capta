@@ -6,6 +6,12 @@
 //! the system's mouse. Its callback never waits: it reads and writes atomics,
 //! calls `PostMessageW` and returns. Which input it swallows is decided by
 //! `capta_core::input::Filter`.
+//!
+//! When capture ends while a swallowed button is still held, the hook stays
+//! for up to [`DRAIN_LIMIT_MS`] to swallow that button's release too, because
+//! an app that never saw the press may act on a lone release (a lone right
+//! release opens a context menu, a lone X release goes back a page). It lets
+//! everything else through meanwhile.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
@@ -17,18 +23,22 @@ use capta_core::geom::Point;
 use capta_core::input::{Button, Filter, Input, Verdict};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{
+    GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, HC_ACTION, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostMessageW,
-    PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1,
+    PostQuitMessage, PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1,
 };
 
-use crate::messages::{WM_APP_BUTTON, WM_APP_MOVE};
+use crate::messages::{WM_APP_BUTTON, WM_APP_HOOK_DRAIN, WM_APP_MOVE};
 
 /// How long the UI thread waits for the hook to be installed.
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(2);
+/// After capture, the longest the hook waits for owed releases.
+const DRAIN_LIMIT_MS: u32 = 3000;
 
 /// The window that receives the hook's messages.
 static TARGET: AtomicIsize = AtomicIsize::new(0);
@@ -38,8 +48,11 @@ static LATEST: AtomicU64 = AtomicU64::new(0);
 static MOVE_PENDING: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
-    /// Lives on the hook thread, which is the only thread calling the hook.
+    /// These live on the hook thread, which is the only thread calling the
+    /// hook, so they need no locks.
     static FILTER: Cell<Filter> = Cell::new(Filter::default());
+    /// Capture is over; see [`Filter::drain`].
+    static DRAINING: Cell<bool> = const { Cell::new(false) };
 }
 
 // A point travels in one LPARAM, which is only wide enough on 64-bit Windows.
@@ -119,10 +132,15 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
         #[expect(clippy::cast_possible_truncation, reason = "mouse messages fit in u32")]
         let input = classify(wparam.0 as u32, info);
+        let draining = DRAINING.get();
         let verdict = FILTER.with(|f| {
             let mut filter = f.get();
-            let verdict = filter.decide(input);
+            let verdict = if draining { filter.drain(input) } else { filter.decide(input) };
             f.set(filter);
+            if draining && !filter.holding() {
+                // SAFETY: only sets this thread's quit flag; never waits.
+                unsafe { PostQuitMessage(0) };
+            }
             verdict
         });
         let at = Point::new(info.pt.x, info.pt.y);
@@ -147,7 +165,10 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
-/// The installed hook. Dropping it removes the hook and waits for its thread.
+/// The installed hook. Dropping it tells the hook thread to stop swallowing;
+/// the thread unhooks itself as soon as no release is owed, within
+/// [`DRAIN_LIMIT_MS`]. It is not joined, so a held button never delays the UI
+/// thread.
 pub struct Hook {
     thread_id: u32,
     join: Option<JoinHandle<()>>,
@@ -193,6 +214,9 @@ fn run_hook_thread(tx: &mpsc::Sender<Result<u32, String>>, gave_up: &AtomicBool)
     // SAFETY: plain Win32 calls on this thread with valid out pointers. The
     // hook is removed on every path out of this function.
     unsafe {
+        // Windows silently removes a low-level hook that keeps missing its
+        // time limit, so do not let a busy PC starve this thread.
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         // Make sure this thread has a message queue before handing out its id.
         let _ = PeekMessageW(&raw mut msg, None, 0, 0, PM_NOREMOVE);
         let module = GetModuleHandleW(None).ok().map(Into::into);
@@ -203,7 +227,18 @@ fn run_hook_thread(tx: &mpsc::Sender<Result<u32, String>>, gave_up: &AtomicBool)
                 // it gave up and stops us, or we see its flag (SeqCst on both).
                 let delivered = tx.send(Ok(GetCurrentThreadId())).is_ok();
                 if delivered && !gave_up.load(Ordering::SeqCst) {
-                    while GetMessageW(&raw mut msg, None, 0, 0).0 > 0 {}
+                    while GetMessageW(&raw mut msg, None, 0, 0).0 > 0 {
+                        if msg.message == WM_APP_HOOK_DRAIN {
+                            DRAINING.set(true);
+                            if !FILTER.get().holding() {
+                                break;
+                            }
+                            // A thread timer: its WM_TIMER ends the loop below.
+                            SetTimer(None, 0, DRAIN_LIMIT_MS, None);
+                        } else if msg.message == WM_TIMER {
+                            break;
+                        }
+                    }
                 }
                 let _ = UnhookWindowsHookEx(hook);
             }
@@ -216,12 +251,18 @@ fn run_hook_thread(tx: &mpsc::Sender<Result<u32, String>>, gave_up: &AtomicBool)
 
 impl Drop for Hook {
     fn drop(&mut self) {
-        // SAFETY: asks the hook thread's message loop to end; it then unhooks.
-        unsafe {
-            let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
-        }
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
+        // SAFETY: posting to the hook thread's queue never waits.
+        let posted = unsafe { PostThreadMessageW(self.thread_id, WM_APP_HOOK_DRAIN, WPARAM(0), LPARAM(0)) };
+        if posted.is_err() {
+            // The thread has already ended, or its queue is unusable: wait
+            // for it, since nothing else would end it.
+            // SAFETY: as above.
+            unsafe {
+                let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+            }
+            if let Some(join) = self.join.take() {
+                let _ = join.join();
+            }
         }
     }
 }

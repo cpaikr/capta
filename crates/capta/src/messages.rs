@@ -10,6 +10,9 @@ pub const WM_APP_MOVE: u32 = WM_APP + 1;
 pub const WM_APP_BUTTON: u32 = WM_APP + 2;
 /// From the shell: something happened to the tray icon.
 pub const WM_APP_TRAY: u32 = WM_APP + 3;
+/// To the hook thread, not a window: capture is over, so stop swallowing and
+/// unhook once every swallowed press has had its release.
+pub const WM_APP_HOOK_DRAIN: u32 = WM_APP + 4;
 
 pub const HOTKEY_CAPTURE: i32 = 1;
 /// Registered only during capture, so Esc reaches other apps the rest of the

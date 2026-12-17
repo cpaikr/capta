@@ -38,8 +38,19 @@ pub fn start() -> std::io::Result<()> {
 }
 
 fn watch() {
+    let mut last_check = Instant::now();
     loop {
         thread::sleep(CHECK_EVERY);
+        // If this thread itself slept far too long, the whole process or PC
+        // was paused (a debugger, a VM, modern standby). The UI thread has had
+        // no chance to beat either, so start counting again. The UI thread
+        // ends the capture itself on its next event, as its time is up.
+        if last_check.elapsed() > STALL_LIMIT {
+            beat();
+            let now = now_ms();
+            let _ = ARMED_AT.fetch_update(Ordering::AcqRel, Ordering::Acquire, |at| (at != 0).then_some(now));
+        }
+        last_check = Instant::now();
         let armed = ARMED_AT.load(Ordering::Acquire);
         if armed == 0 {
             continue;

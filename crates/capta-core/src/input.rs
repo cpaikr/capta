@@ -75,6 +75,23 @@ impl Filter {
             }
         }
     }
+
+    /// After capture ends: let everything through except the release of a
+    /// press that was swallowed, which no app expects. Reports nothing.
+    pub fn drain(&mut self, input: Input) -> Verdict {
+        match input {
+            Input::Up(b) if self.swallowed & b.bit() != 0 => {
+                self.swallowed &= !b.bit();
+                Verdict::Swallow { report: false }
+            }
+            _ => Verdict::Pass,
+        }
+    }
+
+    /// Whether a swallowed press still waits for its release.
+    pub fn holding(&self) -> bool {
+        self.swallowed != 0
+    }
 }
 
 /// The left button drags; releasing the right one cancels. The others are only
@@ -125,6 +142,23 @@ mod tests {
         assert_eq!(f.decide(Input::Down(Button::Middle)), Verdict::Swallow { report: false });
         assert_eq!(f.decide(Input::Up(Button::Middle)), Verdict::Swallow { report: false });
         assert_eq!(f.decide(Input::Other), Verdict::Pass);
+    }
+
+    #[test]
+    fn draining_swallows_only_the_releases_still_owed() {
+        let mut f = Filter::default();
+        f.decide(Input::Down(Button::Left));
+        f.decide(Input::Down(Button::X1));
+        assert!(f.holding());
+        assert_eq!(f.drain(Input::Move), Verdict::Pass, "the cursor moves freely");
+        assert_eq!(f.drain(Input::Wheel), Verdict::Pass);
+        assert_eq!(f.drain(Input::Down(Button::Right)), Verdict::Pass, "new presses reach the apps");
+        assert_eq!(f.drain(Input::Up(Button::Right)), Verdict::Pass);
+        assert_eq!(f.drain(Input::Up(Button::Left)), Verdict::Swallow { report: false });
+        assert!(f.holding());
+        assert_eq!(f.drain(Input::Up(Button::X1)), Verdict::Swallow { report: false });
+        assert!(!f.holding());
+        assert_eq!(f.drain(Input::Up(Button::Left)), Verdict::Pass, "owed once only");
     }
 
     #[test]
