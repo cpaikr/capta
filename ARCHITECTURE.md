@@ -1,8 +1,8 @@
 # Architecture
 
-**Status:** milestone 1 (region capture) is built: the tray process, the
-capture state machine, the overlay, the mouse hook and the clipboard copy.
-Element detection, the editor, the library and the storage thread are still
+**Status:** milestones 1 and 2 are built: the tray process, the capture state
+machine, the overlay, the mouse hook, the clipboard copy, and highlighting with
+its detection thread. The editor, the library and the storage thread are still
 intended design.
 
 ## Two crates
@@ -14,12 +14,13 @@ intended design.
 
 Split further only when a real need appears.
 
-### Where milestone 1 put things
+### Where things are
 
 | `capta-core` module | Holds |
 | --- | --- |
-| `capture` | The capture `Session`: events in, redraw or end out, and the 60 s limit |
-| `input` | Which mouse input the hook swallows, and which button events it reports |
+| `capture` | The capture `Session`: events in, redraw, lookups or end out; stale answers, the 250 ms fallback and the 60 s limit |
+| `highlight` | Turning what was found at a point into levels, and the wheel's place in them |
+| `input` | Which mouse input the hook swallows, and which button and wheel events it reports |
 | `geom`, `image` | Rectangles, pixel buffers, the frozen or live backdrop, the clipboard DIB |
 | `marks` | Layout of the selection frame, crosshair and loupe, and what to repaint |
 | `settings` | The settings file format and its defaults |
@@ -28,8 +29,11 @@ Split further only when a real need appears.
 | --- | --- |
 | `app` | The hidden window that turns messages into events, and capture mode itself |
 | `hook` | The low-level mouse hook thread |
+| `detection` | The detection thread, and the window-only lookup the UI thread may call |
+| `uia` | The UI Automation client, used only on the detection thread |
+| `window` | Windows under a point and visible windows, from the window manager alone |
 | `overlay` | The layered window and its painting |
-| `screen` | Monitors, screen copies and the mouse pointer |
+| `screen` | Monitors and their work areas, screen copies and the mouse pointer |
 | `tray`, `clipboard`, `files`, `log` | Tray icon and notifications, clipboard, settings file, log file |
 | `watchdog` | The thread that ends a stuck process |
 | `messages` | Every private message, hotkey and timer number |
@@ -72,9 +76,9 @@ rectangle or image. Keep them in one state machine in `capta-core`, which takes
 an event and returns the actions to carry out:
 
 ```text
-event  (hotkey, mouse moved, button, wheel, detection result, time passed)
+event  (mouse moved, button, wheel, lookup answer, time passed) + time since start
   -> capture state
-  -> actions (show highlight, look up point, take capture, leave capture mode)
+  -> step (redraw, look up a point, or end: take a rectangle, cancel, time out)
 ```
 
 `capta` turns Windows messages into events and carries out the actions. The
@@ -107,7 +111,7 @@ stays click-through in frozen mode too, so element lookup still reaches the app.
 | UI | Windows, painting, capture state | Never calls UI Automation |
 | Mouse hook | Swallows and forwards input during capture | Never waits for anything |
 | Watchdog | Ends the process when capture mode is stuck | Never logs or waits first |
-| Detection (milestone 2) | Owns the UI Automation client | Answers only the newest cursor point |
+| Detection | Owns the UI Automation client | Answers only the newest cursor point |
 | Storage (milestone 3) | Encodes the PNG and writes the library | Never delays the clipboard copy |
 
 The mouse hook thread exists only during capture, plus up to 3 s after it when
@@ -139,14 +143,24 @@ Anything copied or saved from the editor must contain only the flattened pixels,
 never the original under a redaction. The library is the one place that keeps
 the original.
 
-## What to change when porting the prototype
+## Highlighting
 
-- **`main.rs` mixes capture rules with Windows calls.** Move the rules into the
-  state machine.
-- **`Selection` is sound and well tested,** but its levels carry display text
-  such as "Screen without taskbar". Store a kind and let the app word it.
-- **`detect.rs` does three jobs:** window lookup, UI Automation and monitor
-  information. Separate them.
+The session asks for each new cursor point with `LookUp::Element`. The UI
+thread swaps the point into the detection thread's one-slot mailbox and moves
+on. The detection thread sends the innermost element first, then its parents
+(walked for at most 250 ms, abandoned when a newer point arrives), through a
+channel and a payload-free `WM_APP_FOUND`. Each answer carries the capture's
+number, so a late answer never reaches the next capture.
 
-Milestone 1 already replaced the prototype's hook, message numbers and console
-errors.
+When the newest point has waited 250 ms, the session asks for
+`LookUp::Windows`. The UI thread answers it at once from `window`, which never
+sends a message to another program, so a hung program cannot stall it. The
+same lookup answers a click made before anything was highlighted.
+
+`capta-core` gets plain rectangles and turns them into levels with a kind
+(element, child window, window, work area, screen). The overlay words the kind
+in its label; the core holds no display text.
+
+The port from the prototype followed the plan made before it: the rules moved
+into the state machine, levels store a kind, and window lookup, UI Automation
+and monitor information are separate modules.

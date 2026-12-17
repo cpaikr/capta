@@ -1,12 +1,13 @@
 //! Monitors, copying screen pixels, and the mouse pointer.
 
 use capta_core::geom::{Point, Rect};
+use capta_core::highlight::Monitor;
 use capta_core::image::Image;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
-    DeleteObject, GdiFlush, GetDC, GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromPoint, ReleaseDC, SRCCOPY, SelectObject,
+    DeleteObject, GdiFlush, GetDC, GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ, HMONITOR, MONITOR_DEFAULTTONEAREST,
+    MONITORINFO, MonitorFromPoint, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -28,19 +29,30 @@ pub fn virtual_desktop() -> Rect {
 
 /// The monitor nearest to `p`, and its effective DPI.
 pub fn monitor_at(p: Point) -> (Rect, u32) {
+    let (monitor, info) = monitor_info(p);
+    let (mut dpi, mut unused) = (96, 96);
+    // SAFETY: a monitor handle from MonitorFromPoint and valid out pointers.
+    if unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi, &raw mut unused) }.is_err() {
+        dpi = 96;
+    }
+    (info.map_or_else(virtual_desktop, |i| rect_from(i.rcMonitor)), dpi)
+}
+
+/// The monitor nearest to `p`, with and without the taskbar.
+pub fn monitor(p: Point) -> Monitor {
+    match monitor_info(p).1 {
+        Some(info) => Monitor { full: rect_from(info.rcMonitor), work: rect_from(info.rcWork) },
+        None => Monitor { full: virtual_desktop(), work: virtual_desktop() },
+    }
+}
+
+fn monitor_info(p: Point) -> (HMONITOR, Option<MONITORINFO>) {
     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>().try_into().unwrap_or(0), ..Default::default() };
-    // SAFETY: valid out pointers; MONITOR_DEFAULTTONEAREST always gives a monitor.
+    // SAFETY: valid out pointer; MONITOR_DEFAULTTONEAREST always gives a monitor.
     unsafe {
         let monitor = MonitorFromPoint(POINT { x: p.x, y: p.y }, MONITOR_DEFAULTTONEAREST);
-        let (mut dpi, mut unused) = (96, 96);
-        if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi, &raw mut unused).is_err() {
-            dpi = 96;
-        }
-        if GetMonitorInfoW(monitor, &raw mut info).as_bool() {
-            (rect_from(info.rcMonitor), dpi)
-        } else {
-            (virtual_desktop(), dpi)
-        }
+        let ok = GetMonitorInfoW(monitor, &raw mut info).as_bool();
+        (monitor, ok.then_some(info))
     }
 }
 

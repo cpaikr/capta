@@ -9,13 +9,14 @@ use std::fmt::Display;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
-use capta_core::capture::{End, Event, Session, Step};
-use capta_core::geom::Rect;
+use capta_core::capture::{End, Event, LookUp, Session, Step};
+use capta_core::geom::{Point, Rect};
+use capta_core::highlight::Stage;
 use capta_core::image::{Backdrop, Image};
 use capta_core::input::button_event;
 use capta_core::marks::magnifier_source;
 use capta_core::settings::{CaptureMode, Settings};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -29,9 +30,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{Error, w};
 
+use crate::detection::{self, Detection, Found};
 use crate::hook::{self, Hook};
 use crate::messages::{
-    HOTKEY_CAPTURE, HOTKEY_ESC, TIMER_CAPTURE, TIMER_MENU_CAPTURE, WM_APP_BUTTON, WM_APP_MOVE, WM_APP_TRAY,
+    HOTKEY_CAPTURE, HOTKEY_ESC, TIMER_CAPTURE, TIMER_MENU_CAPTURE, WM_APP_BUTTON, WM_APP_FOUND, WM_APP_MOVE,
+    WM_APP_TRAY, WM_APP_WHEEL,
 };
 use crate::overlay::{Overlay, OverlayWindow};
 use crate::screen::{self, Pointer};
@@ -55,7 +58,8 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 /// Run the tray app until Exit. Returns the process exit code.
 pub fn run() -> Result<(), Error> {
     let hwnd = create_control_window()?;
-    let app = App::new(hwnd, OverlayWindow::create()?)?;
+    let detection = Detection::start(hwnd).map_err(|e| Error::new(E_FAIL, e.to_string()))?;
+    let app = App::new(hwnd, OverlayWindow::create()?, detection)?;
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     log::info(format_args!("capta {} started", env!("CARGO_PKG_VERSION")));
     let mut msg = MSG::default();
@@ -172,6 +176,10 @@ struct App {
     tray: Tray,
     overlay_window: OverlayWindow,
     taskbar_created: u32,
+    detection: Detection,
+    /// Captures begun so far; numbers each one, so a late answer from the
+    /// detection thread is never applied to the next capture.
+    captures: u64,
     capture: Option<Capture>,
     menu_open: bool,
     /// The last settings problem shown, so it is shown once, not every capture.
@@ -179,7 +187,7 @@ struct App {
 }
 
 impl App {
-    fn new(hwnd: HWND, overlay_window: OverlayWindow) -> Result<App, Error> {
+    fn new(hwnd: HWND, overlay_window: OverlayWindow, detection: Detection) -> Result<App, Error> {
         let tray = Tray::new(hwnd)?;
         tray.add()?;
         // SAFETY: registering a message name has no preconditions.
@@ -190,10 +198,14 @@ impl App {
             tray,
             overlay_window,
             taskbar_created,
+            detection,
+            captures: 0,
             capture: None,
             menu_open: false,
             settings_problem: None,
         };
+        // Electron apps expose their elements only once asked, so ask early.
+        app.detection.warm_up();
         let modifiers = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
         // SAFETY: registers a hotkey for our own window; Windows removes it when
         // the window is destroyed.
@@ -216,6 +228,8 @@ impl App {
                 _ => {}
             },
             WM_APP_MOVE => self.feed(Event::Moved(hook::latest_point())),
+            WM_APP_WHEEL => self.feed(Event::Wheel(hook::decode_wheel(wparam))),
+            WM_APP_FOUND => self.collect_found(),
             WM_APP_BUTTON => {
                 if let Some((button, down, at)) = hook::decode_button(wparam, lparam)
                     && let Some(event) = button_event(button, down, at)
@@ -324,7 +338,16 @@ impl App {
         } else {
             None
         };
-        let session = Session::start(desktop, cursor, screen::drag_threshold());
+        // The first lookup goes out now, so the detection thread works while
+        // the overlay appears and the screen is frozen.
+        let (session, first_look_up) = Session::start(desktop, cursor, screen::drag_threshold(), started.elapsed());
+        // Numbered now, so a capture that fails to start never shares its
+        // number with the next one.
+        self.captures += 1;
+        let number = self.captures;
+        if let LookUp::Element(p) = first_look_up {
+            self.detection.look_up(number, p);
+        }
         let view = session.view();
         let armed = watchdog::Armed::arm();
         let mut grab_ms = Vec::new();
@@ -355,6 +378,7 @@ impl App {
             ms_since(started)
         ));
         let freeze_pending = settings.capture == CaptureMode::Frozen && frozen.is_none();
+        self.detection.warm_up();
         Ok(Capture {
             hook,
             esc,
@@ -368,6 +392,8 @@ impl App {
             pointer,
             started,
             grab_ms,
+            number,
+            stats: Stats::default(),
         })
     }
 
@@ -396,40 +422,83 @@ impl App {
     }
 
     fn tick(&mut self) {
-        if let Some(capture) = &self.capture {
-            let elapsed = capture.started.elapsed();
-            self.feed(Event::Elapsed(elapsed));
-        }
+        self.feed(Event::Tick);
     }
 
     fn feed(&mut self, event: Event) {
         let Some(capture) = &mut self.capture else { return };
         watchdog::beat();
-        let mut step = capture.session.handle(event);
-        // Moves can keep the timer from firing, so check the limit here too.
-        if let Step::End(end) = capture.session.handle(Event::Elapsed(capture.started.elapsed())) {
-            step = Step::End(end);
-        }
-        match step {
-            Step::Stay => {}
-            Step::Redraw => {
-                if let Err(e) = capture.redraw() {
-                    self.finish(End::Cancelled);
-                    self.report("Capture stopped", format!("drawing the overlay failed: {e}"));
+        let step = capture.session.handle(capture.started.elapsed(), event);
+        self.act(step);
+    }
+
+    /// Carry out a step. A windows lookup is answered at once, which can
+    /// lead to one more step.
+    fn act(&mut self, mut step: Step) {
+        // The session asks for windows at most once per answer, so two rounds
+        // suffice; the bound only guards against a bug looping here.
+        for _ in 0..4 {
+            let Some(capture) = &mut self.capture else { return };
+            let (redraw, look_up) = match step {
+                Step::End(end) => {
+                    self.finish(end);
+                    return;
+                }
+                Step::Carry { redraw, look_up } => (redraw, look_up),
+            };
+            if redraw && let Err(e) = capture.redraw() {
+                self.finish(End::Cancelled);
+                self.report("Capture stopped", format!("drawing the overlay failed: {e}"));
+                return;
+            }
+            match look_up {
+                None => return,
+                Some(LookUp::Element(p)) => {
+                    self.detection.look_up(capture.number, p);
+                    return;
+                }
+                Some(LookUp::Windows(p)) => {
+                    let started = Instant::now();
+                    let windows = detection::windows_at(p);
+                    capture.stats.windows_ms.push(ms_since(started));
+                    step = capture.session.handle(capture.started.elapsed(), Event::Found(windows));
                 }
             }
-            Step::End(end) => self.finish(end),
+        }
+    }
+
+    /// Hand the detection thread's answers to the capture they belong to.
+    fn collect_found(&mut self) {
+        // Always drain, so answers for an ended capture do not pile up.
+        let found: Vec<Found> = self.detection.results().collect();
+        for f in found {
+            let Some(capture) = &mut self.capture else { return };
+            if f.capture != capture.number {
+                continue;
+            }
+            capture.stats.record(&f);
+            self.feed(Event::Found(f.lookup));
         }
     }
 
     /// Leave capture mode, then act on how it ended.
     fn finish(&mut self, end: End) {
-        let Some(capture) = self.capture.take() else { return };
+        let Some(mut capture) = self.capture.take() else { return };
+        self.detection.forget();
+        let level = capture.session.view().level;
+        let stats = std::mem::take(&mut capture.stats);
         let (leftovers, frame_ms) = capture.close();
         log::info(format_args!(
-            "capture ended: {end:?}; frames {}; magnifier copies {}",
+            "capture ended: {end:?} ({}); frames {}; magnifier copies {}",
+            level.map_or_else(|| "region".to_owned(), |l| format!("{l:?}")),
             summary(&frame_ms),
             summary(&leftovers.grab_ms)
+        ));
+        log::info(format_args!(
+            "lookups: first answer {}; full levels {}; windows {}",
+            summary(&stats.first_ms),
+            summary(&stats.full_ms),
+            summary(&stats.windows_ms)
         ));
         match end {
             End::Take(area) => {
@@ -510,6 +579,40 @@ struct Capture {
     pointer: Option<Pointer>,
     started: Instant,
     grab_ms: Vec<f64>,
+    number: u64,
+    stats: Stats,
+}
+
+/// Lookup times for the log, in milliseconds.
+#[derive(Default)]
+struct Stats {
+    /// From taking a point to its first answer, leaf or full.
+    first_ms: Vec<f64>,
+    /// From taking a point to its full levels.
+    full_ms: Vec<f64>,
+    /// Windows looked up on the UI thread, as a fallback or for a click.
+    windows_ms: Vec<f64>,
+    /// The point of the last leaf answer, whose full answer is not a first.
+    leaf_at: Option<Point>,
+}
+
+impl Stats {
+    fn record(&mut self, f: &Found) {
+        let ms = f.took.as_secs_f64() * 1000.0;
+        match f.lookup.stage {
+            Stage::Leaf => {
+                self.first_ms.push(ms);
+                self.leaf_at = Some(f.lookup.at);
+            }
+            Stage::Final => {
+                if self.leaf_at.take() != Some(f.lookup.at) {
+                    self.first_ms.push(ms);
+                }
+                self.full_ms.push(ms);
+            }
+            Stage::Windows => {}
+        }
+    }
 }
 
 /// What a finished capture still needs after capture mode is gone.

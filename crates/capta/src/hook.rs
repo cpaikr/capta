@@ -33,7 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_RBUTTONUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1,
 };
 
-use crate::messages::{WM_APP_BUTTON, WM_APP_HOOK_DRAIN, WM_APP_MOVE};
+use crate::messages::{WM_APP_BUTTON, WM_APP_HOOK_DRAIN, WM_APP_MOVE, WM_APP_WHEEL};
 
 /// How long the UI thread waits for the hook to be installed.
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(2);
@@ -100,11 +100,25 @@ fn encode_button(button: Button, down: bool) -> WPARAM {
     WPARAM((index << 1) | usize::from(down))
 }
 
+#[expect(clippy::cast_sign_loss, reason = "bit-for-bit; decode_wheel undoes it")]
+fn encode_wheel(delta: i32) -> WPARAM {
+    WPARAM(delta as isize as usize)
+}
+
+/// Read a `WM_APP_WHEEL` message: how far the wheel turned, positive away
+/// from the person.
+#[expect(clippy::cast_possible_truncation, clippy::cast_possible_wrap, reason = "inverse of encode_wheel")]
+pub fn decode_wheel(wparam: WPARAM) -> i32 {
+    wparam.0 as isize as i32
+}
+
 fn classify(message: u32, info: &MSLLHOOKSTRUCT) -> Input {
     let x_button = || if (info.mouseData >> 16) as u16 == XBUTTON1 { Button::X1 } else { Button::X2 };
     match message {
         WM_MOUSEMOVE => Input::Move,
-        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => Input::Wheel,
+        // The high word is the signed distance turned.
+        WM_MOUSEWHEEL => Input::Wheel(i32::from(((info.mouseData >> 16) as u16).cast_signed())),
+        WM_MOUSEHWHEEL => Input::SideWheel,
         WM_LBUTTONDOWN => Input::Down(Button::Left),
         WM_LBUTTONUP => Input::Up(Button::Left),
         WM_RBUTTONDOWN => Input::Down(Button::Right),
@@ -153,9 +167,15 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                 }
             }
             Verdict::Swallow { report } => {
-                if report && let Input::Down(button) | Input::Up(button) = input {
-                    let down = matches!(input, Input::Down(_));
-                    post(WM_APP_BUTTON, encode_button(button, down), point_lparam(at));
+                if report {
+                    match input {
+                        Input::Down(button) | Input::Up(button) => {
+                            let down = matches!(input, Input::Down(_));
+                            post(WM_APP_BUTTON, encode_button(button, down), point_lparam(at));
+                        }
+                        Input::Wheel(delta) => post(WM_APP_WHEEL, encode_wheel(delta), LPARAM(0)),
+                        Input::Move | Input::SideWheel | Input::Other => {}
+                    }
                 }
                 return LRESULT(1);
             }
@@ -290,11 +310,20 @@ mod tests {
     }
 
     #[test]
+    fn wheel_distances_round_trip() {
+        for delta in [120, -120, 7, -360, i32::from(i16::MIN)] {
+            assert_eq!(decode_wheel(encode_wheel(delta)), delta);
+        }
+    }
+
+    #[test]
     fn x_buttons_are_told_apart() {
         let info = |data: u32| MSLLHOOKSTRUCT { mouseData: data << 16, ..Default::default() };
         assert_eq!(classify(WM_XBUTTONDOWN, &info(1)), Input::Down(Button::X1));
         assert_eq!(classify(WM_XBUTTONUP, &info(2)), Input::Up(Button::X2));
-        assert_eq!(classify(WM_MOUSEHWHEEL, &info(0)), Input::Wheel);
+        assert_eq!(classify(WM_MOUSEHWHEEL, &info(0)), Input::SideWheel);
+        assert_eq!(classify(WM_MOUSEWHEEL, &info(0xFF88)), Input::Wheel(-120));
+        assert_eq!(classify(WM_MOUSEWHEEL, &info(240)), Input::Wheel(240));
         assert_eq!(classify(0x0999, &info(0)), Input::Other);
     }
 }

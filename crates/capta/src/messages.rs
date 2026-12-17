@@ -13,6 +13,10 @@ pub const WM_APP_TRAY: u32 = WM_APP + 3;
 /// To the hook thread, not a window: capture is over, so stop swallowing and
 /// unhook once every swallowed press has had its release.
 pub const WM_APP_HOOK_DRAIN: u32 = WM_APP + 4;
+/// From the mouse hook: the wheel turned. See `hook::decode_wheel`.
+pub const WM_APP_WHEEL: u32 = WM_APP + 5;
+/// From the detection thread: answers are waiting in `Detection::results`.
+pub const WM_APP_FOUND: u32 = WM_APP + 6;
 
 pub const HOTKEY_CAPTURE: i32 = 1;
 /// Registered only during capture, so Esc reaches other apps the rest of the

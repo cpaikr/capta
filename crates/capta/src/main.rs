@@ -6,6 +6,7 @@
 
 mod app;
 mod clipboard;
+mod detection;
 mod files;
 mod hook;
 mod log;
@@ -13,7 +14,9 @@ mod messages;
 mod overlay;
 mod screen;
 mod tray;
+mod uia;
 mod watchdog;
+mod window;
 
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
 use windows::Win32::System::Threading::CreateMutexW;

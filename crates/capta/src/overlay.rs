@@ -12,6 +12,7 @@ use std::time::Instant;
 
 use capta_core::capture::View;
 use capta_core::geom::Rect;
+use capta_core::highlight::LevelKind;
 use capta_core::image::{Backdrop, Canvas, Image};
 use capta_core::marks::{ACCENT, CENTER_DARK, CENTER_LIGHT, LABEL_BACKGROUND, LOUPE_FRAME, Marks, Style, label_text};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -164,7 +165,11 @@ impl Overlay {
         let started = Instant::now();
         let (monitor, dpi) = monitor_at(view.cursor);
         let style = Style::for_dpi(dpi);
-        let text: Vec<u16> = label_text(view).encode_utf16().collect();
+        let text = match view.level.and_then(level_word) {
+            Some(word) => format!("{}    {word}", label_text(view)),
+            None => label_text(view),
+        };
+        let text: Vec<u16> = text.encode_utf16().collect();
         let font = self.font_for(dpi);
         let label_size = measure(self.surface.dc, font, &text);
         let marks = Marks::layout(view, monitor, &style, label_size);
@@ -287,6 +292,17 @@ impl Drop for Overlay {
         if let Some((_, font)) = self.font.take() {
             release_font(self.surface.dc, font);
         }
+    }
+}
+
+/// The word for a highlighted level in the label. Elements need none: the
+/// highlight shows what they are.
+fn level_word(kind: LevelKind) -> Option<&'static str> {
+    match kind {
+        LevelKind::Element | LevelKind::ChildWindow => None,
+        LevelKind::Window => Some("Window"),
+        LevelKind::WorkArea => Some("Screen without taskbar"),
+        LevelKind::Screen => Some("Screen"),
     }
 }
 
