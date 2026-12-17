@@ -4,7 +4,8 @@ A light screenshot tool for Windows, built to replace Snagit for still images.
 
 Point at anything on screen and capta highlights the window, pane or control
 under the cursor. Scroll the wheel to widen the selection, click to copy it,
-and mark it up in a quick editor if needed.
+and mark it up in a quick editor if needed. Past captures stay in a searchable
+library on your PC.
 
 **Status:** scaffold only. The app does nothing yet. A separate prototype in
 [`reference/`](reference/README.md) shows the highlighting and copying working.

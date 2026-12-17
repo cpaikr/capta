@@ -10,7 +10,12 @@ Chosen by the owner on 2026-12-17.
 - Drag a region, with a magnifier, crosshair, pixel coordinates and size.
 - Delayed capture, for menus.
 - Repeat the last region with one hotkey.
-- Scrolling capture.
+- Scrolling capture: you scroll by hand while capta stitches the frames.
+- Optionally include the mouse cursor.
+
+One main hotkey starts a capture: click takes the highlighted element, drag
+takes a region. A second hotkey repeats the last region. Delay and scrolling
+start from the tray menu or a key pressed during capture.
 
 **Edit**
 
@@ -18,23 +23,51 @@ Chosen by the owner on 2026-12-17.
 - Step numbers that count up by themselves.
 - Blur, pixelate or black out.
 - Crop, cut-out with a torn edge, resize, border and shadow.
+- Paste or drop an existing image to annotate it.
+- Combine captures by dragging a past one onto the current one.
 
 **Output**
 
 - Copy to the clipboard as soon as the capture is taken.
-- Optionally open a quick editor, then copy or save.
+- Show a small preview in the corner for a few seconds. Click it to open the
+  editor, then copy or save; ignore it to carry on.
+
+**Library**
+
+- Every capture is kept in the library until the owner deletes it.
+- A strip of recent captures in the editor, and a full grid grouped by day.
+- Search by source app or window title.
+- Reopen a capture with everything still editable, including redaction.
+- Warn when the library passes a size limit. Never delete by itself.
+- A button that sends captures older than a chosen number of days to the trash.
+- The trash is inside capta. Captures can be restored from it with their
+  annotations, and it is emptied by hand.
 
 **Settings**
 
 - Choose whether the screen freezes or stays live during a capture.
 
-**Left out:** video and GIF recording, OCR, a capture library, automatic saving
-to a folder, and pinning captures on screen.
+**Left out:** video and GIF recording, OCR, automatic export to a folder of the
+owner's choice, saved tool styles, and pinning captures on screen.
 
 ## Decisions
 
 - **Rust and native Windows APIs.** Snagit's slowness is the reason for this
   project, so no webview and no .NET runtime.
+- **The editor is a separate process,** the same `capta.exe` started on demand.
+  The tray app stays small, and an editor crash cannot stop captures.
+- **egui for the editor and library.** The grid, search and Korean text input are
+  too much to build by hand. Microsoft's `windows-reactor` (WinUI) looks more
+  native but was still a preview with open crash bugs on 2026-12-17.
+- **SQLite plus PNG files for the library.** Originals are ordinary PNG files;
+  dates, app names, window titles and annotations go in one database.
+- **The library holds unredacted originals and window titles,** accepted by the
+  owner so that redaction stays editable. Images exported from the editor never
+  contain the pixels under a redaction. The copy made at capture time is
+  unredacted, because nothing has been marked yet.
+- **A trash inside capta, not the Windows Recycle Bin,** which would give back only
+  the PNG without its annotations. Disk space is freed only when it is emptied,
+  so trashed captures still count towards the size warning.
 - **UI Automation for highlighting,** falling back to child windows, then the
   whole window. The prototype showed this works under a full-screen overlay.
 - **The wheel widens the selection:** element, its parents, the window, the
@@ -51,19 +84,38 @@ to a folder, and pinning captures on screen.
   Move to Print Screen when capta replaces it.
 - **Elastic License 2.0,** as in `xllock`.
 
+## Tech stack
+
+| Part | Choice |
+| --- | --- |
+| Language | Rust. `eframe` 0.38 needs 1.95 or newer, so raise the 1.92 pin at milestone 3. |
+| Tray, hotkeys, overlay, hook, detection, clipboard, preview | `windows` 0.101, called directly with no helper crates |
+| Editor and library window | `eframe`/`egui` 0.38, in its own process |
+| Library index | `rusqlite` 0.44 with bundled SQLite |
+| Image files | `image` 0.25, only the PNG and JPEG formats |
+| Settings | `toml` |
+
+Versions were the latest on 2026-12-17. Add each dependency in the milestone
+that first uses it.
+
 ## Milestones
 
 Each one leaves a usable app.
 
-1. **Region capture.** Tray icon, hotkey, overlay, drag with magnifier, copy to
-   the clipboard, Esc to cancel, and the freeze or live setting.
+1. **Region capture.** Tray icon, main hotkey, overlay, drag with magnifier, copy
+   to the clipboard, Esc to cancel, and the settings for freeze or live and for
+   the mouse cursor.
 2. **Highlighting.** Element detection and wheel steps, at least as good as the
    prototype.
-3. **Quick editor.** Arrows, boxes, highlighter, text, step numbers, redaction,
-   crop, undo, copy and save.
-4. **Delay and repeat.**
-5. **Finishing touches.** Cut-out, resize, border, shadow.
-6. **Scrolling capture.** Last, because it is the hardest.
+3. **Editor.** Start with a small egui test of Korean typing, startup time and
+   memory. Then store captures on disk, the preview, the editor process, arrows,
+   boxes, highlighter, text, step numbers, redaction, crop, undo, copy, save, and
+   opening existing images.
+4. **Library.** Recent strip, grid by day, search, reopening with edits, size
+   warning, and the trash with restore and empty.
+5. **Delay and repeat.**
+6. **Finishing touches.** Cut-out, resize, border, shadow, combining captures.
+7. **Scrolling capture.** Last, because it is the hardest.
 
 ## Open questions
 
@@ -73,7 +125,10 @@ Each one leaves a usable app.
 | Draw the overlay with GDI or Direct2D? | Milestone 1 | GDI painting took about 3-7 ms per highlight change in the prototype. The magnifier repaints on every mouse move, so measure that first. |
 | Copy the screen with `BitBlt` or Windows Graphics Capture? | Milestone 1 | `BitBlt` worked in the prototype. HDR screens and protected windows are untested. |
 | Is detection fast enough on a busy PC? | Milestone 2 | See the timings in [docs/ui-detection.md](docs/ui-detection.md). |
-| Build the editor on Direct2D or egui? | Milestone 3 | Compare Korean text input, startup time and memory with a small test of each. |
+| Does egui hold up for Korean typing? | Milestone 3, before building on it | Its Windows IME support improved in 2026 but has open bugs. If it fails, compare `windows-reactor` and Direct2D. |
+| What draws annotations? | Milestone 3 | Screen and export must match. Proposed: Direct2D draws them into a bitmap, and egui only shows it. |
+| Size limit and day count? | Milestone 4 | Proposed defaults: warn at 5 GB, offer 30 days. Both adjustable. |
+| Which keys start delay and scrolling during a capture? | Milestone 5 | |
 | Keep the name capta? | Before a public release | A Rust audio crate already uses it on crates.io. Products and trademarks have not been checked. |
 
 ## Targets
@@ -81,7 +136,8 @@ Each one leaves a usable app.
 Guesses to test against, not measurements:
 
 - Hotkey to visible overlay: under 100 ms.
-- Memory while idle in the tray: under 20 MB.
+- Memory while idle in the tray, with the editor closed: under 20 MB.
+- Preview click to usable editor: under 500 ms.
 
 ## Next step
 

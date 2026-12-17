@@ -23,7 +23,8 @@
   does not fit this repository's license. jietuba (MIT) and winshot
   (BSD-3-Clause) can be reused with their notices.
 - Never commit screenshots of real work, or log window titles, element names or
-  captured text.
+  captured text. Window titles are stored only in the capture library, which
+  stays on the user's PC.
 
 ## Checks
 
