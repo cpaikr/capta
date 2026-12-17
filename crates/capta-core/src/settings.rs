@@ -1,6 +1,7 @@
 //! The settings file: what it may contain and what it means.
 
 use std::fmt;
+use std::time::Duration;
 
 /// Where a capture's pixels come from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -13,12 +14,31 @@ pub enum CaptureMode {
     Live,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub capture: CaptureMode,
     /// Draw the mouse pointer, as it was when the capture started, into the
     /// result.
     pub include_cursor: bool,
+    /// Keep a dragged region on screen to be adjusted until Enter, instead of
+    /// copying it when the drag ends.
+    pub adjust_region: bool,
+    /// How long a delayed capture counts down.
+    pub delay: Duration,
+}
+
+/// The longest delay the settings file accepts, in seconds.
+pub const MAX_DELAY_SECONDS: u64 = 60;
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            capture: CaptureMode::Frozen,
+            include_cursor: false,
+            adjust_region: false,
+            delay: Duration::from_secs(3),
+        }
+    }
 }
 
 /// Written when the file does not exist yet, so the owner sees every setting.
@@ -32,6 +52,15 @@ capture = "frozen"
 # true: draw the mouse pointer into the capture, where it was when the capture
 # started.
 include_cursor = false
+
+# true: a dragged region stays on screen after the drag, so its edges can be
+# moved with the mouse or the arrow keys. Enter copies it, Esc cancels.
+# false: the region is copied as soon as the drag ends.
+adjust_region = false
+
+# Seconds a delayed capture counts down, from 1 to 60. Start one from the tray
+# menu, or press D during a capture.
+delay_seconds = 3
 "#;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,6 +115,22 @@ impl Settings {
                         .as_bool()
                         .ok_or(SettingsError::Invalid { key: "include_cursor", expected: "true or false" })?;
                 }
+                "adjust_region" => {
+                    settings.adjust_region = value
+                        .as_bool()
+                        .ok_or(SettingsError::Invalid { key: "adjust_region", expected: "true or false" })?;
+                }
+                "delay_seconds" => {
+                    let seconds = value
+                        .as_integer()
+                        .and_then(|n| u64::try_from(n).ok())
+                        .filter(|n| (1..=MAX_DELAY_SECONDS).contains(n))
+                        .ok_or(SettingsError::Invalid {
+                            key: "delay_seconds",
+                            expected: "a whole number from 1 to 60",
+                        })?;
+                    settings.delay = Duration::from_secs(seconds);
+                }
                 other => return Err(SettingsError::UnknownKey(other.to_owned())),
             }
         }
@@ -100,7 +145,46 @@ mod tests {
     #[test]
     fn the_default_file_gives_the_defaults() {
         assert_eq!(Settings::parse(DEFAULT_FILE), Ok(Settings::default()));
-        assert_eq!(Settings::default(), Settings { capture: CaptureMode::Frozen, include_cursor: false });
+        assert_eq!(
+            Settings::default(),
+            Settings {
+                capture: CaptureMode::Frozen,
+                include_cursor: false,
+                adjust_region: false,
+                delay: Duration::from_secs(3)
+            }
+        );
+    }
+
+    #[test]
+    fn files_from_earlier_versions_still_load() {
+        // The default file milestones 1 and 2 wrote, which lacks the newer keys.
+        let earlier =
+            "# capta settings. Changes apply from the next capture.\n\ncapture = \"live\"\n\ninclude_cursor = true\n";
+        assert_eq!(
+            Settings::parse(earlier),
+            Ok(Settings { capture: CaptureMode::Live, include_cursor: true, ..Settings::default() })
+        );
+    }
+
+    #[test]
+    fn adjusting_and_the_delay_can_be_set() {
+        assert_eq!(
+            Settings::parse("adjust_region = true\ndelay_seconds = 10"),
+            Ok(Settings { adjust_region: true, delay: Duration::from_secs(10), ..Settings::default() })
+        );
+        assert_eq!(Settings::parse("delay_seconds = 60").map(|s| s.delay), Ok(Duration::from_secs(60)));
+        for bad in ["0", "61", "-3", "2.5", "\"3\""] {
+            assert_eq!(
+                Settings::parse(&format!("delay_seconds = {bad}")).map_err(|e| e.to_string()),
+                Err("\"delay_seconds\" must be a whole number from 1 to 60".into()),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            Settings::parse("adjust_region = 1").map_err(|e| e.to_string()),
+            Err("\"adjust_region\" must be true or false".into())
+        );
     }
 
     #[test]
@@ -108,11 +192,11 @@ mod tests {
         assert_eq!(Settings::parse(""), Ok(Settings::default()));
         assert_eq!(
             Settings::parse("capture = \"live\"\n"),
-            Ok(Settings { capture: CaptureMode::Live, include_cursor: false })
+            Ok(Settings { capture: CaptureMode::Live, ..Settings::default() })
         );
         assert_eq!(
             Settings::parse("include_cursor = true"),
-            Ok(Settings { capture: CaptureMode::Frozen, include_cursor: true })
+            Ok(Settings { include_cursor: true, ..Settings::default() })
         );
     }
 

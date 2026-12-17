@@ -1,39 +1,46 @@
-//! The low-level mouse hook that swallows clicks during capture.
+//! The low-level mouse and keyboard hooks that swallow clicks and the capture
+//! keys during capture.
 //!
-//! The overlay lets input through, so without this hook a drag would also
-//! select text or move windows in the app underneath. The hook runs on its own
-//! thread with its own message loop, so painting on the UI thread never delays
-//! the system's mouse. Its callback never waits: it reads and writes atomics,
-//! calls `PostMessageW` and returns. Which input it swallows is decided by
-//! `capta_core::input::Filter`.
+//! The overlay lets input through, so without these hooks a drag would also
+//! select text or move windows in the app underneath, and an arrow key would
+//! move its caret. Both hooks run on one thread of their own with its own
+//! message loop, so painting on the UI thread never delays the system's mouse
+//! or keyboard. Their callbacks never wait: they read and write atomics and
+//! this thread's own state, call `GetAsyncKeyState` and `PostMessageW`, and
+//! return. Which input they swallow is decided by `capta_core::input::Filter`.
 //!
-//! When capture ends while a swallowed button is still held, the hook stays
-//! for up to [`DRAIN_LIMIT_MS`] to swallow that button's release too, because
-//! an app that never saw the press may act on a lone release (a lone right
-//! release opens a context menu, a lone X release goes back a page). It lets
-//! everything else through meanwhile.
+//! When capture ends while a swallowed button or key is still held, the hooks
+//! stay for up to [`DRAIN_LIMIT_MS`] to swallow its release too (and a key's
+//! auto-repeat), because an app that never saw the press may act on a lone
+//! release (a lone right release opens a context menu, a lone X release goes
+//! back a page). They let everything else through meanwhile.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use capta_core::geom::Point;
-use capta_core::input::{Button, Filter, Input, Verdict};
+use capta_core::input::{Button, Filter, Input, Key, KeyInput, KeyVerdict, Keys, Press, Verdict};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
     GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_D, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_LWIN, VK_MENU, VK_RETURN,
+    VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_UP,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, HC_ACTION, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostMessageW,
-    PostQuitMessage, PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1,
+    CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
+    PostMessageW, PostQuitMessage, PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_TIMER,
+    WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1,
 };
 
-use crate::messages::{WM_APP_BUTTON, WM_APP_HOOK_DRAIN, WM_APP_MOVE, WM_APP_WHEEL};
+use crate::messages::{WM_APP_BUTTON, WM_APP_HOOK_DRAIN, WM_APP_KEY, WM_APP_MOVE, WM_APP_WHEEL};
 
 /// How long the UI thread waits for the hook to be installed.
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(2);
@@ -46,10 +53,14 @@ static TARGET: AtomicIsize = AtomicIsize::new(0);
 static LATEST: AtomicU64 = AtomicU64::new(0);
 /// A move message is on its way, so the next move need not post another.
 static MOVE_PENDING: AtomicBool = AtomicBool::new(false);
+/// The keys a draining hook thread still owes a release, as `Keys` bits. A
+/// capture that starts meanwhile is hooked first, so its own hook sees those
+/// keys' repeats and release, and must swallow them silently too.
+static OWED_KEYS: AtomicU8 = AtomicU8::new(0);
 
 thread_local! {
     /// These live on the hook thread, which is the only thread calling the
-    /// hook, so they need no locks.
+    /// hooks, so they need no locks.
     static FILTER: Cell<Filter> = Cell::new(Filter::default());
     /// Capture is over; see [`Filter::drain`].
     static DRAINING: Cell<bool> = const { Cell::new(false) };
@@ -112,6 +123,32 @@ pub fn decode_wheel(wparam: WPARAM) -> i32 {
     wparam.0 as isize as i32
 }
 
+/// The virtual key of each capture key, in the order of `Key::ALL`.
+const KEY_CODES: [VIRTUAL_KEY; 8] = [VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_RETURN, VK_SPACE, VK_ESCAPE, VK_D];
+
+fn key_of(vk: u32) -> Option<Key> {
+    let index = KEY_CODES.iter().position(|k| u32::from(k.0) == vk)?;
+    Key::ALL.get(index).copied()
+}
+
+/// Whether a key is down now. Never waits.
+fn pressed(vk: VIRTUAL_KEY) -> bool {
+    // SAFETY: GetAsyncKeyState has no preconditions. The high bit is set
+    // while the key is down.
+    unsafe { GetAsyncKeyState(i32::from(vk.0)) < 0 }
+}
+
+fn encode_press(press: Press) -> WPARAM {
+    let index = Key::ALL.iter().position(|k| *k == press.key).unwrap_or(0);
+    WPARAM(index | usize::from(press.shift) << 4 | usize::from(press.repeat) << 5)
+}
+
+/// Read a `WM_APP_KEY` message: which capture key went down.
+pub fn decode_press(wparam: WPARAM) -> Option<Press> {
+    let key = *Key::ALL.get(wparam.0 & 0xF)?;
+    Some(Press { key, shift: wparam.0 & 1 << 4 != 0, repeat: wparam.0 & 1 << 5 != 0 })
+}
+
 fn classify(message: u32, info: &MSLLHOOKSTRUCT) -> Input {
     let x_button = || if (info.mouseData >> 16) as u16 == XBUTTON1 { Button::X1 } else { Button::X2 };
     match message {
@@ -138,25 +175,36 @@ fn post(message: u32, wparam: WPARAM, lparam: LPARAM) {
     let _ = unsafe { PostMessageW(Some(target), message, wparam, lparam) };
 }
 
+/// Run `decide` on this thread's filter, which is told whether capture is
+/// over. Once it is, and no release is owed any more, end the hook thread.
+fn filter<T>(decide: impl FnOnce(&mut Filter, bool) -> T) -> T {
+    let draining = DRAINING.get();
+    FILTER.with(|f| {
+        let mut filter = f.get();
+        let verdict = decide(&mut filter, draining);
+        f.set(filter);
+        if draining {
+            OWED_KEYS.store(filter.owed_keys().bits(), Ordering::Release);
+        }
+        if draining && !filter.holding() {
+            // SAFETY: only sets this thread's quit flag; never waits.
+            unsafe { PostQuitMessage(0) };
+        }
+        verdict
+    })
+}
+
+#[expect(clippy::cast_possible_wrap, reason = "HC_ACTION is 0")]
+const ACTION: i32 = HC_ACTION as i32;
+
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    #[expect(clippy::cast_possible_wrap, reason = "HC_ACTION is 0")]
-    if code == HC_ACTION as i32 {
+    if code == ACTION {
         // SAFETY: for WH_MOUSE_LL with HC_ACTION, lParam points to an
         // MSLLHOOKSTRUCT that lives for this call.
         let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
         #[expect(clippy::cast_possible_truncation, reason = "mouse messages fit in u32")]
         let input = classify(wparam.0 as u32, info);
-        let draining = DRAINING.get();
-        let verdict = FILTER.with(|f| {
-            let mut filter = f.get();
-            let verdict = if draining { filter.drain(input) } else { filter.decide(input) };
-            f.set(filter);
-            if draining && !filter.holding() {
-                // SAFETY: only sets this thread's quit flag; never waits.
-                unsafe { PostQuitMessage(0) };
-            }
-            verdict
-        });
+        let verdict = filter(|f, draining| if draining { f.drain(input) } else { f.decide(input) });
         let at = Point::new(info.pt.x, info.pt.y);
         match verdict {
             Verdict::Pass => {}
@@ -185,30 +233,61 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
-/// The installed hook. Dropping it tells the hook thread to stop swallowing;
-/// the thread unhooks itself as soon as no release is owed, within
-/// [`DRAIN_LIMIT_MS`]. It is not joined, so a held button never delays the UI
-/// thread.
+unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == ACTION {
+        // SAFETY: for WH_KEYBOARD_LL with HC_ACTION, lParam points to a
+        // KBDLLHOOKSTRUCT that lives for this call.
+        let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        if let Some(key) = key_of(info.vkCode) {
+            #[expect(clippy::cast_possible_truncation, reason = "keyboard messages fit in u32")]
+            let message = wparam.0 as u32;
+            // The state of the other keys is already up to date here; only
+            // the key being reported is not.
+            let input = KeyInput {
+                key,
+                down: message == WM_KEYDOWN || message == WM_SYSKEYDOWN,
+                shift: pressed(VK_SHIFT),
+                other_modifiers: [VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN].into_iter().any(pressed),
+            };
+            match filter(|f, draining| if draining { f.drain_key(input) } else { f.decide_key(input) }) {
+                KeyVerdict::Pass => {}
+                KeyVerdict::Swallow(press) => {
+                    if let Some(press) = press {
+                        post(WM_APP_KEY, encode_press(press), LPARAM(0));
+                    }
+                    return LRESULT(1);
+                }
+            }
+        }
+    }
+    // SAFETY: passing the event on, with the arguments we were given.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// The installed hooks. Dropping this tells the hook thread to stop
+/// swallowing; the thread unhooks itself as soon as no release is owed, within
+/// [`DRAIN_LIMIT_MS`]. It is not joined, so a held button or key never delays
+/// the UI thread.
 pub struct Hook {
     thread_id: u32,
     join: Option<JoinHandle<()>>,
 }
 
 impl Hook {
-    /// Install the hook, sending its messages to `target`. `start` is the
-    /// cursor point to report until the first move.
+    /// Install the mouse and keyboard hooks, sending their messages to
+    /// `target`. `start` is the cursor point to report until the first move.
     pub fn install(target: HWND, start: Point) -> Result<Hook, String> {
         TARGET.store(target.0 as isize, Ordering::Relaxed);
         LATEST.store(pack(start), Ordering::Release);
         MOVE_PENDING.store(false, Ordering::Release);
         // Set when the UI thread stops waiting. A hook thread that gets going
-        // after that must remove its hook at once, or clicks stay swallowed
-        // with nobody listening.
+        // after that must remove its hooks at once, or clicks and keys stay
+        // swallowed with nobody listening.
         let abandoned = Arc::new(AtomicBool::new(false));
         let gave_up = Arc::clone(&abandoned);
         let (tx, rx) = mpsc::channel();
         let join = thread::Builder::new()
-            .name("mouse-hook".into())
+            .name("input-hook".into())
             .spawn(move || run_hook_thread(&tx, &gave_up))
             .map_err(|e| format!("could not start the hook thread: {e}"))?;
         match rx.recv_timeout(INSTALL_TIMEOUT) {
@@ -223,7 +302,7 @@ impl Hook {
                 if let Ok(Ok(thread_id)) = rx.try_recv() {
                     drop(Hook { thread_id, join: Some(join) });
                 }
-                Err(format!("the mouse hook was not ready within {} s", INSTALL_TIMEOUT.as_secs()))
+                Err(format!("the hooks were not ready within {} s", INSTALL_TIMEOUT.as_secs()))
             }
         }
     }
@@ -231,8 +310,8 @@ impl Hook {
 
 fn run_hook_thread(tx: &mpsc::Sender<Result<u32, String>>, gave_up: &AtomicBool) {
     let mut msg = MSG::default();
-    // SAFETY: plain Win32 calls on this thread with valid out pointers. The
-    // hook is removed on every path out of this function.
+    // SAFETY: plain Win32 calls on this thread with valid out pointers. Both
+    // hooks are removed on every path out of this function.
     unsafe {
         // Windows silently removes a low-level hook that keeps missing its
         // time limit, so do not let a busy PC starve this thread.
@@ -240,9 +319,27 @@ fn run_hook_thread(tx: &mpsc::Sender<Result<u32, String>>, gave_up: &AtomicBool)
         // Make sure this thread has a message queue before handing out its id.
         let _ = PeekMessageW(&raw mut msg, None, 0, 0, PM_NOREMOVE);
         let module = GetModuleHandleW(None).ok().map(Into::into);
-        match SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0) {
-            Ok(hook) => {
-                FILTER.with(|f| f.set(Filter::default()));
+        let hooks =
+            SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0).and_then(|mouse| {
+                match SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0) {
+                    Ok(keyboard) => Ok([mouse, keyboard]),
+                    Err(e) => {
+                        let _ = UnhookWindowsHookEx(mouse);
+                        Err(e)
+                    }
+                }
+            });
+        match hooks {
+            Ok(hooks) => {
+                // Keys already down belong to the app that saw them go down.
+                // The hooks are called only once this thread asks for
+                // messages, so a key pressed since they were installed either
+                // shows here as down and is let through, or is not down yet
+                // and is the capture's: either way each press and its release
+                // go to the same place.
+                let held = Key::ALL.into_iter().zip(KEY_CODES).filter(|(_, vk)| pressed(*vk)).map(|(k, _)| k).collect();
+                let owed = Keys::from_bits(OWED_KEYS.load(Ordering::Acquire));
+                FILTER.with(|f| f.set(Filter::new(held, owed)));
                 // Send first, then check: either the installer gets our id after
                 // it gave up and stops us, or we see its flag (SeqCst on both).
                 let delivered = tx.send(Ok(GetCurrentThreadId())).is_ok();
@@ -250,6 +347,7 @@ fn run_hook_thread(tx: &mpsc::Sender<Result<u32, String>>, gave_up: &AtomicBool)
                     while GetMessageW(&raw mut msg, None, 0, 0).0 > 0 {
                         if msg.message == WM_APP_HOOK_DRAIN {
                             DRAINING.set(true);
+                            OWED_KEYS.store(FILTER.get().owed_keys().bits(), Ordering::Release);
                             if !FILTER.get().holding() {
                                 break;
                             }
@@ -260,11 +358,25 @@ fn run_hook_thread(tx: &mpsc::Sender<Result<u32, String>>, gave_up: &AtomicBool)
                         }
                     }
                 }
-                let _ = UnhookWindowsHookEx(hook);
+                unhook(hooks);
+                if DRAINING.get() {
+                    OWED_KEYS.store(0, Ordering::Release);
+                }
             }
             Err(e) => {
                 let _ = tx.send(Err(format!("SetWindowsHookExW failed: {e}")));
             }
+        }
+    }
+}
+
+/// Remove both hooks. Kept apart so every path out of the hook thread does
+/// the same.
+fn unhook(hooks: [HHOOK; 2]) {
+    for hook in hooks {
+        // SAFETY: hooks this thread installed and has not removed yet.
+        unsafe {
+            let _ = UnhookWindowsHookEx(hook);
         }
     }
 }
@@ -314,6 +426,26 @@ mod tests {
         for delta in [120, -120, 7, -360, i32::from(i16::MIN)] {
             assert_eq!(decode_wheel(encode_wheel(delta)), delta);
         }
+    }
+
+    #[test]
+    fn presses_round_trip() {
+        for key in Key::ALL {
+            for (shift, repeat) in [(false, false), (true, false), (false, true), (true, true)] {
+                let press = Press { key, shift, repeat };
+                assert_eq!(decode_press(encode_press(press)), Some(press));
+            }
+        }
+        assert_eq!(decode_press(WPARAM(9)), None);
+    }
+
+    #[test]
+    fn capture_keys_are_recognised_by_their_virtual_key() {
+        assert_eq!(key_of(u32::from(VK_LEFT.0)), Some(Key::Left));
+        assert_eq!(key_of(0x44), Some(Key::Delay), "D");
+        assert_eq!(key_of(u32::from(VK_RETURN.0)), Some(Key::Enter));
+        assert_eq!(key_of(0x41), None, "A");
+        assert_eq!(key_of(0x10), None, "Shift");
     }
 
     #[test]

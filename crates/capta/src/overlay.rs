@@ -167,6 +167,7 @@ impl Overlay {
         let style = Style::for_dpi(dpi);
         let text = match view.level.and_then(level_word) {
             Some(word) => format!("{}    {word}", label_text(view)),
+            None if view.adjusting => format!("{}    Enter: copy", label_text(view)),
             None => label_text(view),
         };
         let text: Vec<u16> = text.encode_utf16().collect();
@@ -191,6 +192,7 @@ impl Overlay {
             _ => Vec::new(),
         };
         let lines = marks.crosshair.map(to_canvas);
+        let handles: Vec<Rect> = marks.handles.iter().flatten().copied().map(to_canvas).collect();
         let loupe = marks.loupe;
         let label = to_canvas(loupe.label);
         {
@@ -198,7 +200,7 @@ impl Overlay {
             let mut canvas = Canvas::new(self.surface.pixels(), w, h).ok_or_else(Error::empty)?;
             for d in &dirty {
                 canvas.paint_backdrop(*d, backdrop, selection);
-                for mark in frame.iter().chain(&lines) {
+                for mark in frame.iter().chain(&lines).chain(&handles) {
                     if let Some(part) = mark.intersect(d) {
                         canvas.fill(part, ACCENT);
                     }
@@ -248,28 +250,33 @@ impl Overlay {
             }
             release_font(self.surface.dc, font);
         }
-        let height = -i32::try_from((12 * dpi + 48) / 96).unwrap_or(12);
-        // SAFETY: creates a font we own; deleted in release_font.
-        let font = unsafe {
-            CreateFontW(
-                height,
-                0,
-                0,
-                0,
-                FW_NORMAL.0.try_into().unwrap_or(400),
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS,
-                CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY,
-                0,
-                w!("Segoe UI"),
-            )
-        };
+        let font = create_font(i32::try_from((12 * dpi + 48) / 96).unwrap_or(12));
         self.font = Some((dpi, font));
         font
+    }
+}
+
+/// Segoe UI with letters `height` pixels tall. Delete it with
+/// `release_font` once no longer needed.
+pub(crate) fn create_font(height: i32) -> HFONT {
+    // SAFETY: creates a font the caller owns.
+    unsafe {
+        CreateFontW(
+            -height,
+            0,
+            0,
+            0,
+            FW_NORMAL.0.try_into().unwrap_or(400),
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            0,
+            w!("Segoe UI"),
+        )
     }
 }
 
@@ -308,7 +315,7 @@ fn level_word(kind: LevelKind) -> Option<&'static str> {
 
 /// Give a layered window the bitmap in `dc`, placed at `area`: all of it, or
 /// only `dirty` (in bitmap coordinates).
-fn update_layered(hwnd: HWND, dc: HDC, area: Rect, dirty: Option<Rect>) -> Result<()> {
+pub(crate) fn update_layered(hwnd: HWND, dc: HDC, area: Rect, dirty: Option<Rect>) -> Result<()> {
     let position = POINT { x: area.left, y: area.top };
     let size = SIZE { cx: area.width(), cy: area.height() };
     let source = POINT::default();
@@ -342,7 +349,7 @@ fn update_layered(hwnd: HWND, dc: HDC, area: Rect, dirty: Option<Rect>) -> Resul
 }
 
 /// A font still selected into a DC cannot be deleted, so swap in a stock one.
-fn release_font(dc: HDC, font: HFONT) {
+pub(crate) fn release_font(dc: HDC, font: HFONT) {
     // SAFETY: stock objects need no cleanup; the font is ours.
     unsafe {
         SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
@@ -360,7 +367,7 @@ fn measure(dc: HDC, font: HFONT, text: &[u16]) -> (i32, i32) {
     (size.cx, size.cy)
 }
 
-fn draw_text(dc: HDC, font: HFONT, text: &[u16], area: Rect) {
+pub(crate) fn draw_text(dc: HDC, font: HFONT, text: &[u16], area: Rect) {
     let mut text = text.to_vec();
     let mut r = RECT { left: area.left, top: area.top, right: area.right, bottom: area.bottom };
     // SAFETY: valid DC and font; DrawTextW reads `text` and writes only `r`.

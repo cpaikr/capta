@@ -1,6 +1,7 @@
-//! Where the overlay draws its marks: the selection frame, the crosshair and the
-//! loupe (the magnifier with the coordinates and size below it), and what has
-//! to be repainted when they move.
+//! Where the overlay draws its marks: the selection frame, the handles of a
+//! region being adjusted, the crosshair and the loupe (the magnifier with the
+//! coordinates and size below it), and what has to be repainted when they
+//! move.
 
 use crate::capture::View;
 use crate::geom::{Point, Rect};
@@ -24,6 +25,8 @@ pub struct Style {
     pub zoom: i32,
     pub gap: i32,
     pub padding: i32,
+    /// Side of a handle on an adjustable region.
+    pub handle: i32,
 }
 
 impl Style {
@@ -33,7 +36,7 @@ impl Style {
             let dpi = i32::try_from(dpi.clamp(48, 960)).expect("clamped DPI fits in i32");
             ((px * dpi + 48) / 96).max(1)
         };
-        Style { frame: scale(1), crosshair: 1, zoom: scale(8), gap: scale(20), padding: scale(4) }
+        Style { frame: scale(1), crosshair: 1, zoom: scale(8), gap: scale(20), padding: scale(4), handle: scale(7) }
     }
 
     /// Side length of the magnified square, without its frame.
@@ -62,6 +65,9 @@ pub fn label_text(view: &View) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Marks {
     pub selection: Option<Rect>,
+    /// Squares on the corners and the middle of each side of a region that is
+    /// being adjusted.
+    pub handles: Option<[Rect; 8]>,
     /// Horizontal, then vertical.
     pub crosshair: [Rect; 2],
     pub loupe: Loupe,
@@ -99,7 +105,8 @@ impl Marks {
             style.zoom,
         );
         let label = Rect::new(bounds.left, bounds.bottom - label_h, bounds.right, bounds.bottom);
-        Marks { selection: view.selection, crosshair, loupe: Loupe { bounds, magnifier, center, label } }
+        let handles = view.selection.filter(|_| view.adjusting).map(|s| handles(s, style));
+        Marks { selection: view.selection, handles, crosshair, loupe: Loupe { bounds, magnifier, center, label } }
     }
 
     /// The frame drawn just outside the selection.
@@ -111,6 +118,9 @@ impl Marks {
     /// `next`. They may overlap.
     pub fn changed(&self, next: &Marks, style: &Style) -> Vec<Rect> {
         let mut out = selection_change(self.selection, next.selection, style.frame);
+        if self.handles != next.handles {
+            out.extend(self.handles.iter().chain(&next.handles).flatten());
+        }
         for (a, b) in self.crosshair.iter().zip(&next.crosshair) {
             if a != b {
                 out.extend([*a, *b]);
@@ -124,6 +134,29 @@ impl Marks {
         }
         out
     }
+}
+
+/// Handles centred on the frame around `s`: the corners clockwise from the
+/// top left, then the middle of the top, right, bottom and left sides.
+fn handles(s: Rect, style: &Style) -> [Rect; 8] {
+    // The frame's middle line on each side.
+    let left = s.left - (style.frame + 1) / 2;
+    let top = s.top - (style.frame + 1) / 2;
+    let right = s.right + style.frame / 2;
+    let bottom = s.bottom + style.frame / 2;
+    let (mid_x, mid_y) = (s.left + s.width() / 2, s.top + s.height() / 2);
+    let at =
+        |x: i32, y: i32| Rect::at(Point::new(x - style.handle / 2, y - style.handle / 2), style.handle, style.handle);
+    [
+        at(left, top),
+        at(right, top),
+        at(right, bottom),
+        at(left, bottom),
+        at(mid_x, top),
+        at(right, mid_y),
+        at(mid_x, bottom),
+        at(left, mid_y),
+    ]
 }
 
 /// Put a box of `size` below and right of `cursor`, `gap` away from it, and
@@ -168,13 +201,13 @@ mod tests {
     }
 
     fn view(x: i32, y: i32, selection: Option<Rect>) -> View {
-        View { cursor: Point::new(x, y), selection, level: None }
+        View { cursor: Point::new(x, y), selection, level: None, adjusting: false }
     }
 
     #[test]
     fn style_scales_with_dpi() {
-        assert_eq!(Style::for_dpi(96), Style { frame: 1, crosshair: 1, zoom: 8, gap: 20, padding: 4 });
-        assert_eq!(Style::for_dpi(144), Style { frame: 2, crosshair: 1, zoom: 12, gap: 30, padding: 6 });
+        assert_eq!(Style::for_dpi(96), Style { frame: 1, crosshair: 1, zoom: 8, gap: 20, padding: 4, handle: 7 });
+        assert_eq!(Style::for_dpi(144), Style { frame: 2, crosshair: 1, zoom: 12, gap: 30, padding: 6, handle: 11 });
         assert_eq!(Style::for_dpi(0).frame, 1, "nonsense DPI still draws");
     }
 
@@ -247,6 +280,28 @@ mod tests {
         assert_eq!(selection_change(Some(r), None, 2), vec![r.inflate(2)]);
         let far = Rect::new(50, 50, 60, 60);
         assert_eq!(selection_change(Some(r), Some(far), 1), vec![r.inflate(1), far.inflate(1)]);
+    }
+
+    #[test]
+    fn handles_show_only_while_adjusting_and_are_repainted_when_they_move() {
+        let s = style();
+        let region = Rect::new(-900, 100, -500, 301);
+        let plain = Marks::layout(&view(-500, 300, Some(region)), MONITOR, &s, (100, 16));
+        assert_eq!(plain.handles, None);
+        let adjusting = |r: Rect| {
+            let v = View { adjusting: true, ..view(-500, 300, Some(r)) };
+            Marks::layout(&v, MONITOR, &s, (100, 16))
+        };
+        let a = adjusting(region);
+        let corners = a.handles.expect("adjusting");
+        // The top-left handle is centred on the frame's corner pixel.
+        assert_eq!(corners[0], Rect::new(-904, 96, -897, 103));
+        assert!(corners[2].contains(Point::new(-500, 301)), "the bottom-right frame pixel");
+        let b = adjusting(region.offset(5, 0));
+        let dirty = a.changed(&b, &s);
+        for h in a.handles.iter().chain(&b.handles).flatten() {
+            assert!(dirty.contains(h), "{h:?}");
+        }
     }
 
     #[test]

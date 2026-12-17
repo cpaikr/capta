@@ -17,13 +17,17 @@ pub const WM_APP_HOOK_DRAIN: u32 = WM_APP + 4;
 pub const WM_APP_WHEEL: u32 = WM_APP + 5;
 /// From the detection thread: answers are waiting in `Detection::results`.
 pub const WM_APP_FOUND: u32 = WM_APP + 6;
+/// From the keyboard hook: a capture key went down. See `hook::decode_press`.
+pub const WM_APP_KEY: u32 = WM_APP + 7;
+/// From the countdown window: it was clicked, which cancels the delay.
+pub const WM_APP_COUNTDOWN_CLICKED: u32 = WM_APP + 8;
 
 pub const HOTKEY_CAPTURE: i32 = 1;
-/// Registered only during capture, so Esc reaches other apps the rest of the
-/// time.
-pub const HOTKEY_ESC: i32 = 2;
+pub const HOTKEY_REPEAT: i32 = 3;
 
 /// Checks the capture's time limit while the mouse is still.
 pub const TIMER_CAPTURE: usize = 1;
-/// Starts a capture chosen from the tray menu once the menu has faded.
-pub const TIMER_MENU_CAPTURE: usize = 2;
+/// Carries out a command chosen from the tray menu once the menu has faded.
+pub const TIMER_AFTER_MENU: usize = 2;
+/// Updates the countdown of a delayed capture.
+pub const TIMER_COUNTDOWN: usize = 3;

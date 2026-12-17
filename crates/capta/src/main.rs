@@ -6,6 +6,7 @@
 
 mod app;
 mod clipboard;
+mod countdown;
 mod detection;
 mod files;
 mod hook;

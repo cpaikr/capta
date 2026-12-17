@@ -23,15 +23,32 @@ const ICON_ID: u32 = 1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Capture,
+    Repeat,
+    Delay,
+    CancelDelay,
     OpenSettings,
     Exit,
 }
 
-const MENU: [(Command, PCWSTR); 3] = [
-    (Command::Capture, w!("&Capture region\tCtrl+Alt+F12")),
-    (Command::OpenSettings, w!("Open &settings file")),
-    (Command::Exit, w!("E&xit")),
-];
+impl Command {
+    fn text(self) -> PCWSTR {
+        match self {
+            Command::Capture => w!("&Capture region\tCtrl+Alt+F12"),
+            Command::Repeat => w!("&Repeat last region\tCtrl+Alt+F11"),
+            Command::Delay => w!("Capture after a &delay"),
+            Command::CancelDelay => w!("Cancel the &delayed capture"),
+            Command::OpenSettings => w!("Open &settings file"),
+            Command::Exit => w!("E&xit"),
+        }
+    }
+}
+
+/// The menu's entries, with a delay entry that cancels one already counting
+/// down.
+fn menu(counting_down: bool) -> [Command; 5] {
+    let delay = if counting_down { Command::CancelDelay } else { Command::Delay };
+    [Command::Capture, Command::Repeat, delay, Command::OpenSettings, Command::Exit]
+}
 
 pub struct Tray {
     hwnd: HWND,
@@ -92,17 +109,18 @@ impl Drop for Tray {
 
 /// Show the menu at the cursor and wait for a choice. This runs a modal loop
 /// that dispatches other messages, so call it without holding app state.
-pub fn show_menu(hwnd: HWND) -> Option<Command> {
+pub fn show_menu(hwnd: HWND, counting_down: bool) -> Option<Command> {
+    let entries = menu(counting_down);
     // SAFETY: the menu is destroyed before returning. SetForegroundWindow and
     // the WM_NULL post are what Windows needs to close the menu when the user
     // clicks elsewhere.
     unsafe {
         let menu = CreatePopupMenu().ok()?;
-        for (i, (_, text)) in MENU.iter().enumerate() {
-            if i == MENU.len() - 1 {
+        for (i, command) in entries.iter().enumerate() {
+            if *command == Command::Exit {
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             }
-            let _ = AppendMenuW(menu, MF_STRING, i + 1, *text);
+            let _ = AppendMenuW(menu, MF_STRING, i + 1, command.text());
         }
         let mut at = POINT::default();
         let _ = GetCursorPos(&raw mut at);
@@ -119,7 +137,7 @@ pub fn show_menu(hwnd: HWND) -> Option<Command> {
         let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
         let index = usize::try_from(chosen.0).ok()?.checked_sub(1)?;
-        MENU.get(index).map(|(command, _)| *command)
+        entries.get(index).copied()
     }
 }
 

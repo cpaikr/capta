@@ -3,19 +3,19 @@
 use capta_core::geom::{Point, Rect};
 use capta_core::highlight::Monitor;
 use capta_core::image::Image;
-use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::Foundation::{LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
-    DeleteObject, GdiFlush, GetDC, GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ, HMONITOR, MONITOR_DEFAULTTONEAREST,
-    MONITORINFO, MonitorFromPoint, ReleaseDC, SRCCOPY, SelectObject,
+    DeleteObject, EnumDisplayMonitors, GdiFlush, GetDC, GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ, HMONITOR,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     CURSOR_SHOWING, CURSORINFO, CopyIcon, DI_NORMAL, DestroyIcon, DrawIconEx, GetCursorInfo, GetCursorPos, GetIconInfo,
     GetSystemMetrics, HICON, ICONINFO, SM_CXDRAG, SM_CXVIRTUALSCREEN, SM_CYDRAG, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SetCursorPos,
 };
-use windows::core::{Error, Result};
+use windows::core::{BOOL, Error, Result};
 
 /// The rectangle around every monitor, in physical pixels.
 pub fn virtual_desktop() -> Rect {
@@ -25,6 +25,29 @@ pub fn virtual_desktop() -> Rect {
         let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
         Rect::at(Point::new(x, y), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN))
     }
+}
+
+/// Every monitor's rectangle.
+pub fn monitors() -> Vec<Rect> {
+    unsafe extern "system" fn add(_: HMONITOR, _: HDC, r: *mut RECT, list: LPARAM) -> BOOL {
+        // SAFETY: `list` is the vector passed to EnumDisplayMonitors below,
+        // which outlives the enumeration, and `r` is the monitor's rectangle
+        // for this call.
+        unsafe {
+            let list = &mut *(list.0 as *mut Vec<Rect>);
+            if let Some(r) = r.as_ref() {
+                list.push(rect_from(*r));
+            }
+        }
+        true.into()
+    }
+    let mut list: Vec<Rect> = Vec::new();
+    // SAFETY: the callback only pushes onto `list`, which lives until
+    // EnumDisplayMonitors returns.
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(add), LPARAM((&raw mut list) as isize));
+    }
+    list
 }
 
 /// The monitor nearest to `p`, and its effective DPI.
@@ -63,6 +86,22 @@ pub fn cursor_pos() -> Point {
         let _ = GetCursorPos(&raw mut p);
     }
     Point::new(p.x, p.y)
+}
+
+/// Move the mouse pointer to `p`, or as near as a monitor allows, and return
+/// where that is. Between monitors of different sizes part of the desktop has
+/// no monitor, and Windows keeps the pointer off it. The position is worked out
+/// here rather than read back: with the mouse hook installed, the pointer
+/// lands a moment later, and reading it at once could give where it was. The
+/// hook does not report these moves.
+pub fn move_pointer(p: Point) -> Point {
+    let on = monitor(p).full;
+    let p = Point::new(p.x.clamp(on.left, on.right - 1), p.y.clamp(on.top, on.bottom - 1));
+    // SAFETY: SetCursorPos has no preconditions; on failure the pointer stays.
+    unsafe {
+        let _ = SetCursorPos(p.x, p.y);
+    }
+    p
 }
 
 /// How far the mouse must move with the button down before it counts as a
