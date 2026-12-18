@@ -204,9 +204,25 @@ Each one leaves a usable app.
    before copying, repeat the last region, and delayed capture. Also try to
    shorten the 160-390 ms between the hotkey and the frozen picture, because
    short-lived tooltips can be missed.
-   - **Adjust-step toolbar.** Built on 2026-12-18, moved forward from
+   - **Adjust-step toolbar.** Done on 2026-12-18, moved forward from
      milestone 6 by the owner. The toolbar, size fields, handles on a dashed
-     border and double-click to copy (see Decisions).
+     border and double-click to copy (see Decisions). Checked live with
+     synthetic input, in frozen and live mode, on one 1920 x 1200 monitor at
+     96 DPI:
+     - the toolbar's position below, above and inside the region, and in all
+       four corners
+     - each button, typing a size (number-pad digits too), and the capture
+       keys acting on the field while it is edited
+     - Esc in and out of a field, select again, double-click and the handles
+     - the unchanged fast paths
+     - frame, handles and toolbar absent from the copied image
+     - keys and clicks reaching other apps after every exit
+     - the watchdog ending a capture stuck with a field open (exit code 3
+       after 3.2 s)
+
+     Not checked live: a second monitor or another DPI, which the unit tests
+     cover, and the toolbar's look, because the overlay is kept out of screen
+     copies.
 4. **Editor.** Start with a small egui test of Korean typing, startup time and
    memory. Then store captures on disk, the preview, the editor process, arrows,
    boxes, highlighter, text, step numbers, redaction, crop, undo, copy, save, and
