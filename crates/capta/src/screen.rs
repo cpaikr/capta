@@ -1,9 +1,13 @@
 //! Monitors, copying screen pixels, and the mouse pointer.
 
+use std::thread;
+use std::time::{Duration, Instant};
+
 use capta_core::geom::{Point, Rect};
 use capta_core::highlight::Monitor;
 use capta_core::image::Image;
-use windows::Win32::Foundation::{LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
     DeleteObject, EnumDisplayMonitors, GdiFlush, GetDC, GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ, HMONITOR,
@@ -86,6 +90,33 @@ pub fn cursor_pos() -> Point {
         let _ = GetCursorPos(&raw mut p);
     }
     Point::new(p.x, p.y)
+}
+
+/// Wait until the compositor has shown two more frames, so a window hidden
+/// just before is gone from the screen, but at most 100 ms. `DwmFlush` waits
+/// for the next frame with a change, which can take seconds when nothing else
+/// on screen moves (seen when repeating a region).
+pub fn wait_for_frames() {
+    const FRAMES: u64 = 2;
+    const LIMIT: Duration = Duration::from_millis(100);
+    let refreshes = || {
+        let mut timing =
+            DWM_TIMING_INFO { cbSize: size_of::<DWM_TIMING_INFO>().try_into().unwrap_or(0), ..Default::default() };
+        // SAFETY: valid out pointer of the size given in cbSize; a null window
+        // asks about the whole desktop.
+        unsafe { DwmGetCompositionTimingInfo(HWND::default(), &raw mut timing) }.ok().map(|()| timing.cRefresh)
+    };
+    let Some(first) = refreshes() else {
+        thread::sleep(Duration::from_millis(35));
+        return;
+    };
+    let started = Instant::now();
+    while started.elapsed() < LIMIT {
+        thread::sleep(Duration::from_millis(2));
+        if refreshes().is_some_and(|n| n >= first + FRAMES) {
+            return;
+        }
+    }
 }
 
 /// Move the mouse pointer to `p`, or as near as a monitor allows, and return

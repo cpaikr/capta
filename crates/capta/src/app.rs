@@ -19,7 +19,6 @@ use capta_core::input::button_event;
 use capta_core::marks::magnifier_source;
 use capta_core::settings::{CaptureMode, Settings};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, VK_F11, VK_F12};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -252,9 +251,7 @@ impl App {
                 Ok(HOTKEY_REPEAT) => self.repeat(),
                 _ => {}
             },
-            WM_APP_MOVE => {
-                self.feed(Event::Moved(hook::latest_point()));
-            }
+            WM_APP_MOVE => self.feed(Event::Moved(hook::latest_point())),
             WM_APP_WHEEL => self.feed(Event::Wheel(hook::decode_wheel(wparam))),
             WM_APP_KEY => {
                 if let Some(press) = hook::decode_press(wparam) {
@@ -669,11 +666,8 @@ impl App {
         let mut image = if let Some(frozen) = &leftovers.frozen {
             frozen.crop(leftovers.desktop.top_left(), area).ok_or("the region is empty")?
         } else {
-            // SAFETY: waits for the compositor to show a frame without the
-            // overlay, which was destroyed just before.
-            unsafe {
-                let _ = DwmFlush();
-            }
+            // The overlay, if there was one, was hidden just before.
+            screen::wait_for_frames();
             screen::copy(area).map_err(|e| format!("copying the screen: {e}"))?
         };
         if let Some(pointer) = &leftovers.pointer

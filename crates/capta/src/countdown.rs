@@ -10,7 +10,6 @@ use capta_core::geom::{Point, Rect};
 use capta_core::image::Canvas;
 use capta_core::marks::{ACCENT, LOUPE_FRAME};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IDC_HAND, LoadCursorW, MA_NOACTIVATE, PostMessageW,
@@ -156,12 +155,12 @@ impl Countdown {
 impl Drop for Countdown {
     fn drop(&mut self) {
         release_font(self.surface.dc, self.font);
-        // SAFETY: our own window. Waiting for the compositor to show a frame
-        // without it keeps it out of a capture that starts next, even where
-        // it cannot be kept out of screen copies.
+        // SAFETY: our own window.
         unsafe {
             let _ = DestroyWindow(self.hwnd);
-            let _ = DwmFlush();
         }
+        // Waiting until it is off the screen keeps it out of a capture that
+        // starts next, even where it cannot be kept out of screen copies.
+        crate::screen::wait_for_frames();
     }
 }
