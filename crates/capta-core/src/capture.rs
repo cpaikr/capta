@@ -138,6 +138,9 @@ pub struct View {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ToolbarView {
     pub layout: Layout,
+    /// The region it belongs to, whose size the fields show. Kept here so a
+    /// new size repaints the toolbar even when the toolbar stays put.
+    pub region: Rect,
     /// The control under the pointer.
     pub hover: Option<Control>,
     /// The size field being edited, which shows this text instead of the size.
@@ -282,7 +285,7 @@ impl Session {
                 let layout = self.toolbar(region);
                 // While an edge is dragged, the toolbar reacts to nothing.
                 let hover = if grab.is_none() { layout.control_at(self.cursor) } else { None };
-                let toolbar = ToolbarView { layout, hover, entry };
+                let toolbar = ToolbarView { layout, region, hover, entry };
                 View { cursor: self.cursor, selection: Some(region), level: None, toolbar: Some(toolbar) }
             }
             Phase::Aiming | Phase::Pressed { .. } | Phase::Clicked { .. } => {
@@ -490,9 +493,10 @@ impl Session {
                 Phase::Adjusting { .. } | Phase::Clicked { .. } => Step::STAY,
             },
             Key::Tab => match self.phase {
-                Phase::Adjusting { region, edges, grab, entry: None } => {
+                // Not while an edge is held: the drag would undo a typed size.
+                Phase::Adjusting { region, edges, grab: None, entry: None } => {
                     let entry = Some(Entry::new(Field::Width, Field::Width.of(region)));
-                    self.phase = Phase::Adjusting { region, edges, grab, entry };
+                    self.phase = Phase::Adjusting { region, edges, grab: None, entry };
                     Step::REDRAW
                 }
                 _ => Step::STAY,
@@ -1498,6 +1502,26 @@ mod tests {
         s.handle(ms(9), key(Key::Tab));
         assert_eq!(s.view().selection, Some(Rect::new(100, 100, 400, 109)));
         assert_eq!(entry(&s), Some((Field::Width, "300".into(), true)), "back to the width");
+    }
+
+    #[test]
+    fn tab_while_an_edge_is_held_does_not_edit() {
+        let mut s = adjusting();
+        s.handle(ms(4), Event::LeftDown(pt(201, 125)));
+        assert_eq!(s.handle(ms(5), key(Key::Tab)), Step::STAY);
+        s.handle(ms(6), Event::Moved(pt(301, 125)));
+        s.handle(ms(7), Event::LeftUp(pt(301, 125)));
+        assert_eq!(entry(&s), None);
+        assert_eq!(s.handle(ms(8), key(Key::Enter)), Step::End(End::Take(Rect::new(100, 100, 301, 151))));
+    }
+
+    #[test]
+    fn a_field_left_untouched_changes_nothing() {
+        let mut s = adjusting();
+        s.handle(ms(4), key(Key::Tab));
+        s.handle(ms(5), key(Key::Tab));
+        s.handle(ms(6), key(Key::Enter));
+        assert_eq!(s.view().selection, Some(REGION));
     }
 
     #[test]

@@ -227,9 +227,12 @@ impl Entry {
         self.digits[..usize::from(self.len)].iter().map(|d| char::from(b'0' + d)).collect()
     }
 
-    /// The size typed, or `None` when the field is empty or zero, which
-    /// leaves the size as it was.
+    /// The size typed, or `None` when nothing was typed, or the field is
+    /// empty or zero, which leaves the size as it was.
     pub fn value(&self) -> Option<i32> {
+        if self.fresh {
+            return None;
+        }
         let v = self.digits[..usize::from(self.len)].iter().fold(0, |v, d| v * 10 + i32::from(*d));
         (v > 0).then_some(v)
     }
@@ -353,7 +356,7 @@ mod tests {
     #[test]
     fn typing_replaces_the_size_then_adds_digits() {
         let e = Entry::new(Field::Height, 401);
-        assert_eq!((e.text(), e.fresh, e.value()), ("401".into(), true, Some(401)));
+        assert_eq!((e.text(), e.fresh, e.value()), ("401".into(), true, None), "nothing typed yet");
         assert_eq!(typed(401, "25").text(), "25");
         assert_eq!(typed(401, "25").value(), Some(25));
         assert_eq!(typed(401, "123456").text(), "12345", "five digits at most");

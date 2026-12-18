@@ -375,8 +375,19 @@ mod tests {
 
     fn adjusting_view(x: i32, y: i32, region: Rect) -> View {
         let layout = Layout::place(region, &[Screen { rect: MONITOR, dpi: 96 }], MONITOR);
-        let toolbar = ToolbarView { layout, hover: layout.control_at(Point::new(x, y)), entry: None };
+        let toolbar = ToolbarView { layout, region, hover: layout.control_at(Point::new(x, y)), entry: None };
         View { toolbar: Some(toolbar), ..view(x, y, Some(region)) }
+    }
+
+    #[test]
+    fn a_new_size_repaints_the_toolbar_even_where_it_stays() {
+        let s = style();
+        // The top edge moves up: the toolbar below keeps its place.
+        let a = Marks::layout(&adjusting_view(-500, 100, Rect::new(-900, 100, -500, 301)), MONITOR, &s, (100, 16));
+        let b = Marks::layout(&adjusting_view(-500, 90, Rect::new(-900, 90, -500, 301)), MONITOR, &s, (100, 16));
+        let bar = a.toolbar.expect("a toolbar").layout;
+        assert_eq!(Some(bar), b.toolbar.map(|t| t.layout));
+        assert!(a.changed(&b, &s).contains(&bar.bounds));
     }
 
     #[test]

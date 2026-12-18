@@ -210,8 +210,7 @@ impl Overlay {
         let toolbar = marks
             .toolbar
             .filter(|t| dirty.iter().any(|d| d.intersect(&to_canvas(t.layout.bounds)).is_some()))
-            .zip(marks.selection)
-            .map(|(t, region)| self.toolbar_parts(&t, region, to_canvas));
+            .map(|t| self.toolbar_parts(&t, to_canvas));
         {
             let (w, h) = (self.surface.width(), self.surface.height());
             let mut canvas = Canvas::new(self.surface.pixels(), w, h).ok_or_else(Error::empty)?;
@@ -297,7 +296,7 @@ impl Overlay {
 
     /// Work out what to draw for the toolbar, in canvas coordinates: its
     /// shapes, and its text and icons with their fonts.
-    fn toolbar_parts(&mut self, t: &ToolbarView, region: Rect, to_canvas: impl Fn(Rect) -> Rect) -> ToolbarParts {
+    fn toolbar_parts(&mut self, t: &ToolbarView, to_canvas: impl Fn(Rect) -> Rect) -> ToolbarParts {
         let layout = &t.layout;
         let dpi = layout.dpi;
         let text_font = self.font_for(dpi, Face::Text);
@@ -313,7 +312,7 @@ impl Overlay {
             let hover = t.hover == Some(control);
             if let Some(field) = control.field() {
                 let entry = t.entry.filter(|e| e.field == field);
-                let shown = entry.map_or_else(|| field.of(region).to_string(), |e| e.text());
+                let shown = entry.map_or_else(|| field.of(t.region).to_string(), |e| e.text());
                 let shown: Vec<u16> = shown.encode_utf16().collect();
                 let (tw, th) = measure(self.surface.dc, text_font, &shown);
                 let text_left = r.left + (r.width() - tw) / 2;
