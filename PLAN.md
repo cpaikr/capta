@@ -144,7 +144,9 @@ owner's choice, saved tool styles, and pinning captures on screen.
   the edges last dragged. Enter copies, Esc cancels, and clicking a highlight
   still copies at once. Regions narrower than about 12 px cannot be moved
   whole with the mouse, because their edges' grips cover them; the arrows
-  still work.
+  still work. In live mode each arrow step copies the screen for the
+  magnifier, so a burst far faster than key repeat (35 presses at once) took
+  up to about 1 s to catch up; held keys keep pace.
 - **A forgotten capture ends after 60 s without input,** and any capture after
   5 minutes, instead of 60 s from the start, so adjusting a region is not cut
   off. The watchdog's limit moved to 305 s.
@@ -215,13 +217,23 @@ Guesses to test against, not measurements:
   In milestone 2, with 70-100 % CPU load from other programs, 36 synthetic
   Ctrl+Alt+F12 presses took a median of about 100 ms (43-373 ms). capta's own
   part, from receiving the key to showing the overlay, was 38-101 ms.
+  Milestone 3 measured the old and new builds one after the other, 15
+  synthetic presses per mode each, on a quiet PC. The overlay was unchanged:
+  capta showed it 16-27 ms after receiving the key (old build 16-32 ms), and
+  the test saw it 17-30 ms after sending the key. Copying the screen on a
+  helper thread from the hotkey brought the frozen picture from a median of
+  75 ms (64-137 ms) to 48 ms (40-62 ms) after capta received the key. During
+  earlier test runs on a busier PC it was 54-324 ms, median 103 ms (72
+  captures), against 86-530 ms, median 222 ms, for the old builds.
 - Memory while idle in the tray, with the editor closed: under 20 MB.
   Milestone 1 measured a working set of 11-12 MB, of which about 1.4 MB is
   private. Milestone 2 loads UI Automation at startup to wake apps early: the
   idle working set is 20.4-20.5 MB and 25-40 MB after captures, while the
   private working set stays at 2.1-4.2 MB. Task Manager's default Memory
   column shows the private figure. Whether the target is met depends on the
-  open question above.
+  open question above. Milestone 3 leaves idle memory as it was: at start a
+  working set of 19.3-22.5 MB with 2.2 MB private (old build 20.1-22.5 MB
+  and 2.2 MB), and 21.7-31.8 MB with 2.5-3.4 MB private after test runs.
 - Preview click to usable editor: under 500 ms.
 
 ## Next step
