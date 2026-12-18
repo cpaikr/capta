@@ -147,6 +147,16 @@ owner's choice, saved tool styles, and pinning captures on screen.
   still work. In live mode each arrow step copies the screen for the
   magnifier, so a burst far faster than key repeat (35 presses at once) took
   up to about 1 s to catch up; held keys keep pace.
+- **The adjust step gets a small toolbar,** modelled on Snagit's, decided on
+  2026-12-18 and not built yet. It sits just below the region and moves above
+  or inside it at a screen edge. It holds a capture button, width and height
+  fields that can be typed into, a button to select again without leaving
+  capture mode, and a cancel button. The region shows eight handles on a
+  dashed border. Enter and a double-click stay the fast way to finish, and the
+  step stays optional. Later the toolbar also gets copy, save and "open in
+  editor" (with the editor), and a scrolling button (milestone 7). No video
+  button: recording is out of scope. The corner preview stays until both have
+  been used.
 - **A forgotten capture ends after 60 s without input,** and any capture after
   5 minutes, instead of 60 s from the start, so adjusting a region is not cut
   off. The watchdog's limit moved to 305 s.
@@ -191,7 +201,8 @@ Each one leaves a usable app.
    opening existing images.
 5. **Library.** Recent strip, grid by day, search, reopening with edits, size
    warning, and the trash with restore and empty.
-6. **Finishing touches.** Cut-out, resize, border, shadow, combining captures.
+6. **Finishing touches.** The adjust step's toolbar, size fields and handles
+   (see Decisions), cut-out, resize, border, shadow, combining captures.
 7. **Scrolling capture.** Last, because it is the hardest.
 
 ## Open questions
