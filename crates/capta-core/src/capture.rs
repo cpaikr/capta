@@ -14,12 +14,18 @@
 //!   region, or copies an adjusted region.
 //! - Space sets the first corner of a region at the pointer, then the second.
 //! - D leaves capture for a delayed one, and Esc cancels.
+//!
+//! While a size field on the toolbar of an adjusted region is edited, the
+//! keys act on the field instead: digits and Backspace type, Enter or Tab
+//! apply, Esc leaves the field, and the arrows, Space and D do nothing.
 
 use std::time::Duration;
 
 use crate::geom::{Point, Rect};
 use crate::highlight::{Highlight, LevelKind, Lookup, Stage, chain};
-use crate::input::{Key, Press};
+use crate::input::{Key, Keys, Press};
+use crate::marks::Style;
+use crate::toolbar::{Control, Entry, Field, Layout, Screen, resize};
 
 /// A capture ends by itself after this long without any input, so a person
 /// who forgot it is never stuck with swallowed clicks and keys for longer.
@@ -35,9 +41,6 @@ pub const WHEEL_NOTCH: i32 = 120;
 /// Pixels an arrow key moves, without and with Shift.
 pub const NUDGE: i32 = 1;
 pub const NUDGE_SHIFT: i32 = 10;
-/// How close to an edge of an adjustable region, on either side, a press grabs
-/// that edge.
-pub const GRIP: i32 = 6;
 
 /// Something that happened during capture. Points are physical pixels on the
 /// virtual desktop.
@@ -127,8 +130,18 @@ pub struct View {
     pub selection: Option<Rect>,
     /// What the highlighted level is; `None` for a region.
     pub level: Option<LevelKind>,
-    /// The region waits to be adjusted, so its edges show handles.
-    pub adjusting: bool,
+    /// The region waits to be adjusted, so it shows handles and this toolbar.
+    pub toolbar: Option<ToolbarView>,
+}
+
+/// The toolbar of a region being adjusted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToolbarView {
+    pub layout: Layout,
+    /// The control under the pointer.
+    pub hover: Option<Control>,
+    /// The size field being edited, which shows this text instead of the size.
+    pub entry: Option<Entry>,
 }
 
 /// What a capture is set up with.
@@ -139,6 +152,10 @@ pub struct Options {
     pub drag_threshold: i32,
     /// A finished region stays on screen to be adjusted until Enter.
     pub adjust: bool,
+    /// Two presses inside an adjusted region this close in time, and no more
+    /// than `double_click_reach` pixels apart on either axis, copy it.
+    pub double_click: Duration,
+    pub double_click_reach: i32,
 }
 
 /// Which edges of an adjustable region move. All four move the whole region.
@@ -174,8 +191,11 @@ enum Phase {
     /// `at`, which the app looks up at once.
     Clicked { at: Point },
     /// A finished region waits to be adjusted. Arrows move `edges`; a press
-    /// picks the edges under it, and dragging moves them.
-    Adjusting { region: Rect, edges: Edges, grab: Option<Grab> },
+    /// picks the edges under it, and dragging moves them. With an `entry`, a
+    /// size field on the toolbar is being edited; a press anywhere but in
+    /// that field applies it first, so a press never starts a grab while a
+    /// field is edited.
+    Adjusting { region: Rect, edges: Edges, grab: Option<Grab>, entry: Option<Entry> },
 }
 
 /// The newest point sent for an element lookup and not yet answered.
@@ -190,6 +210,8 @@ struct Waiting {
 #[derive(Clone, Debug)]
 pub struct Session {
     desktop: Rect,
+    /// Every monitor, for placing the toolbar and sizing the grips.
+    screens: Vec<Screen>,
     options: Options,
     cursor: Point,
     phase: Phase,
@@ -201,16 +223,26 @@ pub struct Session {
     wheel_rest: i32,
     /// When the person last did something.
     last_input: Duration,
+    /// When and where a press inside an adjusted region went down, while a
+    /// second one there would make a double-click.
+    last_press: Option<(Duration, Point)>,
 }
 
 impl Session {
-    /// `desktop` bounds every monitor. The app should start the returned
-    /// lookup for the starting point at once; `now` is the time since the
-    /// capture started, from which its answer is awaited.
-    pub fn start(desktop: Rect, cursor: Point, options: Options, now: Duration) -> (Session, LookUp) {
+    /// `desktop` bounds every monitor in `screens`. The app should start the
+    /// returned lookup for the starting point at once; `now` is the time since
+    /// the capture started, from which its answer is awaited.
+    pub fn start(
+        desktop: Rect,
+        screens: &[Screen],
+        cursor: Point,
+        options: Options,
+        now: Duration,
+    ) -> (Session, LookUp) {
         let cursor = clamp(cursor, desktop);
         let session = Session {
             desktop,
+            screens: screens.to_vec(),
             options: Options { drag_threshold: options.drag_threshold.max(1), ..options },
             cursor,
             phase: Phase::Aiming,
@@ -219,8 +251,23 @@ impl Session {
             fallback_at: None,
             wheel_rest: 0,
             last_input: now,
+            last_press: None,
         };
         (session, LookUp::Element(cursor))
+    }
+
+    /// The keys this capture wants from the keyboard hook now. The rest reach
+    /// the apps.
+    pub fn wanted_keys(&self) -> Keys {
+        match self.phase {
+            Phase::Adjusting { entry: Some(_), .. } => Keys::CAPTURE.with(Keys::TAB).with(Keys::TEXT),
+            Phase::Adjusting { entry: None, .. } => Keys::CAPTURE.with(Keys::TAB),
+            Phase::Aiming | Phase::Pressed { .. } | Phase::Dragging { .. } | Phase::Clicked { .. } => Keys::CAPTURE,
+        }
+    }
+
+    fn toolbar(&self, region: Rect) -> Layout {
+        Layout::place(region, &self.screens, self.desktop)
     }
 
     pub fn view(&self) -> View {
@@ -229,10 +276,14 @@ impl Session {
                 cursor: self.cursor,
                 selection: Rect::spanning(anchor, self.cursor).intersect(&self.desktop),
                 level: None,
-                adjusting: false,
+                toolbar: None,
             },
-            Phase::Adjusting { region, .. } => {
-                View { cursor: self.cursor, selection: Some(region), level: None, adjusting: true }
+            Phase::Adjusting { region, grab, entry, .. } => {
+                let layout = self.toolbar(region);
+                // While an edge is dragged, the toolbar reacts to nothing.
+                let hover = if grab.is_none() { layout.control_at(self.cursor) } else { None };
+                let toolbar = ToolbarView { layout, hover, entry };
+                View { cursor: self.cursor, selection: Some(region), level: None, toolbar: Some(toolbar) }
             }
             Phase::Aiming | Phase::Pressed { .. } | Phase::Clicked { .. } => {
                 let current = self.highlight.current();
@@ -240,7 +291,7 @@ impl Session {
                     cursor: self.cursor,
                     selection: current.map(|l| l.rect),
                     level: current.map(|l| l.kind),
-                    adjusting: false,
+                    toolbar: None,
                 }
             }
         }
@@ -263,7 +314,14 @@ impl Session {
                     Phase::Dragging { .. } => self.finish_region(),
                     Phase::Pressed { .. } => self.click(),
                     Phase::Adjusting { grab, .. } => {
-                        *grab = None;
+                        // A press that moved the region is no first click.
+                        let reach = self.options.double_click_reach;
+                        if let Some(g) = grab.take()
+                            && (g.from.x.abs_diff(self.cursor.x) > reach.unsigned_abs()
+                                || g.from.y.abs_diff(self.cursor.y) > reach.unsigned_abs())
+                        {
+                            self.last_press = None;
+                        }
                         moved
                     }
                     Phase::Aiming => moved,
@@ -296,17 +354,119 @@ impl Session {
                     end @ Step::End(_) => end,
                 }
             }
-            Phase::Adjusting { region, .. } => {
-                let moved = self.move_to(p, now);
-                let Some(edges) = edges_at(region, self.cursor) else { return moved };
-                self.phase = Phase::Adjusting { region, edges, grab: Some(Grab { from: self.cursor, start: region }) };
-                Step::REDRAW
+            Phase::Adjusting { region, edges, entry, .. } => {
+                self.move_to(p, now);
+                self.press_adjusting(region, edges, entry, now)
             }
             Phase::Pressed { .. } | Phase::Dragging { .. } | Phase::Clicked { .. } => Step::STAY,
         }
     }
 
+    /// A press on a region being adjusted, at the cursor: a toolbar control
+    /// acts at once, a second press inside soon after the first copies the
+    /// region, and anything else grabs the edges under it.
+    fn press_adjusting(&mut self, region: Rect, edges: Edges, entry: Option<Entry>, now: Duration) -> Step {
+        // What is under the press is decided on the toolbar as it was shown,
+        // before an edited size moves it.
+        let control = self.toolbar(region).control_at(self.cursor);
+        let on_toolbar = self.toolbar(region).contains(self.cursor);
+        let (region, entry) = match entry {
+            Some(e) if control != Some(e.field.control()) => (self.apply(region, e), None),
+            kept => (region, kept),
+        };
+        let adjusting = |grab, entry| Phase::Adjusting { region, edges, grab, entry };
+        if on_toolbar {
+            self.last_press = None;
+            return match control {
+                Some(Control::Capture) => Step::End(End::Take(region)),
+                Some(Control::Cancel) => Step::End(End::Cancelled),
+                Some(Control::Again) => self.select_again(now),
+                Some(Control::Width | Control::Height) | None => {
+                    let field = control.and_then(Control::field);
+                    let entry = match (entry, field) {
+                        (Some(e), Some(f)) if e.field == f => Some(e),
+                        (_, Some(f)) => Some(Entry::new(f, f.of(region))),
+                        (_, None) => None,
+                    };
+                    self.phase = adjusting(None, entry);
+                    Step::REDRAW
+                }
+            };
+        }
+        let grip = Style::for_dpi(self.toolbar(region).dpi).grip;
+        let Some(grabbed) = edges_at(region, self.cursor, grip) else {
+            self.last_press = None;
+            self.phase = adjusting(None, entry);
+            return Step::REDRAW;
+        };
+        if grabbed == Edges::ALL {
+            let reach = self.options.double_click_reach.unsigned_abs();
+            if let Some((then, at)) = self.last_press
+                && now.saturating_sub(then) <= self.options.double_click
+                && at.x.abs_diff(self.cursor.x) <= reach
+                && at.y.abs_diff(self.cursor.y) <= reach
+            {
+                return Step::End(End::Take(region));
+            }
+            self.last_press = Some((now, self.cursor));
+        } else {
+            self.last_press = None;
+        }
+        self.phase =
+            Phase::Adjusting { region, edges: grabbed, grab: Some(Grab { from: self.cursor, start: region }), entry };
+        Step::REDRAW
+    }
+
+    /// `region` with the size typed into `entry`, if one was typed.
+    fn apply(&self, region: Rect, entry: Entry) -> Rect {
+        entry.value().map_or(region, |v| resize(region, entry.field, v, self.desktop))
+    }
+
+    /// Drop the region and choose again, from a fresh look at the cursor.
+    fn select_again(&mut self, now: Duration) -> Step {
+        self.phase = Phase::Aiming;
+        self.highlight = Highlight::default();
+        self.waiting = Some(Waiting { at: self.cursor, since: now });
+        self.fallback_at = None;
+        self.wheel_rest = 0;
+        Step::Carry { redraw: true, look_up: Some(LookUp::Element(self.cursor)), pointer: None }
+    }
+
+    /// A key while a size field is edited: it acts on the field only.
+    fn edit(&mut self, press: Press) -> Step {
+        let Phase::Adjusting { mut region, edges, grab, entry: Some(mut entry) } = self.phase else {
+            return Step::STAY;
+        };
+        let entry = match press.key {
+            Key::Digit(d) => {
+                entry.type_digit(d);
+                Some(entry)
+            }
+            Key::Backspace => {
+                entry.backspace();
+                Some(entry)
+            }
+            _ if press.repeat => return Step::STAY,
+            Key::Tab => {
+                region = self.apply(region, entry);
+                let next = entry.field.other();
+                Some(Entry::new(next, next.of(region)))
+            }
+            Key::Enter => {
+                region = self.apply(region, entry);
+                None
+            }
+            Key::Escape => None,
+            Key::Left | Key::Right | Key::Up | Key::Down | Key::Space | Key::Delay => return Step::STAY,
+        };
+        self.phase = Phase::Adjusting { region, edges, grab, entry };
+        Step::REDRAW
+    }
+
     fn key(&mut self, press: Press, now: Duration) -> Step {
+        if matches!(self.phase, Phase::Adjusting { entry: Some(_), .. }) {
+            return self.edit(press);
+        }
         let n = if press.shift { NUDGE_SHIFT } else { NUDGE };
         match press.key {
             Key::Left => self.nudge(-n, 0, now),
@@ -329,6 +489,15 @@ impl Session {
                 Phase::Dragging { .. } => self.finish_region(),
                 Phase::Adjusting { .. } | Phase::Clicked { .. } => Step::STAY,
             },
+            Key::Tab => match self.phase {
+                Phase::Adjusting { region, edges, grab, entry: None } => {
+                    let entry = Some(Entry::new(Field::Width, Field::Width.of(region)));
+                    self.phase = Phase::Adjusting { region, edges, grab, entry };
+                    Step::REDRAW
+                }
+                _ => Step::STAY,
+            },
+            Key::Backspace | Key::Digit(_) => Step::STAY,
         }
     }
 
@@ -338,7 +507,7 @@ impl Session {
         let target = Point::new(self.cursor.x.saturating_add(dx), self.cursor.y.saturating_add(dy));
         let step = match &mut self.phase {
             Phase::Clicked { .. } => return Step::STAY,
-            Phase::Adjusting { region, edges, grab: None } => {
+            Phase::Adjusting { region, edges, grab: None, .. } => {
                 let before = *region;
                 *region = reshape(before, *edges, dx, dy, self.desktop);
                 // The pointer moves as far as the edge did, so it stays on an
@@ -400,7 +569,7 @@ impl Session {
         let right = self.cursor.x >= anchor.x;
         let bottom = self.cursor.y >= anchor.y;
         let edges = Edges { left: !right, top: !bottom, right, bottom };
-        self.phase = Phase::Adjusting { region, edges, grab: None };
+        self.phase = Phase::Adjusting { region, edges, grab: None, entry: None };
         Step::REDRAW
     }
 
@@ -418,7 +587,7 @@ impl Session {
                 let anchor = *anchor;
                 self.start_region(anchor);
             }
-            Phase::Adjusting { region, edges, grab: Some(g) } => {
+            Phase::Adjusting { region, edges, grab: Some(g), .. } => {
                 *region = reshape(g.start, *edges, p.x - g.from.x, p.y - g.from.y, self.desktop);
             }
             _ => {}
@@ -511,23 +680,23 @@ fn clamp(p: Point, r: Rect) -> Point {
     Point::new(p.x.clamp(r.left, (r.right - 1).max(r.left)), p.y.clamp(r.top, (r.bottom - 1).max(r.top)))
 }
 
-/// The edges of `region` that a press at `p` grabs: those within [`GRIP`]
+/// The edges of `region` that a press at `p` grabs: those within `grip`
 /// pixels, on either side, of the line an edge lies on; of two opposite ones
 /// the nearer. Inside the region and away from every edge, all four, which
 /// move the region.
-fn edges_at(region: Rect, p: Point) -> Option<Edges> {
+fn edges_at(region: Rect, p: Point, grip: i32) -> Option<Edges> {
     // A pixel's distance from the line before pixel `line`, counted so that
     // the pixels on either side of it are both 0 away.
     let distance = |line: i32, at: i32| if at < line { line - 1 - at } else { at - line };
     let pick = |low: i32, high: i32, at: i32| {
         let (to_low, to_high) = (distance(low, at), distance(high, at));
-        match (to_low < GRIP, to_high < GRIP) {
+        match (to_low < grip, to_high < grip) {
             // A thin region: the nearer edge, so both can still be grabbed.
             (true, true) => (to_low <= to_high, to_low > to_high),
             near => near,
         }
     };
-    let alongside = |low: i32, high: i32, at: i32| at >= low - GRIP && at < high + GRIP;
+    let alongside = |low: i32, high: i32, at: i32| at >= low - grip && at < high + grip;
     let (left, right) =
         if alongside(region.top, region.bottom, p.y) { pick(region.left, region.right, p.x) } else { (false, false) };
     let (top, bottom) =
@@ -606,7 +775,9 @@ mod tests {
     const WINDOW: Rect = Rect::new(-1000, 0, -200, 600);
     const BUTTON: Rect = Rect::new(-900, 100, -800, 140);
     const PANE: Rect = Rect::new(-950, 50, -500, 400);
-    const OPTIONS: Options = Options { drag_threshold: 4, adjust: false };
+    const OPTIONS: Options =
+        Options { drag_threshold: 4, adjust: false, double_click: Duration::from_millis(500), double_click_reach: 2 };
+    const SCREENS: [Screen; 2] = [Screen { rect: LEFT.full, dpi: 96 }, Screen { rect: MAIN.full, dpi: 96 }];
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
@@ -617,7 +788,7 @@ mod tests {
     }
 
     fn start_at(x: i32, y: i32) -> Session {
-        Session::start(DESKTOP, pt(x, y), OPTIONS, Duration::ZERO).0
+        Session::start(DESKTOP, &SCREENS, pt(x, y), OPTIONS, Duration::ZERO).0
     }
 
     /// What the app would find at `at` in a window at [`WINDOW`].
@@ -653,9 +824,9 @@ mod tests {
 
     #[test]
     fn start_asks_for_the_starting_point() {
-        let (mut s, look_up) = Session::start(DESKTOP, pt(-5000, 9000), OPTIONS, ms(200));
+        let (mut s, look_up) = Session::start(DESKTOP, &SCREENS, pt(-5000, 9000), OPTIONS, ms(200));
         assert_eq!(look_up, LookUp::Element(pt(-1920, 1079)), "clamped to the desktop");
-        assert_eq!(s.view(), View { cursor: pt(-1920, 1079), selection: None, level: None, adjusting: false });
+        assert_eq!(s.view(), View { cursor: pt(-1920, 1079), selection: None, level: None, toolbar: None });
         // The wait counts from when the lookup was sent, not from the hotkey.
         assert_eq!(s.handle(ms(449), Event::Tick), Step::STAY);
         assert_eq!(s.handle(ms(450), Event::Tick), fallback(pt(-1920, 1079)));
@@ -669,12 +840,7 @@ mod tests {
         assert_eq!(s.handle(ms(2), Event::Moved(pt(-50, -60))), Step::REDRAW, "dragging looks nothing up");
         assert_eq!(
             s.view(),
-            View {
-                cursor: pt(-50, -60),
-                selection: Some(Rect::new(-100, -100, -49, -59)),
-                level: None,
-                adjusting: false
-            }
+            View { cursor: pt(-50, -60), selection: Some(Rect::new(-100, -100, -49, -59)), level: None, toolbar: None }
         );
         assert_eq!(s.handle(ms(3), Event::LeftUp(pt(20, 30))), Step::End(End::Take(Rect::new(-100, -100, 21, 31))));
     }
@@ -933,7 +1099,7 @@ mod tests {
     }
 
     fn adjusting_at(x: i32, y: i32) -> Session {
-        Session::start(DESKTOP, pt(x, y), Options { adjust: true, ..OPTIONS }, Duration::ZERO).0
+        Session::start(DESKTOP, &SCREENS, pt(x, y), Options { adjust: true, ..OPTIONS }, Duration::ZERO).0
     }
 
     #[test]
@@ -1014,7 +1180,7 @@ mod tests {
                 cursor: pt(-850, 120),
                 selection: Some(Rect::new(-850, 120, -849, 121)),
                 level: None,
-                adjusting: false
+                toolbar: None
             }
         );
         assert_eq!(
@@ -1063,7 +1229,7 @@ mod tests {
             let mut s = adjusting_at(0, 0);
             s.handle(ms(1), key(Key::Space));
             s.handle(ms(2), key(Key::Space));
-            assert!(s.view().adjusting);
+            assert!(s.view().toolbar.is_some());
             assert_eq!(s.handle(ms(3), key(k)), Step::End(end));
         }
     }
@@ -1093,7 +1259,8 @@ mod tests {
     #[test]
     fn with_adjusting_on_a_region_stays_until_enter() {
         let mut s = adjusting();
-        assert_eq!(s.view(), View { cursor: pt(200, 150), selection: Some(REGION), level: None, adjusting: true });
+        assert_eq!(s.view().selection, Some(REGION));
+        assert!(s.view().toolbar.is_some());
         assert_eq!(s.handle(ms(4), Event::Wheel(WHEEL_NOTCH)), Step::STAY);
         assert_eq!(s.handle(ms(5), found(pt(200, 150), Stage::Final, &[BUTTON])), Step::STAY);
         assert_eq!(s.handle(ms(900), Event::Tick), Step::STAY, "nothing is looked up");
@@ -1212,10 +1379,300 @@ mod tests {
 
     #[test]
     fn a_click_still_takes_the_highlight_at_once_with_adjusting_on() {
-        let mut s = Session::start(DESKTOP, pt(-850, 120), Options { adjust: true, ..OPTIONS }, Duration::ZERO).0;
+        let mut s =
+            Session::start(DESKTOP, &SCREENS, pt(-850, 120), Options { adjust: true, ..OPTIONS }, Duration::ZERO).0;
         s.handle(ms(10), found(pt(-850, 120), Stage::Final, &[BUTTON, PANE]));
         s.handle(ms(20), Event::LeftDown(pt(-850, 120)));
         assert_eq!(s.handle(ms(30), Event::LeftUp(pt(-850, 120))), Step::End(End::Take(BUTTON)));
+    }
+
+    fn centre(r: Rect) -> Point {
+        pt(r.left + r.width() / 2, r.top + r.height() / 2)
+    }
+
+    fn bar(s: &Session) -> Layout {
+        s.view().toolbar.expect("adjusting").layout
+    }
+
+    /// Press and release the left button at `p`.
+    fn click(s: &mut Session, t: u64, p: Point) -> Step {
+        let down = s.handle(ms(t), Event::LeftDown(p));
+        if let Step::End(_) = down {
+            return down;
+        }
+        s.handle(ms(t + 1), Event::LeftUp(p));
+        down
+    }
+
+    fn entry(s: &Session) -> Option<(Field, String, bool)> {
+        s.view().toolbar.and_then(|t| t.entry).map(|e| (e.field, e.text(), e.fresh))
+    }
+
+    #[test]
+    fn the_toolbar_shows_below_the_region_and_reports_what_is_pointed_at() {
+        let mut s = adjusting();
+        let t = bar(&s);
+        assert_eq!(t.bounds.top, REGION.bottom + 10);
+        assert_eq!(s.view().toolbar.and_then(|t| t.hover), None);
+        s.handle(ms(4), Event::Moved(centre(t.again)));
+        assert_eq!(s.view().toolbar.and_then(|t| t.hover), Some(Control::Again));
+        assert_eq!(bar(&s), t, "pointing moves nothing");
+    }
+
+    #[test]
+    fn the_capture_and_cancel_buttons_act_on_the_press() {
+        let mut s = adjusting();
+        let t = bar(&s);
+        assert_eq!(s.handle(ms(4), Event::LeftDown(centre(t.capture))), Step::End(End::Take(REGION)));
+        let mut s = adjusting();
+        assert_eq!(s.handle(ms(4), Event::LeftDown(centre(t.cancel))), Step::End(End::Cancelled));
+    }
+
+    #[test]
+    fn select_again_goes_back_to_choosing_without_leaving() {
+        let mut s = adjusting();
+        let again = centre(bar(&s).again);
+        assert_eq!(
+            s.handle(ms(4), Event::LeftDown(again)),
+            Step::Carry { redraw: true, look_up: Some(LookUp::Element(again)), pointer: None }
+        );
+        assert_eq!(s.view(), View { cursor: again, selection: None, level: None, toolbar: None });
+        assert_eq!(s.wanted_keys(), Keys::CAPTURE);
+        assert_eq!(s.handle(ms(5), Event::LeftUp(again)), Step::STAY, "its release does nothing");
+        // Highlighting works again, and so does a new drag.
+        assert_eq!(s.handle(ms(6), found(again, Stage::Final, &[])), Step::REDRAW);
+        assert_eq!(s.view().selection, Some(MAIN.work));
+        s.handle(ms(7), Event::LeftDown(pt(300, 300)));
+        s.handle(ms(8), Event::Moved(pt(400, 350)));
+        assert_eq!(s.handle(ms(9), Event::LeftUp(pt(400, 350))), Step::REDRAW);
+        assert_eq!(s.view().selection, Some(Rect::new(300, 300, 401, 351)));
+        assert!(s.view().toolbar.is_some());
+    }
+
+    #[test]
+    fn a_press_on_the_bar_between_controls_does_nothing() {
+        let mut s = adjusting();
+        let t = bar(&s);
+        assert_eq!(click(&mut s, 4, t.times.top_left()), Step::REDRAW);
+        assert_eq!(click(&mut s, 10, t.bounds.top_left()), Step::REDRAW);
+        s.handle(ms(20), Event::LeftDown(t.bounds.top_left()));
+        s.handle(ms(21), Event::Moved(pt(0, 0)));
+        assert_eq!(s.view().selection, Some(REGION), "no grab started");
+        s.handle(ms(22), Event::LeftUp(pt(0, 0)));
+        assert_eq!(s.handle(ms(23), key(Key::Enter)), Step::End(End::Take(REGION)));
+    }
+
+    #[test]
+    fn typing_a_width_keeps_the_top_left_corner() {
+        let mut s = adjusting();
+        let width = centre(bar(&s).width);
+        click(&mut s, 4, width);
+        assert_eq!(entry(&s), Some((Field::Width, "101".into(), true)));
+        assert_eq!(s.wanted_keys(), Keys::CAPTURE.with(Keys::TAB).with(Keys::TEXT));
+        s.handle(ms(6), key(Key::Digit(5)));
+        s.handle(ms(7), key(Key::Digit(7)));
+        s.handle(ms(8), repeated(Key::Digit(7)));
+        s.handle(ms(9), key(Key::Backspace));
+        assert_eq!(entry(&s), Some((Field::Width, "57".into(), false)));
+        assert_eq!(s.view().selection, Some(REGION), "nothing applied yet");
+        assert_eq!(s.handle(ms(10), key(Key::Enter)), Step::REDRAW);
+        assert_eq!(entry(&s), None);
+        assert_eq!(s.view().selection, Some(Rect::new(100, 100, 157, 151)));
+        assert_eq!(s.wanted_keys(), Keys::CAPTURE.with(Keys::TAB));
+        assert_eq!(s.handle(ms(11), key(Key::Enter)), Step::End(End::Take(Rect::new(100, 100, 157, 151))));
+    }
+
+    #[test]
+    fn tab_moves_between_the_fields_applying_each() {
+        let mut s = adjusting();
+        assert_eq!(s.handle(ms(4), key(Key::Tab)), Step::REDRAW);
+        assert_eq!(entry(&s), Some((Field::Width, "101".into(), true)));
+        for d in [3, 0, 0] {
+            s.handle(ms(5), key(Key::Digit(d)));
+        }
+        s.handle(ms(6), shifted(Key::Tab));
+        assert_eq!(s.view().selection, Some(Rect::new(100, 100, 400, 151)));
+        assert_eq!(entry(&s), Some((Field::Height, "51".into(), true)));
+        assert_eq!(s.handle(ms(7), repeated(Key::Tab)), Step::STAY, "auto-repeat does not move on");
+        s.handle(ms(8), key(Key::Digit(9)));
+        s.handle(ms(9), key(Key::Tab));
+        assert_eq!(s.view().selection, Some(Rect::new(100, 100, 400, 109)));
+        assert_eq!(entry(&s), Some((Field::Width, "300".into(), true)), "back to the width");
+    }
+
+    #[test]
+    fn esc_leaves_the_field_unchanged_and_a_second_esc_cancels() {
+        let mut s = adjusting();
+        s.handle(ms(4), key(Key::Tab));
+        s.handle(ms(5), key(Key::Digit(2)));
+        assert_eq!(s.handle(ms(6), key(Key::Escape)), Step::REDRAW);
+        assert_eq!(entry(&s), None);
+        assert_eq!(s.view().selection, Some(REGION));
+        assert_eq!(s.handle(ms(7), repeated(Key::Escape)), Step::STAY, "holding Esc does not cancel");
+        assert_eq!(s.handle(ms(8), key(Key::Escape)), Step::End(End::Cancelled));
+    }
+
+    #[test]
+    fn capture_keys_act_on_the_field_while_it_is_edited() {
+        let mut s = adjusting();
+        let cursor = s.view().cursor;
+        s.handle(ms(4), key(Key::Tab));
+        for k in [Key::Left, Key::Right, Key::Up, Key::Down, Key::Space, Key::Delay] {
+            assert_eq!(s.handle(ms(5), key(k)), Step::STAY, "{k:?}");
+            assert_eq!(s.handle(ms(5), shifted(k)), Step::STAY, "{k:?}");
+        }
+        assert_eq!(s.handle(ms(6), repeated(Key::Enter)), Step::STAY);
+        assert_eq!(s.view().cursor, cursor);
+        assert_eq!(s.view().selection, Some(REGION));
+        assert_eq!(entry(&s), Some((Field::Width, "101".into(), true)));
+        // Digits and Backspace mean nothing outside a field.
+        s.handle(ms(7), key(Key::Escape));
+        assert_eq!(s.handle(ms(8), key(Key::Digit(1))), Step::STAY);
+        assert_eq!(s.handle(ms(8), key(Key::Backspace)), Step::STAY);
+    }
+
+    #[test]
+    fn an_empty_or_zero_size_changes_nothing_and_a_large_one_stops_at_the_desktop() {
+        let mut s = adjusting();
+        s.handle(ms(4), key(Key::Tab));
+        s.handle(ms(5), key(Key::Backspace));
+        s.handle(ms(6), key(Key::Enter));
+        assert_eq!(s.view().selection, Some(REGION));
+        s.handle(ms(7), key(Key::Tab));
+        s.handle(ms(8), key(Key::Digit(0)));
+        s.handle(ms(9), key(Key::Enter));
+        assert_eq!(s.view().selection, Some(REGION));
+        s.handle(ms(10), key(Key::Tab));
+        for _ in 0..5 {
+            s.handle(ms(11), key(Key::Digit(9)));
+        }
+        s.handle(ms(12), key(Key::Tab));
+        for _ in 0..5 {
+            s.handle(ms(13), key(Key::Digit(9)));
+        }
+        s.handle(ms(14), key(Key::Enter));
+        assert_eq!(s.view().selection, Some(Rect::new(100, 100, 1920, 1080)));
+    }
+
+    #[test]
+    fn a_press_elsewhere_applies_the_typed_size_first() {
+        // On the capture button, as it was shown before the size moved it.
+        let mut s = adjusting();
+        let capture = centre(bar(&s).capture);
+        s.handle(ms(4), key(Key::Tab));
+        s.handle(ms(5), key(Key::Digit(6)));
+        s.handle(ms(6), key(Key::Digit(0)));
+        assert_eq!(s.handle(ms(7), Event::LeftDown(capture)), Step::End(End::Take(Rect::new(100, 100, 160, 151))));
+        // On the other field: applied, and that one is edited.
+        let mut s = adjusting();
+        let height = centre(bar(&s).height);
+        s.handle(ms(4), key(Key::Tab));
+        s.handle(ms(5), key(Key::Digit(6)));
+        s.handle(ms(5), key(Key::Digit(0)));
+        click(&mut s, 6, height);
+        assert_eq!(s.view().selection, Some(Rect::new(100, 100, 160, 151)));
+        assert_eq!(entry(&s), Some((Field::Height, "51".into(), true)));
+        // On the same field: still editing what was typed.
+        let height = centre(bar(&s).height);
+        click(&mut s, 8, height);
+        s.handle(ms(10), key(Key::Digit(7)));
+        s.handle(ms(10), key(Key::Digit(0)));
+        click(&mut s, 11, height);
+        assert_eq!(entry(&s), Some((Field::Height, "70".into(), false)));
+        // Inside the region: applied, and the press moves the region.
+        s.handle(ms(12), Event::LeftDown(pt(130, 130)));
+        assert_eq!(s.view().selection, Some(Rect::new(100, 100, 160, 170)));
+        s.handle(ms(13), Event::Moved(pt(140, 130)));
+        assert_eq!(s.view().selection, Some(Rect::new(110, 100, 170, 170)));
+        assert_eq!(entry(&s), None);
+    }
+
+    #[test]
+    fn a_double_click_inside_copies_the_region() {
+        let mut s = adjusting();
+        assert_eq!(click(&mut s, 100, pt(150, 125)), Step::REDRAW);
+        assert_eq!(s.handle(ms(400), Event::LeftDown(pt(151, 126))), Step::End(End::Take(REGION)));
+        // Too slow.
+        let mut s = adjusting();
+        click(&mut s, 100, pt(150, 125));
+        assert_eq!(s.handle(ms(601), Event::LeftDown(pt(150, 125))), Step::REDRAW);
+        // Too far apart.
+        let mut s = adjusting();
+        click(&mut s, 100, pt(150, 125));
+        assert_eq!(s.handle(ms(200), Event::LeftDown(pt(150, 128))), Step::REDRAW);
+        // The first press moved the region.
+        let mut s = adjusting();
+        s.handle(ms(100), Event::LeftDown(pt(150, 125)));
+        s.handle(ms(101), Event::Moved(pt(160, 125)));
+        s.handle(ms(102), Event::LeftUp(pt(160, 125)));
+        assert_eq!(s.handle(ms(200), Event::LeftDown(pt(160, 125))), Step::REDRAW);
+        // On an edge, or after a press on an edge.
+        let mut s = adjusting();
+        click(&mut s, 100, pt(102, 125));
+        assert_eq!(s.handle(ms(200), Event::LeftDown(pt(102, 125))), Step::REDRAW);
+        let mut s = adjusting();
+        click(&mut s, 100, pt(102, 125));
+        assert_eq!(click(&mut s, 200, pt(150, 125)), Step::REDRAW);
+        assert_eq!(s.handle(ms(300), Event::LeftDown(pt(150, 125))), Step::End(End::Take(REGION)));
+    }
+
+    #[test]
+    fn the_toolbar_inside_a_tall_region_takes_presses_before_the_region() {
+        let mut s = adjusting_at(500, 0);
+        s.handle(ms(1), Event::LeftDown(pt(500, 0)));
+        s.handle(ms(2), Event::LeftUp(pt(900, 1079)));
+        let region = Rect::new(500, 0, 901, 1080);
+        let t = bar(&s);
+        assert!(region.encloses(&t.bounds), "{t:?}");
+        assert_eq!(s.handle(ms(3), Event::LeftDown(centre(t.capture))), Step::End(End::Take(region)));
+    }
+
+    #[test]
+    fn every_pixel_of_a_handle_grabs_its_edges() {
+        use crate::marks::Marks;
+        // Expected edges, in the handles' order: corners clockwise from the
+        // top left, then the middle of the top, right, bottom and left.
+        let e = |left, top, right, bottom| Some(Edges { left, top, right, bottom });
+        let expected = [
+            e(true, true, false, false),
+            e(false, true, true, false),
+            e(false, false, true, true),
+            e(true, false, false, true),
+            e(false, true, false, false),
+            e(false, false, true, false),
+            e(false, false, false, true),
+            e(true, false, false, false),
+        ];
+        for dpi in [96, 120, 144, 192, 288] {
+            let screens = [Screen { rect: MAIN.full, dpi }];
+            let options = Options { adjust: true, ..OPTIONS };
+            let mut s = Session::start(MAIN.full, &screens, pt(100, 100), options, Duration::ZERO).0;
+            s.handle(ms(1), Event::LeftDown(pt(100, 100)));
+            s.handle(ms(2), Event::LeftUp(pt(300, 250)));
+            let view = s.view();
+            let region = view.selection.expect("a region");
+            let style = Style::for_dpi(dpi);
+            let handles = Marks::layout(&view, MAIN.full, &style, (100, 16)).handles.expect("handles");
+            for (h, want) in handles.iter().zip(expected) {
+                for x in h.left..h.right {
+                    for y in h.top..h.bottom {
+                        assert_eq!(edges_at(region, pt(x, y), style.grip), want, "{x}, {y} at {dpi} dpi");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn without_adjusting_there_is_no_toolbar_and_tab_is_not_wanted() {
+        let mut s = start_at(100, 100);
+        assert_eq!(s.wanted_keys(), Keys::CAPTURE);
+        assert_eq!(s.handle(ms(1), key(Key::Tab)), Step::STAY);
+        s.handle(ms(2), Event::LeftDown(pt(100, 100)));
+        s.handle(ms(3), Event::Moved(pt(200, 150)));
+        assert_eq!(s.view().toolbar, None);
+        assert_eq!(s.wanted_keys(), Keys::CAPTURE);
+        assert_eq!(s.handle(ms(4), Event::LeftUp(pt(200, 150))), Step::End(End::Take(REGION)));
     }
 
     #[test]

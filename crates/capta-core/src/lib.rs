@@ -10,3 +10,4 @@ pub mod image;
 pub mod input;
 pub mod marks;
 pub mod settings;
+pub mod toolbar;

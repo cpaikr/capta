@@ -16,7 +16,7 @@
 //! back a page). They let everything else through meanwhile.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -29,8 +29,10 @@ use windows::Win32::System::Threading::{
     GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_D, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_LWIN, VK_MENU, VK_RETURN,
-    VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_UP,
+    GetAsyncKeyState, VIRTUAL_KEY, VK_0, VK_1, VK_2, VK_3, VK_4, VK_5, VK_6, VK_7, VK_8, VK_9, VK_BACK, VK_CONTROL,
+    VK_D, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_LWIN, VK_MENU, VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4,
+    VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE,
+    VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
@@ -56,7 +58,9 @@ static MOVE_PENDING: AtomicBool = AtomicBool::new(false);
 /// The keys a draining hook thread still owes a release, as `Keys` bits. A
 /// capture that starts meanwhile is hooked first, so its own hook sees those
 /// keys' repeats and release, and must swallow them silently too.
-static OWED_KEYS: AtomicU8 = AtomicU8::new(0);
+static OWED_KEYS: AtomicU32 = AtomicU32::new(0);
+/// The keys the capture wants now, as `Keys` bits; see [`want_keys`].
+static WANTED_KEYS: AtomicU32 = AtomicU32::new(Keys::CAPTURE.bits());
 
 thread_local! {
     /// These live on the hook thread, which is the only thread calling the
@@ -123,12 +127,50 @@ pub fn decode_wheel(wparam: WPARAM) -> i32 {
     wparam.0 as isize as i32
 }
 
-/// The virtual key of each capture key, in the order of `Key::ALL`.
-const KEY_CODES: [VIRTUAL_KEY; 8] = [VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_RETURN, VK_SPACE, VK_ESCAPE, VK_D];
+/// The virtual keys the hooks look at, and the key each one is. The digits
+/// on the number pad count as digits.
+const KEY_CODES: [(VIRTUAL_KEY, Key); 30] = [
+    (VK_LEFT, Key::Left),
+    (VK_RIGHT, Key::Right),
+    (VK_UP, Key::Up),
+    (VK_DOWN, Key::Down),
+    (VK_RETURN, Key::Enter),
+    (VK_SPACE, Key::Space),
+    (VK_ESCAPE, Key::Escape),
+    (VK_D, Key::Delay),
+    (VK_TAB, Key::Tab),
+    (VK_BACK, Key::Backspace),
+    (VK_0, Key::Digit(0)),
+    (VK_1, Key::Digit(1)),
+    (VK_2, Key::Digit(2)),
+    (VK_3, Key::Digit(3)),
+    (VK_4, Key::Digit(4)),
+    (VK_5, Key::Digit(5)),
+    (VK_6, Key::Digit(6)),
+    (VK_7, Key::Digit(7)),
+    (VK_8, Key::Digit(8)),
+    (VK_9, Key::Digit(9)),
+    (VK_NUMPAD0, Key::Digit(0)),
+    (VK_NUMPAD1, Key::Digit(1)),
+    (VK_NUMPAD2, Key::Digit(2)),
+    (VK_NUMPAD3, Key::Digit(3)),
+    (VK_NUMPAD4, Key::Digit(4)),
+    (VK_NUMPAD5, Key::Digit(5)),
+    (VK_NUMPAD6, Key::Digit(6)),
+    (VK_NUMPAD7, Key::Digit(7)),
+    (VK_NUMPAD8, Key::Digit(8)),
+    (VK_NUMPAD9, Key::Digit(9)),
+];
 
 fn key_of(vk: u32) -> Option<Key> {
-    let index = KEY_CODES.iter().position(|k| u32::from(k.0) == vk)?;
-    Key::ALL.get(index).copied()
+    KEY_CODES.iter().find(|(code, _)| u32::from(code.0) == vk).map(|(_, key)| *key)
+}
+
+/// Tell the keyboard hook which keys the capture wants now. The others pass
+/// to the apps, as do the repeats and release of a press that did. Never
+/// waits.
+pub fn want_keys(keys: Keys) {
+    WANTED_KEYS.store(keys.bits(), Ordering::Release);
 }
 
 /// Whether a key is down now. Never waits.
@@ -139,14 +181,13 @@ fn pressed(vk: VIRTUAL_KEY) -> bool {
 }
 
 fn encode_press(press: Press) -> WPARAM {
-    let index = Key::ALL.iter().position(|k| *k == press.key).unwrap_or(0);
-    WPARAM(index | usize::from(press.shift) << 4 | usize::from(press.repeat) << 5)
+    WPARAM(press.key.index() | usize::from(press.shift) << 8 | usize::from(press.repeat) << 9)
 }
 
 /// Read a `WM_APP_KEY` message: which capture key went down.
 pub fn decode_press(wparam: WPARAM) -> Option<Press> {
-    let key = *Key::ALL.get(wparam.0 & 0xF)?;
-    Some(Press { key, shift: wparam.0 & 1 << 4 != 0, repeat: wparam.0 & 1 << 5 != 0 })
+    let key = Key::from_index(wparam.0 & 0xFF)?;
+    Some(Press { key, shift: wparam.0 & 1 << 8 != 0, repeat: wparam.0 & 1 << 9 != 0 })
 }
 
 fn classify(message: u32, info: &MSLLHOOKSTRUCT) -> Input {
@@ -249,7 +290,8 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 shift: pressed(VK_SHIFT),
                 other_modifiers: [VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN].into_iter().any(pressed),
             };
-            match filter(|f, draining| if draining { f.drain_key(input) } else { f.decide_key(input) }) {
+            let wanted = Keys::from_bits(WANTED_KEYS.load(Ordering::Acquire));
+            match filter(|f, draining| if draining { f.drain_key(input) } else { f.decide_key(input, wanted) }) {
                 KeyVerdict::Pass => {}
                 KeyVerdict::Swallow(press) => {
                     if let Some(press) = press {
@@ -278,6 +320,7 @@ impl Hook {
     /// `target`. `start` is the cursor point to report until the first move.
     pub fn install(target: HWND, start: Point) -> Result<Hook, String> {
         TARGET.store(target.0 as isize, Ordering::Relaxed);
+        want_keys(Keys::CAPTURE);
         LATEST.store(pack(start), Ordering::Release);
         MOVE_PENDING.store(false, Ordering::Release);
         // Set when the UI thread stops waiting. A hook thread that gets going
@@ -337,7 +380,7 @@ fn run_hook_thread(tx: &mpsc::Sender<Result<u32, String>>, gave_up: &AtomicBool)
                 // shows here as down and is let through, or is not down yet
                 // and is the capture's: either way each press and its release
                 // go to the same place.
-                let held = Key::ALL.into_iter().zip(KEY_CODES).filter(|(_, vk)| pressed(*vk)).map(|(k, _)| k).collect();
+                let held = KEY_CODES.into_iter().filter(|(vk, _)| pressed(*vk)).map(|(_, k)| k).collect();
                 let owed = Keys::from_bits(OWED_KEYS.load(Ordering::Acquire));
                 FILTER.with(|f| f.set(Filter::new(held, owed)));
                 // Send first, then check: either the installer gets our id after
@@ -436,7 +479,7 @@ mod tests {
                 assert_eq!(decode_press(encode_press(press)), Some(press));
             }
         }
-        assert_eq!(decode_press(WPARAM(9)), None);
+        assert_eq!(decode_press(WPARAM(20)), None);
     }
 
     #[test]
@@ -444,6 +487,10 @@ mod tests {
         assert_eq!(key_of(u32::from(VK_LEFT.0)), Some(Key::Left));
         assert_eq!(key_of(0x44), Some(Key::Delay), "D");
         assert_eq!(key_of(u32::from(VK_RETURN.0)), Some(Key::Enter));
+        assert_eq!(key_of(0x37), Some(Key::Digit(7)));
+        assert_eq!(key_of(u32::from(VK_NUMPAD7.0)), Some(Key::Digit(7)));
+        assert_eq!(key_of(u32::from(VK_TAB.0)), Some(Key::Tab));
+        assert_eq!(key_of(u32::from(VK_BACK.0)), Some(Key::Backspace));
         assert_eq!(key_of(0x41), None, "A");
         assert_eq!(key_of(0x10), None, "Shift");
     }

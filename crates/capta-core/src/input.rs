@@ -54,7 +54,8 @@ pub enum Verdict {
 }
 
 /// A key that means something during capture. Every other key reaches the
-/// apps as usual.
+/// apps as usual, and so do these while the capture does not want them (see
+/// [`Keys`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     Left,
@@ -68,14 +69,67 @@ pub enum Key {
     Escape,
     /// Leaves capture and starts it again after the delay (the D key).
     Delay,
+    /// Moves between the toolbar's size fields.
+    Tab,
+    /// Deletes a digit in a size field.
+    Backspace,
+    /// A digit, 0 to 9, typed into a size field. Larger values mean their
+    /// last digit.
+    Digit(u8),
 }
 
 impl Key {
-    pub const ALL: [Key; 8] =
+    /// The keys that work in every phase of a capture.
+    pub const CAPTURE: [Key; 8] =
         [Key::Left, Key::Right, Key::Up, Key::Down, Key::Enter, Key::Space, Key::Escape, Key::Delay];
 
-    const fn bit(self) -> u8 {
-        1 << self as u8
+    /// Every key, in the order of [`Key::index`].
+    pub const ALL: [Key; 20] = [
+        Key::Left,
+        Key::Right,
+        Key::Up,
+        Key::Down,
+        Key::Enter,
+        Key::Space,
+        Key::Escape,
+        Key::Delay,
+        Key::Tab,
+        Key::Backspace,
+        Key::Digit(0),
+        Key::Digit(1),
+        Key::Digit(2),
+        Key::Digit(3),
+        Key::Digit(4),
+        Key::Digit(5),
+        Key::Digit(6),
+        Key::Digit(7),
+        Key::Digit(8),
+        Key::Digit(9),
+    ];
+
+    /// A number below 20 for each key, used for bit sets and messages.
+    pub const fn index(self) -> usize {
+        match self {
+            Key::Left => 0,
+            Key::Right => 1,
+            Key::Up => 2,
+            Key::Down => 3,
+            Key::Enter => 4,
+            Key::Space => 5,
+            Key::Escape => 6,
+            Key::Delay => 7,
+            Key::Tab => 8,
+            Key::Backspace => 9,
+            Key::Digit(d) => 10 + (d % 10) as usize,
+        }
+    }
+
+    pub fn from_index(index: usize) -> Option<Key> {
+        Key::ALL.get(index).copied()
+    }
+
+    const fn bit(self) -> u32 {
+        1 << self.index()
     }
 }
 
@@ -106,17 +160,33 @@ pub enum KeyVerdict {
     Swallow(Option<Press>),
 }
 
-/// A set of capture keys.
+/// A set of keys.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Keys(u8);
+pub struct Keys(u32);
 
 impl Keys {
-    pub const fn bits(self) -> u8 {
+    /// What every capture wants: the keys of [`Key::CAPTURE`].
+    pub const CAPTURE: Keys = Keys(0xFF);
+    /// Tab, wanted while a region is adjusted with its toolbar.
+    pub const TAB: Keys = Keys(1 << 8);
+    /// Digits and Backspace, wanted while a size field is edited.
+    pub const TEXT: Keys = Keys(0xF_FE00);
+
+    pub const fn bits(self) -> u32 {
         self.0
     }
 
-    pub const fn from_bits(bits: u8) -> Keys {
+    pub const fn from_bits(bits: u32) -> Keys {
         Keys(bits)
+    }
+
+    #[must_use]
+    pub const fn with(self, other: Keys) -> Keys {
+        Keys(self.0 | other.0)
+    }
+
+    pub const fn has(self, key: Key) -> bool {
+        self.0 & key.bit() != 0
     }
 }
 
@@ -130,14 +200,14 @@ impl FromIterator<Key> for Keys {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Filter {
     swallowed: u8,
-    keys_swallowed: u8,
+    keys_swallowed: u32,
     /// Swallowed keys whose press belonged to an earlier capture: their
     /// repeats and release are swallowed without being reported.
-    keys_silent: u8,
-    /// Capture keys whose press reached an app: down when the capture
-    /// started, or pressed with Ctrl, Alt or Windows. Their repeats and
-    /// release belong to that app.
-    keys_theirs: u8,
+    keys_silent: u32,
+    /// Keys whose press reached an app: down when the capture started,
+    /// pressed with Ctrl, Alt or Windows, or pressed while the capture did
+    /// not want them. Their repeats and release belong to that app.
+    keys_theirs: u32,
 }
 
 impl Filter {
@@ -152,7 +222,8 @@ impl Filter {
         Keys(self.keys_swallowed)
     }
 
-    pub fn decide_key(&mut self, k: KeyInput) -> KeyVerdict {
+    /// Decide a key while the capture wants the keys in `wanted`.
+    pub fn decide_key(&mut self, k: KeyInput, wanted: Keys) -> KeyVerdict {
         let bit = k.key.bit();
         if self.keys_theirs & bit != 0 {
             if !k.down {
@@ -164,7 +235,7 @@ impl Filter {
             (true, true) if self.keys_silent & bit != 0 => KeyVerdict::Swallow(None),
             // Auto-repeat of a press the capture took, whatever else is held.
             (true, true) => KeyVerdict::Swallow(Some(Press { key: k.key, shift: k.shift, repeat: true })),
-            (true, false) if k.other_modifiers => {
+            (true, false) if k.other_modifiers || !wanted.has(k.key) => {
                 self.keys_theirs |= bit;
                 KeyVerdict::Pass
             }
@@ -303,6 +374,8 @@ mod tests {
         assert_eq!(f.drain(Input::Up(Button::Left)), Verdict::Pass, "owed once only");
     }
 
+    const ALL: Keys = Keys::CAPTURE.with(Keys::TAB).with(Keys::TEXT);
+
     fn key(key: Key, down: bool) -> KeyInput {
         KeyInput { key, down, shift: false, other_modifiers: false }
     }
@@ -314,31 +387,34 @@ mod tests {
     #[test]
     fn capture_keys_are_swallowed_with_their_repeats_and_release() {
         let mut f = Filter::default();
-        assert_eq!(f.decide_key(key(Key::Right, true)), press(Key::Right, false));
+        assert_eq!(f.decide_key(key(Key::Right, true), ALL), press(Key::Right, false));
         assert!(f.holding());
-        assert_eq!(f.decide_key(key(Key::Right, true)), press(Key::Right, true));
+        assert_eq!(f.decide_key(key(Key::Right, true), ALL), press(Key::Right, true));
         let shifted = KeyInput { shift: true, ..key(Key::Right, true) };
         assert_eq!(
-            f.decide_key(shifted),
+            f.decide_key(shifted, ALL),
             KeyVerdict::Swallow(Some(Press { key: Key::Right, shift: true, repeat: true })),
             "Shift pressed while the arrow is held"
         );
-        assert_eq!(f.decide_key(key(Key::Right, false)), KeyVerdict::Swallow(None));
+        assert_eq!(f.decide_key(key(Key::Right, false), ALL), KeyVerdict::Swallow(None));
         assert!(!f.holding());
-        assert_eq!(f.decide_key(key(Key::Right, false)), KeyVerdict::Pass, "one release per press");
+        assert_eq!(f.decide_key(key(Key::Right, false), ALL), KeyVerdict::Pass, "one release per press");
     }
 
     #[test]
     fn keys_with_ctrl_alt_or_windows_pass() {
         let mut f = Filter::default();
         let ctrl = KeyInput { other_modifiers: true, ..key(Key::Left, true) };
-        assert_eq!(f.decide_key(ctrl), KeyVerdict::Pass);
-        assert_eq!(f.decide_key(key(Key::Left, false)), KeyVerdict::Pass, "its release passes too");
+        assert_eq!(f.decide_key(ctrl, ALL), KeyVerdict::Pass);
+        assert_eq!(f.decide_key(key(Key::Left, false), ALL), KeyVerdict::Pass, "its release passes too");
         // A key taken first stays taken when Ctrl joins it.
-        f.decide_key(key(Key::Enter, true));
-        assert_eq!(f.decide_key(KeyInput { other_modifiers: true, ..key(Key::Enter, true) }), press(Key::Enter, true));
+        f.decide_key(key(Key::Enter, true), ALL);
         assert_eq!(
-            f.decide_key(KeyInput { other_modifiers: true, ..key(Key::Enter, false) }),
+            f.decide_key(KeyInput { other_modifiers: true, ..key(Key::Enter, true) }, ALL),
+            press(Key::Enter, true)
+        );
+        assert_eq!(
+            f.decide_key(KeyInput { other_modifiers: true, ..key(Key::Enter, false) }, ALL),
             KeyVerdict::Swallow(None)
         );
     }
@@ -347,41 +423,45 @@ mod tests {
     fn a_key_held_since_before_the_capture_belongs_to_its_app() {
         let mut f = Filter::new([Key::Space].into_iter().collect(), Keys::default());
         assert!(!f.holding());
-        assert_eq!(f.decide_key(key(Key::Space, true)), KeyVerdict::Pass, "its auto-repeat");
-        assert_eq!(f.decide_key(key(Key::Space, false)), KeyVerdict::Pass);
-        assert_eq!(f.decide_key(key(Key::Space, true)), press(Key::Space, false), "the next press is the capture's");
+        assert_eq!(f.decide_key(key(Key::Space, true), ALL), KeyVerdict::Pass, "its auto-repeat");
+        assert_eq!(f.decide_key(key(Key::Space, false), ALL), KeyVerdict::Pass);
+        assert_eq!(
+            f.decide_key(key(Key::Space, true), ALL),
+            press(Key::Space, false),
+            "the next press is the capture's"
+        );
     }
 
     #[test]
     fn a_key_let_through_with_ctrl_stays_with_its_app_after_ctrl_is_released() {
         let mut f = Filter::default();
-        assert_eq!(f.decide_key(KeyInput { other_modifiers: true, ..key(Key::Left, true) }), KeyVerdict::Pass);
+        assert_eq!(f.decide_key(KeyInput { other_modifiers: true, ..key(Key::Left, true) }, ALL), KeyVerdict::Pass);
         // Ctrl goes up first; Left auto-repeats and is released.
-        assert_eq!(f.decide_key(key(Key::Left, true)), KeyVerdict::Pass);
-        assert_eq!(f.decide_key(key(Key::Left, false)), KeyVerdict::Pass);
+        assert_eq!(f.decide_key(key(Key::Left, true), ALL), KeyVerdict::Pass);
+        assert_eq!(f.decide_key(key(Key::Left, false), ALL), KeyVerdict::Pass);
         assert!(!f.holding());
-        assert_eq!(f.decide_key(key(Key::Left, true)), press(Key::Left, false), "the next press is the capture's");
+        assert_eq!(f.decide_key(key(Key::Left, true), ALL), press(Key::Left, false), "the next press is the capture's");
     }
 
     #[test]
     fn a_key_the_last_capture_took_is_swallowed_silently_by_the_next() {
         let mut last = Filter::default();
-        last.decide_key(key(Key::Delay, true));
+        last.decide_key(key(Key::Delay, true), ALL);
         let mut f = Filter::new([Key::Delay].into_iter().collect(), last.owed_keys());
         assert!(f.holding());
-        assert_eq!(f.decide_key(key(Key::Delay, true)), KeyVerdict::Swallow(None), "a repeat is not a new press");
-        assert_eq!(f.decide_key(key(Key::Delay, false)), KeyVerdict::Swallow(None));
+        assert_eq!(f.decide_key(key(Key::Delay, true), ALL), KeyVerdict::Swallow(None), "a repeat is not a new press");
+        assert_eq!(f.decide_key(key(Key::Delay, false), ALL), KeyVerdict::Swallow(None));
         assert!(!f.holding());
-        assert_eq!(f.decide_key(key(Key::Delay, true)), press(Key::Delay, false));
+        assert_eq!(f.decide_key(key(Key::Delay, true), ALL), press(Key::Delay, false));
         assert_eq!(f.owed_keys(), [Key::Delay].into_iter().collect());
     }
 
     #[test]
     fn draining_swallows_only_what_a_taken_key_still_owes() {
         let mut f = Filter::default();
-        f.decide_key(key(Key::Enter, true));
-        f.decide_key(key(Key::Down, true));
-        f.decide_key(key(Key::Down, false));
+        f.decide_key(key(Key::Enter, true), ALL);
+        f.decide_key(key(Key::Down, true), ALL);
+        f.decide_key(key(Key::Down, false), ALL);
         assert!(f.holding());
         assert_eq!(f.drain_key(key(Key::Down, true)), KeyVerdict::Pass, "a new press reaches the app");
         assert_eq!(f.drain_key(key(Key::Enter, true)), KeyVerdict::Swallow(None), "still auto-repeating");
@@ -394,7 +474,7 @@ mod tests {
     fn keys_and_buttons_are_both_owed() {
         let mut f = Filter::default();
         f.decide(Input::Down(Button::Left));
-        f.decide_key(key(Key::Escape, true));
+        f.decide_key(key(Key::Escape, true), ALL);
         f.drain(Input::Up(Button::Left));
         assert!(f.holding(), "Esc is still down");
         f.drain_key(key(Key::Escape, false));
@@ -402,12 +482,35 @@ mod tests {
     }
 
     #[test]
-    fn every_key_has_its_own_bit() {
-        let all = Key::ALL.iter().fold(0u8, |bits, k| {
+    fn every_key_has_its_own_bit_and_index() {
+        let all = Key::ALL.iter().enumerate().fold(0u32, |bits, (i, k)| {
             assert_eq!(bits & k.bit(), 0, "{k:?}");
+            assert_eq!(k.index(), i);
+            assert_eq!(Key::from_index(i), Some(*k));
             bits | k.bit()
         });
-        assert_eq!(all, u8::MAX);
+        assert_eq!(all, ALL.bits());
+        assert_eq!(Key::CAPTURE.into_iter().collect::<Keys>(), Keys::CAPTURE);
+        assert_eq!([Key::Tab].into_iter().collect::<Keys>(), Keys::TAB);
+        let text: Keys = (0..10).map(Key::Digit).chain([Key::Backspace]).collect();
+        assert_eq!(text, Keys::TEXT);
+        assert_eq!(Key::Digit(13), Key::Digit(13), "kept as given");
+        assert_eq!(Key::Digit(13).index(), Key::Digit(3).index(), "but counted by its last digit");
+    }
+
+    #[test]
+    fn keys_the_capture_does_not_want_pass_with_their_repeats_and_release() {
+        let mut f = Filter::default();
+        let digit = key(Key::Digit(4), true);
+        assert_eq!(f.decide_key(digit, Keys::CAPTURE), KeyVerdict::Pass);
+        // A field is now edited, but this key went to the app: it stays there.
+        assert_eq!(f.decide_key(digit, ALL), KeyVerdict::Pass, "its auto-repeat");
+        assert_eq!(f.decide_key(key(Key::Digit(4), false), ALL), KeyVerdict::Pass);
+        assert_eq!(f.decide_key(digit, ALL), press(Key::Digit(4), false), "the next press is the capture's");
+        // And a press the capture took keeps its release when it stops wanting it.
+        assert_eq!(f.decide_key(key(Key::Digit(4), false), Keys::CAPTURE), KeyVerdict::Swallow(None));
+        assert!(!f.holding());
+        assert_eq!(f.decide_key(key(Key::Tab, true), Keys::CAPTURE), KeyVerdict::Pass);
     }
 
     #[test]

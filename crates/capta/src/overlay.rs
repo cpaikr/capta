@@ -7,14 +7,23 @@
 //! 100-130 ms on a busy PC. The bitmap behind it is allocated per capture and
 //! freed afterwards, so it does not count towards idle memory. Each frame
 //! repaints and sends to the compositor only the rectangles that changed.
+//!
+//! The toolbar of a region being adjusted is drawn into the same bitmap, so
+//! it is kept out of screen copies with the rest of the overlay, and its
+//! clicks reach the capture through the mouse hook like any other.
 
 use std::time::Instant;
 
-use capta_core::capture::View;
+use capta_core::capture::{ToolbarView, View};
 use capta_core::geom::Rect;
 use capta_core::highlight::LevelKind;
 use capta_core::image::{Backdrop, Canvas, Image};
-use capta_core::marks::{ACCENT, CENTER_DARK, CENTER_LIGHT, LABEL_BACKGROUND, LOUPE_FRAME, Marks, Style, label_text};
+use capta_core::marks::{
+    ACCENT, CENTER_DARK, CENTER_LIGHT, DASH_LIGHT, FIELD_BACKGROUND, FIELD_EDITING, FIELD_SELECTED, HANDLE_EDGE,
+    HANDLE_FILL, LABEL_BACKGROUND, LOUPE_FRAME, Loupe, Marks, Style, TOOLBAR_BACKGROUND, TOOLBAR_EDGE, TOOLBAR_HOVER,
+    label_text, scale,
+};
+use capta_core::toolbar::Control;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET,
@@ -109,7 +118,8 @@ pub struct Overlay {
     hwnd: HWND,
     desktop: Rect,
     surface: Dib,
-    font: Option<(u32, HFONT)>,
+    /// Fonts made so far, by DPI and face.
+    fonts: Vec<(u32, Face, HFONT)>,
     /// What the last frame drew, to work out what the next one must repaint.
     last: Option<(Marks, Style)>,
     pub excluded_from_capture: bool,
@@ -131,7 +141,7 @@ impl Overlay {
             hwnd: window.hwnd,
             desktop,
             surface,
-            font: None,
+            fonts: Vec::new(),
             last: None,
             excluded_from_capture: window.excluded_from_capture,
             frame_ms: Vec::new(),
@@ -167,11 +177,11 @@ impl Overlay {
         let style = Style::for_dpi(dpi);
         let text = match view.level.and_then(level_word) {
             Some(word) => format!("{}    {word}", label_text(view)),
-            None if view.adjusting => format!("{}    Enter: copy", label_text(view)),
+            None if view.toolbar.is_some() => format!("{}    Enter: copy", label_text(view)),
             None => label_text(view),
         };
         let text: Vec<u16> = text.encode_utf16().collect();
-        let font = self.font_for(dpi);
+        let font = self.font_for(dpi, Face::Text);
         let label_size = measure(self.surface.dc, font, &text);
         let marks = Marks::layout(view, monitor, &style, label_size);
         let origin = self.desktop.top_left();
@@ -191,38 +201,56 @@ impl Overlay {
             (Some(f), Some(s)) => to_canvas(f).subtract(&s),
             _ => Vec::new(),
         };
-        let lines = marks.crosshair.map(to_canvas);
+        // An adjustable region has a dashed frame, which shows on any picture.
+        let dashed = marks.handles.is_some();
+        let lines: Vec<Rect> = marks.crosshair.iter().flatten().copied().map(to_canvas).collect();
         let handles: Vec<Rect> = marks.handles.iter().flatten().copied().map(to_canvas).collect();
-        let loupe = marks.loupe;
-        let label = to_canvas(loupe.label);
+        let edge = style.frame.max(1);
+        // The toolbar goes over the other marks wherever they were repainted.
+        let toolbar = marks
+            .toolbar
+            .filter(|t| dirty.iter().any(|d| d.intersect(&to_canvas(t.layout.bounds)).is_some()))
+            .zip(marks.selection)
+            .map(|(t, region)| self.toolbar_parts(&t, region, to_canvas));
         {
             let (w, h) = (self.surface.width(), self.surface.height());
             let mut canvas = Canvas::new(self.surface.pixels(), w, h).ok_or_else(Error::empty)?;
             for d in &dirty {
                 canvas.paint_backdrop(*d, backdrop, selection);
-                for mark in frame.iter().chain(&lines).chain(&handles) {
-                    if let Some(part) = mark.intersect(d) {
+                for part in frame.iter().filter_map(|f| f.intersect(d)) {
+                    if dashed {
+                        canvas.fill_dashed(part, style.dash, ACCENT, DASH_LIGHT);
+                    } else {
                         canvas.fill(part, ACCENT);
                     }
                 }
+                for part in lines.iter().filter_map(|l| l.intersect(d)) {
+                    canvas.fill(part, ACCENT);
+                }
+                for h in &handles {
+                    if let Some(part) = h.intersect(d) {
+                        canvas.fill(part, HANDLE_EDGE);
+                    }
+                    if let Some(part) = h.inflate(-edge).intersect(d) {
+                        canvas.fill(part, HANDLE_FILL);
+                    }
+                }
             }
-            // The loupe goes on top of everything and is always in `dirty`.
-            canvas.fill(to_canvas(loupe.bounds), LOUPE_FRAME);
-            let zoomed_area = to_canvas(loupe.magnifier);
-            match magnified {
-                Some(m) => canvas.magnify(m, zoomed_area.top_left(), style.zoom),
-                None => canvas.fill(zoomed_area, CENTER_DARK),
+            if let Some(t) = &toolbar {
+                t.paint(&mut canvas);
             }
-            let center = to_canvas(loupe.center);
-            canvas.outline(center.inflate(1), 1, CENTER_DARK);
-            canvas.outline(center, 1, CENTER_LIGHT);
-            canvas.fill(label, LABEL_BACKGROUND);
         }
-        draw_text(self.surface.dc, font, &text, label);
-        let (w, h) = (self.surface.width(), self.surface.height());
-        if let Some(mut canvas) = Canvas::new(self.surface.pixels(), w, h) {
-            // GDI leaves alpha at zero where it drew text.
-            canvas.make_opaque(label);
+        if let Some(t) = &toolbar {
+            t.write(self.surface.dc);
+            let (w, h) = (self.surface.width(), self.surface.height());
+            if let Some(mut canvas) = Canvas::new(self.surface.pixels(), w, h) {
+                // GDI leaves alpha at zero where it drew text.
+                canvas.make_opaque(t.bounds);
+            }
+        }
+        // The loupe goes on top of everything and is always in `dirty`.
+        if let Some(loupe) = marks.loupe {
+            self.draw_loupe(&loupe.offset(-origin.x, -origin.y), magnified, style.zoom, (font, &text))?;
         }
 
         let full = self.last.is_none();
@@ -238,27 +266,156 @@ impl Overlay {
         Ok(())
     }
 
+    /// Draw the loupe, given in canvas coordinates, with `label` in its font.
+    fn draw_loupe(
+        &mut self,
+        loupe: &Loupe,
+        magnified: Option<&Image>,
+        zoom: i32,
+        label: (HFONT, &[u16]),
+    ) -> Result<()> {
+        {
+            let (w, h) = (self.surface.width(), self.surface.height());
+            let mut canvas = Canvas::new(self.surface.pixels(), w, h).ok_or_else(Error::empty)?;
+            canvas.fill(loupe.bounds, LOUPE_FRAME);
+            match magnified {
+                Some(m) => canvas.magnify(m, loupe.magnifier.top_left(), zoom),
+                None => canvas.fill(loupe.magnifier, CENTER_DARK),
+            }
+            canvas.outline(loupe.center.inflate(1), 1, CENTER_DARK);
+            canvas.outline(loupe.center, 1, CENTER_LIGHT);
+            canvas.fill(loupe.label, LABEL_BACKGROUND);
+        }
+        draw_text(self.surface.dc, label.0, label.1, loupe.label, TEXT_COLOR);
+        let (w, h) = (self.surface.width(), self.surface.height());
+        if let Some(mut canvas) = Canvas::new(self.surface.pixels(), w, h) {
+            // GDI leaves alpha at zero where it drew text.
+            canvas.make_opaque(loupe.label);
+        }
+        Ok(())
+    }
+
+    /// Work out what to draw for the toolbar, in canvas coordinates: its
+    /// shapes, and its text and icons with their fonts.
+    fn toolbar_parts(&mut self, t: &ToolbarView, region: Rect, to_canvas: impl Fn(Rect) -> Rect) -> ToolbarParts {
+        let layout = &t.layout;
+        let dpi = layout.dpi;
+        let text_font = self.font_for(dpi, Face::Text);
+        let icon_font = self.font_for(dpi, Face::Icons);
+        let thin = scale(1, dpi);
+        let mut fills = vec![
+            (to_canvas(layout.bounds), TOOLBAR_EDGE),
+            (to_canvas(layout.bounds).inflate(-thin), TOOLBAR_BACKGROUND),
+        ];
+        let mut texts = Vec::new();
+        for control in Control::ALL {
+            let r = to_canvas(layout.rect(control));
+            let hover = t.hover == Some(control);
+            if let Some(field) = control.field() {
+                let entry = t.entry.filter(|e| e.field == field);
+                let shown = entry.map_or_else(|| field.of(region).to_string(), |e| e.text());
+                let shown: Vec<u16> = shown.encode_utf16().collect();
+                let (tw, th) = measure(self.surface.dc, text_font, &shown);
+                let text_left = r.left + (r.width() - tw) / 2;
+                let text_top = r.top + (r.height() - th) / 2;
+                if let Some(e) = entry {
+                    fills.push((r, ACCENT));
+                    fills.push((r.inflate(-thin), FIELD_EDITING));
+                    if e.fresh && tw > 0 {
+                        // The size the next digit replaces, shown selected.
+                        let selected = Rect::new(text_left - thin, text_top, text_left + tw + thin, text_top + th);
+                        fills.push((selected, FIELD_SELECTED));
+                    } else {
+                        // The caret, after the last digit.
+                        let x = text_left + tw;
+                        fills.push((Rect::new(x, text_top, x + thin, text_top + th), CENTER_LIGHT));
+                    }
+                } else {
+                    fills.push((r, if hover { ACCENT } else { TOOLBAR_EDGE }));
+                    fills.push((r.inflate(-thin), FIELD_BACKGROUND));
+                }
+                texts.push((shown, r, text_font, TEXT_COLOR));
+            } else {
+                let (icon, background) = match control {
+                    Control::Capture => (ICON_CAPTURE, Some(if hover { ACCENT_HOVER } else { ACCENT })),
+                    Control::Again => (ICON_AGAIN, hover.then_some(TOOLBAR_HOVER)),
+                    Control::Cancel | Control::Width | Control::Height => (ICON_CANCEL, hover.then_some(TOOLBAR_HOVER)),
+                };
+                if let Some(b) = background {
+                    fills.push((r, b));
+                }
+                texts.push((icon.encode_utf16().collect(), r, icon_font, TEXT_COLOR));
+            }
+        }
+        texts.push(("\u{d7}".encode_utf16().collect(), to_canvas(layout.times), text_font, DIM_TEXT_COLOR));
+        ToolbarParts { bounds: to_canvas(layout.bounds), fills, texts }
+    }
+
     /// Send the bitmap to the compositor: all of it, or only `dirty`.
     fn push(&self, dirty: Option<Rect>) -> Result<()> {
         update_layered(self.hwnd, self.surface.dc, self.desktop, dirty)
     }
 
-    fn font_for(&mut self, dpi: u32) -> HFONT {
-        if let Some((d, font)) = self.font {
-            if d == dpi {
-                return font;
-            }
-            release_font(self.surface.dc, font);
+    fn font_for(&mut self, dpi: u32, face: Face) -> HFONT {
+        if let Some((_, _, font)) = self.fonts.iter().find(|(d, f, _)| *d == dpi && *f == face) {
+            return *font;
         }
-        let font = create_font(i32::try_from((12 * dpi + 48) / 96).unwrap_or(12));
-        self.font = Some((dpi, font));
+        let font = match face {
+            Face::Text => create_font(scale(12, dpi)),
+            Face::Icons => create_font_face(scale(16, dpi), ICON_FONT),
+        };
+        self.fonts.push((dpi, face, font));
         font
+    }
+}
+
+/// Which font: Segoe UI for text, or Windows 11's icon font.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Face {
+    Text,
+    Icons,
+}
+
+const ICON_FONT: windows::core::PCWSTR = w!("Segoe Fluent Icons");
+/// Camera, Refresh and Cancel in Segoe Fluent Icons.
+const ICON_CAPTURE: &str = "\u{E722}";
+const ICON_AGAIN: &str = "\u{E72C}";
+const ICON_CANCEL: &str = "\u{E711}";
+const ACCENT_HOVER: u32 = 0xFFFF_A640;
+/// GDI colours, `0x00BBGGRR`.
+const TEXT_COLOR: u32 = 0x00FF_FFFF;
+const DIM_TEXT_COLOR: u32 = 0x00B0_B0B0;
+
+/// The toolbar, worked out and ready to draw: shapes first, then text.
+struct ToolbarParts {
+    bounds: Rect,
+    /// Rectangles filled in order, each over the ones before.
+    fills: Vec<(Rect, u32)>,
+    /// Text centred in a rectangle, in a font and GDI colour.
+    texts: Vec<(Vec<u16>, Rect, HFONT, u32)>,
+}
+
+impl ToolbarParts {
+    fn paint(&self, canvas: &mut Canvas<'_>) {
+        for (r, color) in &self.fills {
+            canvas.fill(*r, *color);
+        }
+    }
+
+    fn write(&self, dc: HDC) {
+        for (text, r, font, color) in &self.texts {
+            draw_text(dc, *font, text, *r, *color);
+        }
     }
 }
 
 /// Segoe UI with letters `height` pixels tall. Delete it with
 /// `release_font` once no longer needed.
 pub(crate) fn create_font(height: i32) -> HFONT {
+    create_font_face(height, w!("Segoe UI"))
+}
+
+fn create_font_face(height: i32, face: windows::core::PCWSTR) -> HFONT {
     // SAFETY: creates a font the caller owns.
     unsafe {
         CreateFontW(
@@ -275,7 +432,7 @@ pub(crate) fn create_font(height: i32) -> HFONT {
             CLIP_DEFAULT_PRECIS,
             CLEARTYPE_QUALITY,
             0,
-            w!("Segoe UI"),
+            face,
         )
     }
 }
@@ -296,7 +453,7 @@ impl Drop for Overlay {
                 None,
             );
         }
-        if let Some((_, font)) = self.font.take() {
+        for (_, _, font) in self.fonts.drain(..) {
             release_font(self.surface.dc, font);
         }
     }
@@ -367,14 +524,15 @@ fn measure(dc: HDC, font: HFONT, text: &[u16]) -> (i32, i32) {
     (size.cx, size.cy)
 }
 
-pub(crate) fn draw_text(dc: HDC, font: HFONT, text: &[u16], area: Rect) {
+/// Draw `text` centred in `area`, in `color` (`0x00BBGGRR`).
+pub(crate) fn draw_text(dc: HDC, font: HFONT, text: &[u16], area: Rect, color: u32) {
     let mut text = text.to_vec();
     let mut r = RECT { left: area.left, top: area.top, right: area.right, bottom: area.bottom };
     // SAFETY: valid DC and font; DrawTextW reads `text` and writes only `r`.
     unsafe {
         SelectObject(dc, font.into());
         SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, COLORREF(0x00FF_FFFF));
+        SetTextColor(dc, COLORREF(color));
         DrawTextW(dc, &mut text, &raw mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
 }

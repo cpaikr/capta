@@ -386,8 +386,14 @@ impl App {
         }
         // The first lookup goes out now, so the detection thread works while
         // the overlay appears and the screen is frozen.
-        let options = Options { drag_threshold: screen::drag_threshold(), adjust: settings.adjust_region };
-        let (session, first_look_up) = Session::start(desktop, cursor, options, started.elapsed());
+        let (double_click, double_click_reach) = screen::double_click();
+        let options = Options {
+            drag_threshold: screen::drag_threshold(),
+            adjust: settings.adjust_region,
+            double_click,
+            double_click_reach,
+        };
+        let (session, first_look_up) = Session::start(desktop, &screen::screens(), cursor, options, started.elapsed());
         // Numbered now, so a capture that fails to start never shares its
         // number with the next one.
         self.captures += 1;
@@ -489,6 +495,11 @@ impl App {
         watchdog::beat();
         let step = capture.session.handle(capture.started.elapsed(), event);
         self.act(step);
+        // Tab, digits and Backspace are taken only while the toolbar needs
+        // them; the hook reads this without waiting.
+        if let Some(capture) = &self.capture {
+            hook::want_keys(capture.session.wanted_keys());
+        }
     }
 
     /// Carry out a step. A windows lookup is answered at once, and a pointer

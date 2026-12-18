@@ -1,9 +1,9 @@
-//! Where the overlay draws its marks: the selection frame, the handles of a
-//! region being adjusted, the crosshair and the loupe (the magnifier with the
-//! coordinates and size below it), and what has to be repainted when they
-//! move.
+//! Where the overlay draws its marks: the selection frame, the handles and
+//! toolbar of a region being adjusted, the crosshair and the loupe (the
+//! magnifier with the coordinates and size below it), and what has to be
+//! repainted when they move.
 
-use crate::capture::View;
+use crate::capture::{ToolbarView, View};
 use crate::geom::{Point, Rect};
 
 /// Opaque, because in frozen mode anything see-through would show the live
@@ -13,6 +13,20 @@ pub const LOUPE_FRAME: u32 = 0xFF20_2020;
 pub const LABEL_BACKGROUND: u32 = 0xFF20_2020;
 pub const CENTER_DARK: u32 = 0xFF00_0000;
 pub const CENTER_LIGHT: u32 = 0xFFFF_FFFF;
+/// The frame of a region being adjusted alternates these, and its handles
+/// are light with a dark edge, so both show on light and dark pictures.
+pub const DASH_LIGHT: u32 = 0xFFFF_FFFF;
+pub const HANDLE_FILL: u32 = 0xFFFF_FFFF;
+pub const HANDLE_EDGE: u32 = 0xFF20_2020;
+/// The toolbar.
+pub const TOOLBAR_BACKGROUND: u32 = 0xFF20_2020;
+pub const TOOLBAR_EDGE: u32 = 0xFF50_5050;
+pub const TOOLBAR_HOVER: u32 = 0xFF3C_3C3C;
+pub const TOOLBAR_PRESSED: u32 = 0xFF55_5555;
+pub const FIELD_BACKGROUND: u32 = 0xFF33_3333;
+pub const FIELD_EDITING: u32 = 0xFF00_0000;
+/// Behind a size that the next digit replaces.
+pub const FIELD_SELECTED: u32 = 0xFF0A_5FB4;
 
 /// Pixels on each side of the cursor shown in the magnifier.
 pub const MAGNIFIER_REACH: i32 = 7;
@@ -27,16 +41,24 @@ pub struct Style {
     pub padding: i32,
     /// Side of a handle on an adjustable region.
     pub handle: i32,
+    /// How far from an edge of an adjustable region, on either side, a press
+    /// still grabs it. Every pixel of a handle lies within it.
+    pub grip: i32,
+    /// Length of each dash in the frame of an adjustable region.
+    pub dash: i32,
+}
+
+/// `px` at 100 % scaling, for a monitor of `dpi`, rounded and at least one.
+pub fn scale(px: i32, dpi: u32) -> i32 {
+    let dpi = i32::try_from(dpi.clamp(48, 960)).expect("clamped DPI fits in i32");
+    ((px * dpi + 48) / 96).max(1)
 }
 
 impl Style {
     /// `dpi` is the monitor's effective DPI; 96 is 100 % scaling.
     pub fn for_dpi(dpi: u32) -> Style {
-        let scale = |px: i32| {
-            let dpi = i32::try_from(dpi.clamp(48, 960)).expect("clamped DPI fits in i32");
-            ((px * dpi + 48) / 96).max(1)
-        };
-        Style { frame: scale(1), crosshair: 1, zoom: scale(8), gap: scale(20), padding: scale(4), handle: scale(7) }
+        let s = |px: i32| scale(px, dpi);
+        Style { frame: s(1), crosshair: 1, zoom: s(8), gap: s(20), padding: s(4), handle: s(8), grip: s(6), dash: s(4) }
     }
 
     /// Side length of the magnified square, without its frame.
@@ -68,9 +90,11 @@ pub struct Marks {
     /// Squares on the corners and the middle of each side of a region that is
     /// being adjusted.
     pub handles: Option<[Rect; 8]>,
-    /// Horizontal, then vertical.
-    pub crosshair: [Rect; 2],
-    pub loupe: Loupe,
+    pub toolbar: Option<ToolbarView>,
+    /// Horizontal, then vertical. The crosshair and the loupe are left out
+    /// while the pointer is on the toolbar.
+    pub crosshair: Option<[Rect; 2]>,
+    pub loupe: Option<Loupe>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,10 +108,28 @@ pub struct Loupe {
     pub label: Rect,
 }
 
+impl Loupe {
+    #[must_use]
+    pub const fn offset(&self, dx: i32, dy: i32) -> Loupe {
+        Loupe {
+            bounds: self.bounds.offset(dx, dy),
+            magnifier: self.magnifier.offset(dx, dy),
+            center: self.center.offset(dx, dy),
+            label: self.label.offset(dx, dy),
+        }
+    }
+}
+
 impl Marks {
     /// Lay out the marks for `view`. `monitor` is the monitor under the cursor
-    /// and `label_size` the measured size of [`label_text`].
+    /// and `style` its scale, and `label_size` the measured size of
+    /// [`label_text`]. The handles follow the toolbar's scale, which is that of
+    /// the monitor holding the region.
     pub fn layout(view: &View, monitor: Rect, style: &Style, label_size: (i32, i32)) -> Marks {
+        let handles = view.selection.zip(view.toolbar).map(|(s, t)| handles(s, &Style::for_dpi(t.layout.dpi)));
+        if view.toolbar.is_some_and(|t| t.layout.contains(view.cursor)) {
+            return Marks { selection: view.selection, handles, toolbar: view.toolbar, crosshair: None, loupe: None };
+        }
         let c = view.cursor;
         let crosshair = [
             Rect::new(monitor.left, c.y, monitor.right, c.y + style.crosshair),
@@ -105,8 +147,13 @@ impl Marks {
             style.zoom,
         );
         let label = Rect::new(bounds.left, bounds.bottom - label_h, bounds.right, bounds.bottom);
-        let handles = view.selection.filter(|_| view.adjusting).map(|s| handles(s, style));
-        Marks { selection: view.selection, handles, crosshair, loupe: Loupe { bounds, magnifier, center, label } }
+        Marks {
+            selection: view.selection,
+            handles,
+            toolbar: view.toolbar,
+            crosshair: Some(crosshair),
+            loupe: Some(Loupe { bounds, magnifier, center, label }),
+        }
     }
 
     /// The frame drawn just outside the selection.
@@ -118,19 +165,30 @@ impl Marks {
     /// `next`. They may overlap.
     pub fn changed(&self, next: &Marks, style: &Style) -> Vec<Rect> {
         let mut out = selection_change(self.selection, next.selection, style.frame);
+        if self.handles.is_some() != next.handles.is_some() {
+            // The frame turns dashed or solid.
+            out.extend(self.frame(style).into_iter().chain(next.frame(style)));
+        }
         if self.handles != next.handles {
             out.extend(self.handles.iter().chain(&next.handles).flatten());
         }
-        for (a, b) in self.crosshair.iter().zip(&next.crosshair) {
-            if a != b {
-                out.extend([*a, *b]);
-            }
+        if self.toolbar != next.toolbar {
+            out.extend(self.toolbar.iter().chain(&next.toolbar).map(|t| t.layout.bounds));
         }
-        if self.loupe == next.loupe {
+        match (self.crosshair, next.crosshair) {
+            (Some(a), Some(b)) => {
+                for (a, b) in a.iter().zip(&b) {
+                    if a != b {
+                        out.extend([*a, *b]);
+                    }
+                }
+            }
+            (a, b) => out.extend(a.iter().chain(&b).flatten()),
+        }
+        match (self.loupe, next.loupe) {
             // The label text or magnified pixels may change in place.
-            out.push(next.loupe.bounds);
-        } else {
-            out.extend([self.loupe.bounds, next.loupe.bounds]);
+            (Some(a), Some(b)) if a == b => out.push(b.bounds),
+            (a, b) => out.extend(a.iter().chain(&b).map(|l| l.bounds)),
         }
         out
     }
@@ -193,6 +251,7 @@ fn selection_change(old: Option<Rect>, new: Option<Rect>, frame: i32) -> Vec<Rec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::toolbar::{Layout, Screen};
 
     const MONITOR: Rect = Rect::new(-1920, 0, 0, 1080);
 
@@ -201,13 +260,19 @@ mod tests {
     }
 
     fn view(x: i32, y: i32, selection: Option<Rect>) -> View {
-        View { cursor: Point::new(x, y), selection, level: None, adjusting: false }
+        View { cursor: Point::new(x, y), selection, level: None, toolbar: None }
     }
 
     #[test]
     fn style_scales_with_dpi() {
-        assert_eq!(Style::for_dpi(96), Style { frame: 1, crosshair: 1, zoom: 8, gap: 20, padding: 4, handle: 7 });
-        assert_eq!(Style::for_dpi(144), Style { frame: 2, crosshair: 1, zoom: 12, gap: 30, padding: 6, handle: 11 });
+        assert_eq!(
+            Style::for_dpi(96),
+            Style { frame: 1, crosshair: 1, zoom: 8, gap: 20, padding: 4, handle: 8, grip: 6, dash: 4 }
+        );
+        assert_eq!(
+            Style::for_dpi(144),
+            Style { frame: 2, crosshair: 1, zoom: 12, gap: 30, padding: 6, handle: 12, grip: 9, dash: 6 }
+        );
         assert_eq!(Style::for_dpi(0).frame, 1, "nonsense DPI still draws");
     }
 
@@ -238,12 +303,12 @@ mod tests {
     fn layout_keeps_the_loupe_parts_inside_its_bounds() {
         let s = style();
         let m = Marks::layout(&view(-500, 300, None), MONITOR, &s, (200, 16));
-        let l = m.loupe;
+        let l = m.loupe.expect("a loupe");
         assert_eq!(l.bounds.width(), 208, "the label is wider than the magnifier");
         assert!(l.bounds.encloses(&l.magnifier) && l.bounds.encloses(&l.label) && l.magnifier.encloses(&l.center));
         assert_eq!(l.magnifier.width(), 15 * 8);
         assert!(l.label.top >= l.magnifier.bottom);
-        assert_eq!(m.crosshair, [Rect::new(-1920, 300, 0, 301), Rect::new(-500, 0, -499, 1080)]);
+        assert_eq!(m.crosshair, Some([Rect::new(-1920, 300, 0, 301), Rect::new(-500, 0, -499, 1080)]));
     }
 
     #[test]
@@ -288,26 +353,53 @@ mod tests {
         let region = Rect::new(-900, 100, -500, 301);
         let plain = Marks::layout(&view(-500, 300, Some(region)), MONITOR, &s, (100, 16));
         assert_eq!(plain.handles, None);
-        let adjusting = |r: Rect| {
-            let v = View { adjusting: true, ..view(-500, 300, Some(r)) };
-            Marks::layout(&v, MONITOR, &s, (100, 16))
-        };
+        let adjusting = |r: Rect| Marks::layout(&adjusting_view(-500, 300, r), MONITOR, &s, (100, 16));
         let a = adjusting(region);
         let corners = a.handles.expect("adjusting");
         // The top-left handle is centred on the frame's corner pixel.
-        assert_eq!(corners[0], Rect::new(-904, 96, -897, 103));
+        assert_eq!(corners[0], Rect::new(-905, 95, -897, 103));
         assert!(corners[2].contains(Point::new(-500, 301)), "the bottom-right frame pixel");
         let b = adjusting(region.offset(5, 0));
         let dirty = a.changed(&b, &s);
         for h in a.handles.iter().chain(&b.handles).flatten() {
             assert!(dirty.contains(h), "{h:?}");
         }
+        for t in [a.toolbar, b.toolbar] {
+            assert!(dirty.contains(&t.expect("a toolbar").layout.bounds), "the toolbar moved with the region");
+        }
+        // Turning from a dashed frame back to a plain one repaints the frame.
+        let dirty = a.changed(&plain, &s);
+        let frame = a.frame(&s).expect("a frame");
+        assert!(dirty.iter().any(|r| r.encloses(&frame)));
+    }
+
+    fn adjusting_view(x: i32, y: i32, region: Rect) -> View {
+        let layout = Layout::place(region, &[Screen { rect: MONITOR, dpi: 96 }], MONITOR);
+        let toolbar = ToolbarView { layout, hover: layout.control_at(Point::new(x, y)), entry: None };
+        View { toolbar: Some(toolbar), ..view(x, y, Some(region)) }
+    }
+
+    #[test]
+    fn the_crosshair_and_loupe_hide_on_the_toolbar() {
+        let s = style();
+        let region = Rect::new(-900, 100, -500, 301);
+        let off = Marks::layout(&adjusting_view(-500, 300, region), MONITOR, &s, (100, 16));
+        let bar = off.toolbar.expect("a toolbar").layout;
+        let on = Marks::layout(&adjusting_view(bar.capture.left, bar.capture.top, region), MONITOR, &s, (100, 16));
+        assert_eq!((on.crosshair, on.loupe), (None, None));
+        assert_eq!(on.handles, off.handles);
+        let dirty = off.changed(&on, &s);
+        let gone = off.crosshair.into_iter().flatten().chain(off.loupe.map(|l| l.bounds));
+        for r in gone {
+            assert!(dirty.contains(&r), "{r:?}");
+        }
+        assert!(dirty.contains(&bar.bounds), "the hovered button changes");
     }
 
     #[test]
     fn unchanged_marks_still_repaint_the_loupe() {
         let s = style();
         let m = Marks::layout(&view(-500, 300, None), MONITOR, &s, (100, 16));
-        assert_eq!(m.changed(&m, &s), vec![m.loupe.bounds]);
+        assert_eq!(m.changed(&m, &s), vec![m.loupe.expect("a loupe").bounds]);
     }
 }

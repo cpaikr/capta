@@ -141,7 +141,7 @@ impl Countdown {
             canvas.outline(all, (w / 28).max(1), ACCENT);
         }
         let text: Vec<u16> = seconds.to_string().encode_utf16().collect();
-        draw_text(self.surface.dc, self.font, &text, Rect::new(0, 0, w, h));
+        draw_text(self.surface.dc, self.font, &text, Rect::new(0, 0, w, h), 0x00FF_FFFF);
         if let Some(mut canvas) = Canvas::new(self.surface.pixels(), w, h) {
             // GDI leaves alpha at zero where it drew text.
             canvas.make_opaque(Rect::new(0, 0, w, h));

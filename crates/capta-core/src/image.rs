@@ -124,6 +124,20 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Fill `r` with dashes of `a` and `b` in turn, each `dash` pixels long
+    /// along any row or column. The pattern is fixed to the canvas, so
+    /// repainting part of a dashed line continues it seamlessly.
+    pub fn fill_dashed(&mut self, r: Rect, dash: i32, a: u32, b: u32) {
+        let Some(r) = r.intersect(&self.bounds()) else { return };
+        let dash = dash.max(1);
+        for y in r.top..r.bottom {
+            let row = self.row(r, y);
+            for (x, p) in (r.left..).zip(&mut self.px[row]) {
+                *p = if ((x + y) / dash) % 2 == 0 { a } else { b };
+            }
+        }
+    }
+
     /// Force alpha to opaque inside `r`. GDI text leaves alpha at zero.
     pub fn make_opaque(&mut self, r: Rect) {
         let Some(r) = r.intersect(&self.bounds()) else { return };
@@ -313,6 +327,20 @@ mod tests {
         let mut c = Canvas::new(&mut px, 3, 3).expect("sizes match");
         c.outline(c.bounds(), 1, 1);
         assert_eq!(px, vec![1, 1, 1, 1, 0, 1, 1, 1, 1]);
+    }
+
+    #[test]
+    fn dashes_alternate_along_rows_and_columns_and_continue_when_repainted() {
+        let mut px = vec![0; 6 * 2];
+        let mut c = Canvas::new(&mut px, 6, 2).expect("sizes match");
+        c.fill_dashed(c.bounds(), 2, 1, 2);
+        let whole = px.clone();
+        assert_eq!(whole, vec![1, 1, 2, 2, 1, 1, 1, 2, 2, 1, 1, 2]);
+        let mut c = Canvas::new(&mut px, 6, 2).expect("sizes match");
+        c.fill(c.bounds(), 0);
+        c.fill_dashed(Rect::new(0, 0, 3, 2), 2, 1, 2);
+        c.fill_dashed(Rect::new(3, 0, 9, 2), 2, 1, 2);
+        assert_eq!(px, whole, "in two parts, clipped to the canvas");
     }
 
     #[test]

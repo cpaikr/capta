@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use capta_core::geom::{Point, Rect};
 use capta_core::highlight::Monitor;
 use capta_core::image::Image;
+use capta_core::toolbar::Screen;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
 use windows::Win32::Graphics::Gdi::{
@@ -14,10 +15,11 @@ use windows::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::WindowsAndMessaging::{
     CURSOR_SHOWING, CURSORINFO, CopyIcon, DI_NORMAL, DestroyIcon, DrawIconEx, GetCursorInfo, GetCursorPos, GetIconInfo,
-    GetSystemMetrics, HICON, ICONINFO, SM_CXDRAG, SM_CXVIRTUALSCREEN, SM_CYDRAG, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SetCursorPos,
+    GetSystemMetrics, HICON, ICONINFO, SM_CXDOUBLECLK, SM_CXDRAG, SM_CXVIRTUALSCREEN, SM_CYDOUBLECLK, SM_CYDRAG,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetCursorPos,
 };
 use windows::core::{BOOL, Error, Result};
 
@@ -46,6 +48,31 @@ pub fn monitors() -> Vec<Rect> {
         true.into()
     }
     let mut list: Vec<Rect> = Vec::new();
+    // SAFETY: the callback only pushes onto `list`, which lives until
+    // EnumDisplayMonitors returns.
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(add), LPARAM((&raw mut list) as isize));
+    }
+    list
+}
+
+/// Every monitor with its effective DPI.
+pub fn screens() -> Vec<Screen> {
+    unsafe extern "system" fn add(monitor: HMONITOR, _: HDC, r: *mut RECT, list: LPARAM) -> BOOL {
+        // SAFETY: as in `monitors`; the handle is valid for this call.
+        unsafe {
+            let list = &mut *(list.0 as *mut Vec<Screen>);
+            if let Some(r) = r.as_ref() {
+                let (mut dpi, mut unused) = (96, 96);
+                if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi, &raw mut unused).is_err() {
+                    dpi = 96;
+                }
+                list.push(Screen { rect: rect_from(*r), dpi });
+            }
+        }
+        true.into()
+    }
+    let mut list: Vec<Screen> = Vec::new();
     // SAFETY: the callback only pushes onto `list`, which lives until
     // EnumDisplayMonitors returns.
     unsafe {
@@ -140,6 +167,18 @@ pub fn move_pointer(p: Point) -> Point {
 pub fn drag_threshold() -> i32 {
     // SAFETY: GetSystemMetrics has no preconditions.
     unsafe { GetSystemMetrics(SM_CXDRAG).max(GetSystemMetrics(SM_CYDRAG)) }
+}
+
+/// How soon, and how near, a second click must follow the first to make a
+/// double-click, as set in Windows: the time, and the pixels allowed on
+/// either side.
+pub fn double_click() -> (Duration, i32) {
+    // SAFETY: neither call has preconditions.
+    unsafe {
+        let time = Duration::from_millis(GetDoubleClickTime().into());
+        let reach = GetSystemMetrics(SM_CXDOUBLECLK).max(GetSystemMetrics(SM_CYDOUBLECLK)) / 2;
+        (time, reach)
+    }
 }
 
 fn rect_from(r: RECT) -> Rect {
