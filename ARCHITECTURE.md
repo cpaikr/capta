@@ -2,9 +2,9 @@
 
 **Status:** milestones 1 to 3 are built: the tray process, the capture state
 machine, the overlay, the mouse and keyboard hooks, the clipboard copy,
-highlighting with its detection thread, and the capture controls (keys,
-adjusting a region, repeat and delay). The editor, the library and the storage
-thread are still intended design.
+highlighting with its detection thread, the capture controls (keys,
+adjusting a region, repeat and delay), and the adjust step's toolbar. The
+editor, the library and the storage thread are still intended design.
 
 ## Two crates
 
@@ -21,9 +21,10 @@ Split further only when a real need appears.
 | --- | --- |
 | `capture` | The capture `Session`: events in, redraw, lookups, a pointer move or end out; capture keys, adjusting a region, stale answers, the 250 ms fallback and the time limits. Also the rules for repeating the last region and the countdown's seconds |
 | `highlight` | Turning what was found at a point into levels, and the wheel's place in them |
+| `toolbar` | Where the adjust step's toolbar goes, what is under a point on it, and typing a size into its fields |
 | `input` | Which mouse input and capture keys the hooks swallow, and which presses they report |
 | `geom`, `image` | Rectangles, pixel buffers, the frozen or live backdrop, the clipboard DIB |
-| `marks` | Layout of the selection frame, crosshair and loupe, and what to repaint |
+| `marks` | Layout of the selection frame, handles, crosshair and loupe, and what to repaint |
 | `settings` | The settings file format and its defaults |
 
 | `capta` module | Holds |
@@ -33,7 +34,7 @@ Split further only when a real need appears.
 | `detection` | The detection thread, and the window-only lookup the UI thread may call |
 | `uia` | The UI Automation client, used only on the detection thread |
 | `window` | Windows under a point and visible windows, from the window manager alone |
-| `overlay` | The layered window and its painting |
+| `overlay` | The layered window and its painting, the toolbar included |
 | `countdown` | The small window that counts down a delayed capture |
 | `screen` | Monitors and their work areas, screen copies and the mouse pointer |
 | `tray`, `clipboard`, `files`, `log` | Tray icon and notifications, clipboard, settings file, log file |
@@ -134,7 +135,12 @@ key is still held: it then swallows only that release (and a key's repeats),
 which no app expects, and lets everything else through. A key still owed when
 the drain ends is remembered, so the next capture swallows its repeats without
 taking them for a press. The capture keys are the arrows, Enter, Space, Esc and
-D; with Ctrl, Alt or Windows held they pass to the app. The hooks are installed
+D; with Ctrl, Alt or Windows held they pass to the app. Tab, digits and
+Backspace are taken only while the session wants them (`Session::wanted_keys`:
+Tab while a region is adjusted, the others while a size field is edited). The
+UI thread stores that set in an atomic after each event, and the hook reads it
+without waiting. A press let through keeps its repeats and release with the
+app, even if the set changes while the key is held. The hooks are installed
 before the overlay is shown, so a key pressed as soon as it appears is already
 the capture's.
 

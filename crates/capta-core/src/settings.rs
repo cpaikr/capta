@@ -54,7 +54,9 @@ capture = "frozen"
 include_cursor = false
 
 # true: a dragged region stays on screen after the drag, so its edges can be
-# moved with the mouse or the arrow keys. Enter copies it, Esc cancels.
+# moved with the mouse or the arrow keys, or its size typed into the toolbar
+# below it. Enter, a double-click or the toolbar's capture button copies it;
+# Esc cancels.
 # false: the region is copied as soon as the drag ends.
 adjust_region = false
 

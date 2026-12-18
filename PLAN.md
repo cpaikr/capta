@@ -11,8 +11,9 @@ Chosen by the owner on 2026-12-17.
 - Move the pointer with the arrow keys, one pixel at a time or ten with Shift,
   also in the middle of a drag. Enter acts as the mouse button, so a capture can
   be finished without the mouse.
-- Optionally adjust a dragged region before it is copied: nudge its edges, then
-  press Enter. Off by default, because it adds a step to every capture.
+- Optionally adjust a dragged region before it is copied: nudge its edges or
+  type its size on a small toolbar, then press Enter. Off by default, because
+  it adds a step to every capture.
 - Delayed capture, for menus.
 - Repeat the last region with one hotkey.
 - Scrolling capture: you scroll by hand while capta stitches the frames.
@@ -123,7 +124,9 @@ owner's choice, saved tool styles, and pinning captures on screen.
 - **Capture keys go through a low-level keyboard hook,** on the mouse hook's
   thread, so they never reach the app underneath. Esc moved there from a
   hotkey. The arrows, Enter, Space, Esc and D are taken only without Ctrl, Alt
-  or Windows, so shortcuts such as Ctrl+Space still reach their app.
+  or Windows, so shortcuts such as Ctrl+Space still reach their app. Tab is
+  taken only while a region is adjusted, and digits and Backspace only while
+  one of its size fields is edited; the rest of the time they reach the app.
 - **Enter acts as the mouse button,** and Space as pressing it: with nothing
   started Enter takes the highlight, Space starts a region at the pointer, and
   Space or Enter finishes it. An arrow pressed while the button is held starts
@@ -147,16 +150,22 @@ owner's choice, saved tool styles, and pinning captures on screen.
   still work. In live mode each arrow step copies the screen for the
   magnifier, so a burst far faster than key repeat (35 presses at once) took
   up to about 1 s to catch up; held keys keep pace.
-- **The adjust step gets a small toolbar,** modelled on Snagit's, decided on
-  2026-12-18 and not built yet. It sits just below the region and moves above
-  or inside it at a screen edge. It holds a capture button, width and height
-  fields that can be typed into, a button to select again without leaving
-  capture mode, and a cancel button. The region shows eight handles on a
-  dashed border. Enter and a double-click stay the fast way to finish, and the
-  step stays optional. Later the toolbar also gets copy, save and "open in
-  editor" (with the editor), and a scrolling button (milestone 7). No video
-  button: recording is out of scope. The corner preview stays until both have
-  been used.
+- **The adjust step has a small toolbar,** modelled on Snagit's, decided and
+  built on 2026-12-18, before the editor at the owner's request. It sits just
+  below the region, above it at a monitor edge, and inside it when neither
+  fits, on the monitor holding most of the region and at that monitor's scale.
+  It holds a capture button, width and height fields, a button to select again
+  without leaving capture mode, and a cancel button. Buttons act on the press,
+  because applying a typed size first can move the toolbar from under the
+  pointer. A click or Tab edits a field; digits replace the size, Enter or Tab
+  applies it keeping the top-left corner, and Esc leaves the field unchanged
+  (a second Esc cancels). The region shows eight handles on a dashed border,
+  and the edges' grip scales with the monitor so it always covers them. Enter
+  and a double-click inside stay the fast way to finish, and the step stays
+  optional. The toolbar is part of the overlay, so it is never in the shot.
+  Later the toolbar also gets copy, save and "open in editor" (with the
+  editor), and a scrolling button (milestone 7). No video button: recording is
+  out of scope. The corner preview stays until both have been used.
 - **A forgotten capture ends after 60 s without input,** and any capture after
   5 minutes, instead of 60 s from the start, so adjusting a region is not cut
   off. The watchdog's limit moved to 305 s.
@@ -195,14 +204,16 @@ Each one leaves a usable app.
    before copying, repeat the last region, and delayed capture. Also try to
    shorten the 160-390 ms between the hotkey and the frozen picture, because
    short-lived tooltips can be missed.
+   - **Adjust-step toolbar.** Built on 2026-12-18, moved forward from
+     milestone 6 by the owner. The toolbar, size fields, handles on a dashed
+     border and double-click to copy (see Decisions).
 4. **Editor.** Start with a small egui test of Korean typing, startup time and
    memory. Then store captures on disk, the preview, the editor process, arrows,
    boxes, highlighter, text, step numbers, redaction, crop, undo, copy, save, and
    opening existing images.
 5. **Library.** Recent strip, grid by day, search, reopening with edits, size
    warning, and the trash with restore and empty.
-6. **Finishing touches.** The adjust step's toolbar, size fields and handles
-   (see Decisions), cut-out, resize, border, shadow, combining captures.
+6. **Finishing touches.** Cut-out, resize, border, shadow, combining captures.
 7. **Scrolling capture.** Last, because it is the hardest.
 
 ## Open questions
