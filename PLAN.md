@@ -232,7 +232,12 @@ Each one leaves a usable app.
      copies.
 
      On 2026-12-20 a click or Enter on a highlight began to open the adjust
-     step too. Unit tests cover it; the live checks are still to be run.
+     step too. Checked live the same way on the second monitor (1920 x 1200 at
+     0, 1080, 96 DPI), with the checks above repeated: click, double-click and
+     Enter on a control with adjusting on and off, resizing a clicked control,
+     and on the whole screen a double-click where the cancel button appears
+     under the pointer. The wheel levels between the control and the whole
+     screen are covered by unit tests only.
 4. **Editor.** Start with a small egui test of Korean typing, startup time and
    memory. Then store captures on disk, the preview, the editor process, arrows,
    boxes, highlighter, text, step numbers, redaction, crop, undo, copy, save, and
