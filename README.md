@@ -11,8 +11,8 @@ library on your PC.
 Ctrl+Alt+F12 or the tray icon, then click the highlighted control, scroll to
 widen it out to the window or screen, or drag a region. The result is on the
 clipboard. Ctrl+Alt+F11 copies the last region again, and the tray menu offers
-a delayed capture. A region can optionally be adjusted on screen first, with a
-toolbar for its size. The editor and the library are not built yet.
+a delayed capture. The selection can optionally be adjusted on screen first, with
+a toolbar for its size. The editor and the library are not built yet.
 
 ### Capture keys
 
@@ -26,12 +26,14 @@ toolbar for its size. The editor and the library are not built yet.
 | D | Leave, count down, then start the capture again (for menus) |
 | Esc or right-click | Cancel |
 
-With `adjust_region = true` in the settings, a dragged region stays on screen
-with handles and a small toolbar: drag its edges, corners or middle, nudge the
-last-dragged corner with the arrows, or type its width and height (click a
-field or press Tab; Enter or Tab applies, Esc leaves the field). Enter, a
-double-click inside the region or the toolbar's camera button copies it; the
-toolbar also selects again or cancels.
+With `adjust_region = true` in the settings, a dragged region or a clicked
+highlight stays on screen with handles and a small toolbar: drag its edges,
+corners or middle, nudge it with the arrows (the corner or edge last dragged,
+or all of it after a click), or type its width and height (click a field or
+press Tab; Enter or Tab applies, Esc leaves the field). Enter, a double-click
+inside the region or the toolbar's camera button copies it; the toolbar also
+selects again or cancels. To copy a highlight without adjusting it,
+double-click it.
 
 ## Why another screenshot tool
 

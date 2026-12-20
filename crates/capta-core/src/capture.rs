@@ -10,8 +10,8 @@
 //! - An arrow moves the pointer one pixel, ten with Shift, also while the
 //!   button is held or a region has its first corner. While a region is being
 //!   adjusted, it moves the active edges, and the pointer with them.
-//! - Enter acts as the mouse button: it takes the highlight, finishes a
-//!   region, or copies an adjusted region.
+//! - Enter acts as the mouse button: it takes the highlight or finishes a
+//!   region. Once a region is being adjusted, it copies it.
 //! - Space sets the first corner of a region at the pointer, then the second.
 //! - D leaves capture for a delayed one, and Esc cancels.
 //!
@@ -153,10 +153,12 @@ pub struct Options {
     /// A press becomes a drag once the mouse moves this many pixels on either
     /// axis.
     pub drag_threshold: i32,
-    /// A finished region stays on screen to be adjusted until Enter.
+    /// What is selected, by a drag or by taking the highlight, stays on screen
+    /// to be adjusted until Enter.
     pub adjust: bool,
-    /// Two presses inside an adjusted region this close in time, and no more
-    /// than `double_click_reach` pixels apart on either axis, copy it.
+    /// Two presses this close in time, and no more than `double_click_reach`
+    /// pixels apart on either axis, copy the region being adjusted. The first
+    /// is one inside it, or the click on a highlight that selected it.
     pub double_click: Duration,
     pub double_click_reach: i32,
 }
@@ -226,8 +228,8 @@ pub struct Session {
     wheel_rest: i32,
     /// When the person last did something.
     last_input: Duration,
-    /// When and where a press inside an adjusted region went down, while a
-    /// second one there would make a double-click.
+    /// When and where a press on a highlight or inside an adjusted region went
+    /// down, while a second one there would make a double-click.
     last_press: Option<(Duration, Point)>,
 }
 
@@ -352,6 +354,7 @@ impl Session {
             Phase::Aiming => {
                 let moved = self.move_to(p, now);
                 self.phase = Phase::Pressed { anchor: self.cursor };
+                self.last_press = Some((now, self.cursor));
                 match moved {
                     Step::Carry { look_up, .. } => Step::Carry { redraw: true, look_up, pointer: None },
                     end @ Step::End(_) => end,
@@ -365,9 +368,9 @@ impl Session {
         }
     }
 
-    /// A press on a region being adjusted, at the cursor: a toolbar control
-    /// acts at once, a second press inside soon after the first copies the
-    /// region, and anything else grabs the edges under it.
+    /// A press on a region being adjusted, at the cursor: the second press of
+    /// a double-click copies the region, a toolbar control acts at once, and
+    /// anything else grabs the edges under it.
     fn press_adjusting(&mut self, region: Rect, edges: Edges, entry: Option<Entry>, now: Duration) -> Step {
         // What is under the press is decided on the toolbar as it was shown,
         // before an edited size moves it.
@@ -377,9 +380,18 @@ impl Session {
             Some(e) if control != Some(e.field.control()) => (self.apply(region, e), None),
             kept => (region, kept),
         };
+        // Before anything else the press could mean: the click that selected a
+        // highlight may have put an edge or the toolbar under the pointer.
+        let reach = self.options.double_click_reach.unsigned_abs();
+        if let Some((then, at)) = self.last_press.take()
+            && now.saturating_sub(then) <= self.options.double_click
+            && at.x.abs_diff(self.cursor.x) <= reach
+            && at.y.abs_diff(self.cursor.y) <= reach
+        {
+            return Step::End(End::Take(region));
+        }
         let adjusting = |grab, entry| Phase::Adjusting { region, edges, grab, entry };
         if on_toolbar {
-            self.last_press = None;
             return match control {
                 Some(Control::Capture) => Step::End(End::Take(region)),
                 Some(Control::Cancel) => Step::End(End::Cancelled),
@@ -398,22 +410,11 @@ impl Session {
         }
         let grip = Style::for_dpi(self.toolbar(region).dpi).grip;
         let Some(grabbed) = edges_at(region, self.cursor, grip) else {
-            self.last_press = None;
             self.phase = adjusting(None, entry);
             return Step::REDRAW;
         };
         if grabbed == Edges::ALL {
-            let reach = self.options.double_click_reach.unsigned_abs();
-            if let Some((then, at)) = self.last_press
-                && now.saturating_sub(then) <= self.options.double_click
-                && at.x.abs_diff(self.cursor.x) <= reach
-                && at.y.abs_diff(self.cursor.y) <= reach
-            {
-                return Step::End(End::Take(region));
-            }
             self.last_press = Some((now, self.cursor));
-        } else {
-            self.last_press = None;
         }
         self.phase =
             Phase::Adjusting { region, edges: grabbed, grab: Some(Grab { from: self.cursor, start: region }), entry };
@@ -542,12 +543,12 @@ impl Session {
         }
     }
 
-    /// The left button released, or Enter, without a region: take what is
+    /// The left button released, or Enter, without a region: select what is
     /// highlighted. With nothing highlighted under the cursor yet (it outran
-    /// the answers), take the windows there.
+    /// the answers), select the windows there.
     fn click(&mut self) -> Step {
         if let Some(level) = self.highlight.current().filter(|l| l.rect.contains(self.cursor)) {
-            Step::End(End::Take(level.rect))
+            self.select(level.rect, Edges::ALL)
         } else {
             self.phase = Phase::Clicked { at: self.cursor };
             Step::Carry { redraw: true, look_up: Some(LookUp::Windows(self.cursor)), pointer: None }
@@ -559,20 +560,27 @@ impl Session {
         self.phase = Phase::Dragging { anchor };
         self.waiting = None;
         self.fallback_at = None;
+        // The press that started a drag is no first click.
+        self.last_press = None;
         Step::REDRAW
     }
 
-    /// Take the region, or keep it to be adjusted. The corner at the cursor
-    /// is then the active one, so the arrows go on moving what they moved.
+    /// Select the region. The corner at the cursor is the active one, so the
+    /// arrows go on moving what they moved.
     fn finish_region(&mut self) -> Step {
         let Phase::Dragging { anchor } = self.phase else { return Step::STAY };
         let Some(region) = self.view().selection else { return Step::End(End::Cancelled) };
+        let right = self.cursor.x >= anchor.x;
+        let bottom = self.cursor.y >= anchor.y;
+        self.select(region, Edges { left: !right, top: !bottom, right, bottom })
+    }
+
+    /// Take `region`, or keep it to be adjusted, with the arrows moving
+    /// `edges`.
+    fn select(&mut self, region: Rect, edges: Edges) -> Step {
         if !self.options.adjust {
             return Step::End(End::Take(region));
         }
-        let right = self.cursor.x >= anchor.x;
-        let bottom = self.cursor.y >= anchor.y;
-        let edges = Edges { left: !right, top: !bottom, right, bottom };
         self.phase = Phase::Adjusting { region, edges, grab: None, entry: None };
         Step::REDRAW
     }
@@ -626,7 +634,7 @@ impl Session {
                 }
                 self.highlight.replace(chain(lookup, self.desktop), lookup.stage);
                 return match self.highlight.current() {
-                    Some(level) => Step::End(End::Take(level.rect)),
+                    Some(level) => self.select(level.rect, Edges::ALL),
                     None => Step::End(End::Cancelled),
                 };
             }
@@ -1381,13 +1389,152 @@ mod tests {
         assert_eq!(s.view().selection, Some(Rect::new(97, 100, 109, 101)), "the right edge");
     }
 
-    #[test]
-    fn a_click_still_takes_the_highlight_at_once_with_adjusting_on() {
-        let mut s =
-            Session::start(DESKTOP, &SCREENS, pt(-850, 120), Options { adjust: true, ..OPTIONS }, Duration::ZERO).0;
+    /// [`on_button`] with adjusting on.
+    fn adjusting_on_button() -> Session {
+        let mut s = adjusting_at(-850, 120);
         s.handle(ms(10), found(pt(-850, 120), Stage::Final, &[BUTTON, PANE]));
+        s
+    }
+
+    #[test]
+    fn with_adjusting_on_a_click_keeps_the_highlight_to_be_adjusted() {
+        let mut s = adjusting_on_button();
+        assert_eq!(s.handle(ms(20), Event::LeftDown(pt(-850, 120))), Step::REDRAW);
+        assert_eq!(s.view().toolbar, None, "only once the button is released");
+        assert_eq!(s.handle(ms(30), Event::LeftUp(pt(-850, 120))), Step::REDRAW);
+        assert_eq!(s.view().selection, Some(BUTTON));
+        assert_eq!(bar(&s).bounds.top, BUTTON.bottom + 10);
+        assert_eq!(s.wanted_keys(), Keys::CAPTURE.with(Keys::TAB));
+        // From here on it is like a dragged region.
+        assert_eq!(s.handle(ms(40), Event::Wheel(WHEEL_NOTCH)), Step::STAY);
+        assert_eq!(s.handle(ms(50), found(pt(-850, 120), Stage::Final, &[PANE])), Step::STAY);
+        assert_eq!(s.handle(ms(900), Event::Tick), Step::STAY, "nothing is looked up");
+        // The arrows move it whole, as after a press inside a region.
+        s.handle(ms(901), key(Key::Right));
+        assert_eq!(s.view().selection, Some(BUTTON.offset(1, 0)));
+        s.handle(ms(902), Event::LeftDown(pt(-899, 120)));
+        s.handle(ms(903), Event::Moved(pt(-909, 120)));
+        s.handle(ms(904), Event::LeftUp(pt(-909, 120)));
+        let wider = Rect::new(-909, 100, -799, 140);
+        assert_eq!(s.view().selection, Some(wider), "the left edge");
+        assert_eq!(s.handle(ms(905), key(Key::Enter)), Step::End(End::Take(wider)));
+    }
+
+    #[test]
+    fn with_adjusting_on_every_level_can_be_selected() {
+        for (steps, level) in [BUTTON, PANE, WINDOW, LEFT.work, LEFT.full].into_iter().enumerate() {
+            let mut s = adjusting_on_button();
+            for _ in 0..steps {
+                s.handle(ms(15), Event::Wheel(WHEEL_NOTCH));
+            }
+            click(&mut s, 20, pt(-850, 120));
+            assert_eq!(s.view().selection, Some(level));
+            assert!(LEFT.full.encloses(&bar(&s).bounds), "{level:?}");
+            assert_eq!(s.handle(ms(900), key(Key::Enter)), Step::End(End::Take(level)));
+        }
+    }
+
+    #[test]
+    fn with_adjusting_on_enter_selects_the_highlight_and_a_second_enter_copies() {
+        let mut s = adjusting_on_button();
+        assert_eq!(s.handle(ms(20), key(Key::Enter)), Step::REDRAW);
+        assert_eq!(s.view().selection, Some(BUTTON));
+        assert!(s.view().toolbar.is_some());
+        assert_eq!(s.handle(ms(500), repeated(Key::Enter)), Step::STAY, "holding Enter does not copy");
+        assert_eq!(s.handle(ms(600), key(Key::Enter)), Step::End(End::Take(BUTTON)));
+        // While the mouse button is held: its release then does nothing.
+        let mut s = adjusting_on_button();
         s.handle(ms(20), Event::LeftDown(pt(-850, 120)));
-        assert_eq!(s.handle(ms(30), Event::LeftUp(pt(-850, 120))), Step::End(End::Take(BUTTON)));
+        assert_eq!(s.handle(ms(21), key(Key::Enter)), Step::REDRAW);
+        assert_eq!(s.handle(ms(22), Event::LeftUp(pt(-850, 120))), Step::STAY);
+        assert_eq!(s.view().selection, Some(BUTTON));
+    }
+
+    #[test]
+    fn with_adjusting_on_a_click_before_any_answer_selects_the_windows_there() {
+        for enter in [false, true] {
+            let mut s = adjusting_at(-850, 120);
+            let step = if enter {
+                s.handle(ms(5), key(Key::Enter))
+            } else {
+                s.handle(ms(5), Event::LeftDown(pt(-850, 120)));
+                s.handle(ms(6), Event::LeftUp(pt(-850, 120)))
+            };
+            assert_eq!(
+                step,
+                Step::Carry { redraw: true, look_up: Some(LookUp::Windows(pt(-850, 120))), pointer: None }
+            );
+            assert_eq!(s.handle(ms(7), windows(pt(-850, 120))), Step::REDRAW);
+            assert_eq!(s.view().selection, Some(WINDOW));
+            assert!(s.view().toolbar.is_some());
+        }
+    }
+
+    #[test]
+    fn a_double_click_on_a_highlight_copies_it() {
+        let at = pt(-850, 120);
+        let mut s = adjusting_on_button();
+        assert_eq!(click(&mut s, 100, at), Step::REDRAW);
+        assert_eq!(s.handle(ms(600), Event::LeftDown(pt(-848, 122))), Step::End(End::Take(BUTTON)));
+        // Too slow or too far: an ordinary press inside the region.
+        for (t, p) in [(601, at), (300, pt(-847, 120))] {
+            let mut s = adjusting_on_button();
+            click(&mut s, 100, at);
+            assert_eq!(s.handle(ms(t), Event::LeftDown(p)), Step::REDRAW);
+            s.handle(ms(t + 1), Event::LeftUp(p));
+            assert_eq!(s.view().selection, Some(BUTTON));
+        }
+        // Before anything was found.
+        let mut s = adjusting_at(-850, 120);
+        click(&mut s, 100, at);
+        s.handle(ms(102), windows(at));
+        assert_eq!(s.handle(ms(200), Event::LeftDown(at)), Step::End(End::Take(WINDOW)));
+    }
+
+    #[test]
+    fn a_double_click_copies_even_where_an_edge_or_the_toolbar_appeared() {
+        // On the button's left edge, which a lone press would grab.
+        let edge = pt(-899, 120);
+        let mut s = adjusting_at(-899, 120);
+        s.handle(ms(10), found(edge, Stage::Final, &[BUTTON]));
+        click(&mut s, 100, edge);
+        assert_eq!(s.handle(ms(200), Event::LeftDown(edge)), Step::End(End::Take(BUTTON)));
+        // On the whole screen, the toolbar goes inside: aim where its cancel
+        // and select-again buttons will be.
+        let inside = Layout::place(LEFT.full, &SCREENS, DESKTOP);
+        for p in [centre(inside.cancel), centre(inside.again)] {
+            let on_screen = || {
+                let mut s = adjusting_at(p.x, p.y);
+                s.handle(ms(10), found(p, Stage::Final, &[]));
+                while s.handle(ms(20), Event::Wheel(WHEEL_NOTCH)) == Step::REDRAW {}
+                click(&mut s, 100, p);
+                assert_eq!(s.view().selection, Some(LEFT.full));
+                assert_eq!(bar(&s), inside);
+                s
+            };
+            assert_eq!(on_screen().handle(ms(200), Event::LeftDown(p)), Step::End(End::Take(LEFT.full)));
+            // A later press is one on the button.
+            assert_ne!(on_screen().handle(ms(700), Event::LeftDown(p)), Step::End(End::Take(LEFT.full)));
+        }
+    }
+
+    #[test]
+    fn a_press_elsewhere_between_two_clicks_makes_them_no_double_click() {
+        let at = pt(-850, 120);
+        let mut s = adjusting_on_button();
+        click(&mut s, 100, at);
+        let width = centre(bar(&s).width);
+        click(&mut s, 200, width);
+        assert_eq!(s.handle(ms(300), Event::LeftDown(at)), Step::REDRAW);
+    }
+
+    #[test]
+    fn the_press_that_started_a_drag_is_no_first_click() {
+        let mut s = adjusting_at(100, 100);
+        s.handle(ms(1), Event::LeftDown(pt(100, 100)));
+        s.handle(ms(2), Event::Moved(pt(200, 150)));
+        s.handle(ms(3), Event::LeftUp(pt(200, 150)));
+        assert_eq!(s.handle(ms(50), Event::LeftDown(pt(100, 100))), Step::REDRAW, "grabs the corner");
     }
 
     fn centre(r: Rect) -> Point {

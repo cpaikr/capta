@@ -20,8 +20,8 @@ pub struct Settings {
     /// Draw the mouse pointer, as it was when the capture started, into the
     /// result.
     pub include_cursor: bool,
-    /// Keep a dragged region on screen to be adjusted until Enter, instead of
-    /// copying it when the drag ends.
+    /// Keep a dragged region or a clicked highlight on screen to be adjusted
+    /// until Enter, instead of copying it at once.
     pub adjust_region: bool,
     /// How long a delayed capture counts down.
     pub delay: Duration,
@@ -53,11 +53,11 @@ capture = "frozen"
 # started.
 include_cursor = false
 
-# true: a dragged region stays on screen after the drag, so its edges can be
-# moved with the mouse or the arrow keys, or its size typed into the toolbar
-# below it. Enter, a double-click or the toolbar's capture button copies it;
-# Esc cancels.
-# false: the region is copied as soon as the drag ends.
+# true: a dragged region or a clicked highlight stays on screen, so its edges
+# can be moved with the mouse or the arrow keys, or its size typed into the
+# toolbar below it. Enter, a double-click or the toolbar's capture button
+# copies it; Esc cancels. Double-click a highlight to copy it right away.
+# false: a region is copied as soon as the drag ends, a highlight when clicked.
 adjust_region = false
 
 # Seconds a delayed capture counts down, from 1 to 60. Start one from the tray

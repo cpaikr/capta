@@ -6,14 +6,14 @@ Chosen by the owner on 2026-12-17.
 
 **Capture**
 
-- Highlight the window, pane or control under the cursor, and click to capture.
+- Highlight the window, pane or control under the cursor, and click to take it.
 - Drag a region, with a magnifier, crosshair, pixel coordinates and size.
 - Move the pointer with the arrow keys, one pixel at a time or ten with Shift,
   also in the middle of a drag. Enter acts as the mouse button, so a capture can
   be finished without the mouse.
-- Optionally adjust a dragged region before it is copied: nudge its edges or
-  type its size on a small toolbar, then press Enter. Off by default, because
-  it adds a step to every capture.
+- Optionally adjust what a click or drag selected before it is copied: nudge
+  its edges or type its size on a small toolbar, then press Enter. Off by
+  default, because it adds a step to every capture.
 - Delayed capture, for menus.
 - Repeat the last region with one hotkey.
 - Scrolling capture: you scroll by hand while capta stitches the frames.
@@ -52,7 +52,7 @@ start from the tray menu or a key pressed during capture.
 **Settings**
 
 - Choose whether the screen freezes or stays live during a capture.
-- Choose whether a dragged region can be adjusted before it is copied.
+- Choose whether a selection can be adjusted before it is copied.
 - Length of the capture delay.
 
 **Left out:** video and GIF recording, OCR, automatic export to a folder of the
@@ -144,12 +144,19 @@ owner's choice, saved tool styles, and pinning captures on screen.
 - **Adjusting a region is off by default** (`adjust_region`). When on, a
   released drag stays: drag an edge or corner to move it, drag inside to move
   the whole region, and the arrows move the corner where the drag ended, or
-  the edges last dragged. Enter copies, Esc cancels, and clicking a highlight
-  still copies at once. Regions narrower than about 12 px cannot be moved
-  whole with the mouse, because their edges' grips cover them; the arrows
-  still work. In live mode each arrow step copies the screen for the
-  magnifier, so a burst far faster than key repeat (35 presses at once) took
-  up to about 1 s to catch up; held keys keep pace.
+  the edges last dragged. Enter copies and Esc cancels. Regions narrower than
+  about 12 px cannot be moved whole with the mouse, because their edges' grips
+  cover them; the arrows still work. In live mode each arrow step copies the
+  screen for the magnifier, so a burst far faster than key repeat (35 presses
+  at once) took up to about 1 s to catch up; held keys keep pace.
+- **With adjusting on, a click on a highlight opens the adjust step too,** at
+  every level the wheel reaches, and so does Enter. Until 2026-12-20 both
+  copied at once; the owner changed it after trying the toolbar. The arrows
+  then move the whole selection, as after a press inside a region. The fast way
+  is a double-click on the highlight, which copies it in one gesture, or a
+  second Enter. The second press of a double-click copies before it can mean
+  anything else, because the first may have put an edge or a toolbar button
+  under the pointer. With adjusting off, a click and Enter still copy at once.
 - **The adjust step has a small toolbar,** modelled on Snagit's, decided and
   built on 2026-12-18, before the editor at the owner's request. It sits just
   below the region, above it at a monitor edge, and inside it when neither
@@ -223,6 +230,9 @@ Each one leaves a usable app.
      Not checked live: a second monitor or another DPI, which the unit tests
      cover, and the toolbar's look, because the overlay is kept out of screen
      copies.
+
+     On 2026-12-20 a click or Enter on a highlight began to open the adjust
+     step too. Unit tests cover it; the live checks are still to be run.
 4. **Editor.** Start with a small egui test of Korean typing, startup time and
    memory. Then store captures on disk, the preview, the editor process, arrows,
    boxes, highlighter, text, step numbers, redaction, crop, undo, copy, save, and
