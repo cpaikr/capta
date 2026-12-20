@@ -12,8 +12,8 @@ Chosen by the owner on 2026-12-17.
   also in the middle of a drag. Enter acts as the mouse button, so a capture can
   be finished without the mouse.
 - Optionally adjust what a click or drag selected before it is copied: nudge
-  its edges or type its size on a small toolbar, then press Enter. Off by
-  default, because it adds a step to every capture.
+  its edges or type its size on a small toolbar, then click inside it or press
+  Enter. Off by default, because it adds a step to every capture.
 - Delayed capture, for menus.
 - Repeat the last region with one hotkey.
 - Scrolling capture: you scroll by hand while capta stitches the frames.
@@ -144,11 +144,12 @@ owner's choice, saved tool styles, and pinning captures on screen.
 - **Adjusting a region is off by default** (`adjust_region`). When on, a
   released drag stays: drag an edge or corner to move it, drag inside to move
   the whole region, and the arrows move the corner where the drag ended, or
-  the edges last dragged. Enter copies and Esc cancels. Regions narrower than
-  about 12 px cannot be moved whole with the mouse, because their edges' grips
-  cover them; the arrows still work. In live mode each arrow step copies the
-  screen for the magnifier, so a burst far faster than key repeat (35 presses
-  at once) took up to about 1 s to catch up; held keys keep pace.
+  the edges last dragged. Enter or a click inside copies and Esc cancels.
+  Regions narrower than about 12 px cannot be moved whole or copied with a
+  click, because their edges' grips cover them; the arrows and Enter still
+  work. In live mode each arrow step copies the screen for the magnifier, so a
+  burst far faster than key repeat (35 presses at once) took up to about 1 s to
+  catch up; held keys keep pace.
 - **With adjusting on, a click on a highlight opens the adjust step too,** at
   every level the wheel reaches, and so does Enter. Until 2026-12-20 both
   copied at once; the owner changed it after trying the toolbar. The arrows
@@ -157,6 +158,11 @@ owner's choice, saved tool styles, and pinning captures on screen.
   second Enter. The second press of a double-click copies before it can mean
   anything else, because the first may have put an edge or a toolbar button
   under the pointer. With adjusting off, a click and Enter still copy at once.
+- **A single click inside the region copies it,** on the release, since
+  2026-12-21. Before, it took a double-click; the owner wanted to finish without
+  moving the mouse to the capture button. A press that moves as far as Windows'
+  drag threshold moves the region instead, and until then the region stays
+  still. A click on an edge, a handle or outside the region copies nothing.
 - **The adjust step has a small toolbar,** modelled on Snagit's, decided and
   built on 2026-12-18, before the editor at the owner's request. It sits just
   below the region, above it at a monitor edge, and inside it when neither
@@ -168,7 +174,7 @@ owner's choice, saved tool styles, and pinning captures on screen.
   applies it keeping the top-left corner, and Esc leaves the field unchanged
   (a second Esc cancels). The region shows eight handles on a dashed border,
   and the edges' grip scales with the monitor so it always covers them. Enter
-  and a double-click inside stay the fast way to finish, and the step stays
+  and a click inside are the fast way to finish, and the step stays
   optional. The toolbar is part of the overlay, so it is never in the shot.
   Later the toolbar also gets copy, save and "open in editor" (with the
   editor), and a scrolling button (milestone 7). No video button: recording is
@@ -238,6 +244,9 @@ Each one leaves a usable app.
      and on the whole screen a double-click where the cancel button appears
      under the pointer. The wheel levels between the control and the whole
      screen are covered by unit tests only.
+
+     On 2026-12-21 a single click inside the region began to copy it. Covered by
+     unit tests only, not yet checked live.
 4. **Editor.** Start with a small egui test of Korean typing, startup time and
    memory. Then store captures on disk, the preview, the editor process, arrows,
    boxes, highlighter, text, step numbers, redaction, crop, undo, copy, save, and

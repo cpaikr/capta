@@ -19,7 +19,7 @@ Split further only when a real need appears.
 
 | `capta-core` module | Holds |
 | --- | --- |
-| `capture` | The capture `Session`: events in, redraw, lookups, a pointer move or end out; capture keys, adjusting what a drag, click or Enter selected, double-clicks, stale answers, the 250 ms fallback and the time limits. Also the rules for repeating the last region and the countdown's seconds |
+| `capture` | The capture `Session`: events in, redraw, lookups, a pointer move or end out; capture keys, adjusting what a drag, click or Enter selected, the click that copies it, double-clicks, stale answers, the 250 ms fallback and the time limits. Also the rules for repeating the last region and the countdown's seconds |
 | `highlight` | Turning what was found at a point into levels, and the wheel's place in them |
 | `toolbar` | Where the adjust step's toolbar goes, what is under a point on it, and typing a size into its fields |
 | `input` | Which mouse input and capture keys the hooks swallow, and which presses they report |

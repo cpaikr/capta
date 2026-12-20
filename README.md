@@ -30,10 +30,9 @@ With `adjust_region = true` in the settings, a dragged region or a clicked
 highlight stays on screen with handles and a small toolbar: drag its edges,
 corners or middle, nudge it with the arrows (the corner or edge last dragged,
 or all of it after a click), or type its width and height (click a field or
-press Tab; Enter or Tab applies, Esc leaves the field). Enter, a double-click
-inside the region or the toolbar's camera button copies it; the toolbar also
-selects again or cancels. To copy a highlight without adjusting it,
-double-click it.
+press Tab; Enter or Tab applies, Esc leaves the field). Enter, a click inside
+the region or the toolbar's camera button copies it; the toolbar also selects
+again or cancels. To copy a highlight without adjusting it, double-click it.
 
 ## Why another screenshot tool
 

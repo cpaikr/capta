@@ -154,11 +154,11 @@ pub struct Options {
     /// axis.
     pub drag_threshold: i32,
     /// What is selected, by a drag or by taking the highlight, stays on screen
-    /// to be adjusted until Enter.
+    /// to be adjusted until Enter or a click inside it.
     pub adjust: bool,
-    /// Two presses this close in time, and no more than `double_click_reach`
-    /// pixels apart on either axis, copy the region being adjusted. The first
-    /// is one inside it, or the click on a highlight that selected it.
+    /// A press this soon after the click that selected a highlight, and no more
+    /// than `double_click_reach` pixels from it on either axis, copies the
+    /// highlight, whatever is under the pointer by then.
     pub double_click: Duration,
     pub double_click_reach: i32,
 }
@@ -182,6 +182,9 @@ impl Edges {
 struct Grab {
     from: Point,
     start: Rect,
+    /// It became a drag. Until then a press inside the region leaves it where
+    /// it is, and releasing it is a click, which copies the region.
+    dragged: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,8 +231,8 @@ pub struct Session {
     wheel_rest: i32,
     /// When the person last did something.
     last_input: Duration,
-    /// When and where a press on a highlight or inside an adjusted region went
-    /// down, while a second one there would make a double-click.
+    /// When and where a press on a highlight went down, while a second one
+    /// there would make a double-click.
     last_press: Option<(Duration, Point)>,
 }
 
@@ -318,17 +321,10 @@ impl Session {
                 match &mut self.phase {
                     Phase::Dragging { .. } => self.finish_region(),
                     Phase::Pressed { .. } => self.click(),
-                    Phase::Adjusting { grab, .. } => {
-                        // A press that moved the region is no first click.
-                        let reach = self.options.double_click_reach;
-                        if let Some(g) = grab.take()
-                            && (g.from.x.abs_diff(self.cursor.x) > reach.unsigned_abs()
-                                || g.from.y.abs_diff(self.cursor.y) > reach.unsigned_abs())
-                        {
-                            self.last_press = None;
-                        }
-                        moved
-                    }
+                    Phase::Adjusting { region, edges, grab, .. } => match grab.take() {
+                        Some(g) if *edges == Edges::ALL && !g.dragged => Step::End(End::Take(*region)),
+                        _ => moved,
+                    },
                     Phase::Aiming => moved,
                     Phase::Clicked { .. } => Step::STAY,
                 }
@@ -370,7 +366,8 @@ impl Session {
 
     /// A press on a region being adjusted, at the cursor: the second press of
     /// a double-click copies the region, a toolbar control acts at once, and
-    /// anything else grabs the edges under it.
+    /// anything else grabs the edges under it. Inside the region that is all
+    /// of them, and a release without a drag copies it.
     fn press_adjusting(&mut self, region: Rect, edges: Edges, entry: Option<Entry>, now: Duration) -> Step {
         // What is under the press is decided on the toolbar as it was shown,
         // before an edited size moves it.
@@ -413,11 +410,8 @@ impl Session {
             self.phase = adjusting(None, entry);
             return Step::REDRAW;
         };
-        if grabbed == Edges::ALL {
-            self.last_press = Some((now, self.cursor));
-        }
-        self.phase =
-            Phase::Adjusting { region, edges: grabbed, grab: Some(Grab { from: self.cursor, start: region }), entry };
+        let grab = Some(Grab { from: self.cursor, start: region, dragged: false });
+        self.phase = Phase::Adjusting { region, edges: grabbed, grab, entry };
         Step::REDRAW
     }
 
@@ -533,9 +527,12 @@ impl Session {
                 self.move_to(target, now);
                 Step::REDRAW
             }
-            Phase::Aiming | Phase::Dragging { .. } | Phase::Adjusting { grab: Some(_), .. } => {
+            Phase::Adjusting { grab: Some(g), .. } => {
+                // On purpose too, so a drag at once.
+                g.dragged = true;
                 self.move_to(target, now)
             }
+            Phase::Aiming | Phase::Dragging { .. } => self.move_to(target, now),
         };
         match step {
             Step::Carry { redraw, look_up, .. } => Step::Carry { redraw, look_up, pointer: Some(self.cursor) },
@@ -591,16 +588,20 @@ impl Session {
             return Step::STAY;
         }
         self.cursor = p;
+        let threshold = self.options.drag_threshold;
+        let is_drag = |from: Point| (p.x - from.x).abs() >= threshold || (p.y - from.y).abs() >= threshold;
         match &mut self.phase {
-            Phase::Pressed { anchor }
-                if (p.x - anchor.x).abs() >= self.options.drag_threshold
-                    || (p.y - anchor.y).abs() >= self.options.drag_threshold =>
-            {
+            Phase::Pressed { anchor } if is_drag(*anchor) => {
                 let anchor = *anchor;
                 self.start_region(anchor);
             }
             Phase::Adjusting { region, edges, grab: Some(g), .. } => {
-                *region = reshape(g.start, *edges, p.x - g.from.x, p.y - g.from.y, self.desktop);
+                g.dragged |= is_drag(g.from);
+                // An edge follows at once, for fine adjustments. The whole
+                // region waits, so a shaky click copies it where it was.
+                if g.dragged || *edges != Edges::ALL {
+                    *region = reshape(g.start, *edges, p.x - g.from.x, p.y - g.from.y, self.desktop);
+                }
             }
             _ => {}
         }
@@ -1476,13 +1477,13 @@ mod tests {
         let mut s = adjusting_on_button();
         assert_eq!(click(&mut s, 100, at), Step::REDRAW);
         assert_eq!(s.handle(ms(600), Event::LeftDown(pt(-848, 122))), Step::End(End::Take(BUTTON)));
-        // Too slow or too far: an ordinary press inside the region.
+        // Too slow or too far: an ordinary click inside the region, which
+        // copies it on the release.
         for (t, p) in [(601, at), (300, pt(-847, 120))] {
             let mut s = adjusting_on_button();
             click(&mut s, 100, at);
             assert_eq!(s.handle(ms(t), Event::LeftDown(p)), Step::REDRAW);
-            s.handle(ms(t + 1), Event::LeftUp(p));
-            assert_eq!(s.view().selection, Some(BUTTON));
+            assert_eq!(s.handle(ms(t + 1), Event::LeftUp(p)), Step::End(End::Take(BUTTON)));
         }
         // Before anything was found.
         let mut s = adjusting_at(-850, 120);
@@ -1756,35 +1757,60 @@ mod tests {
         s.handle(ms(13), Event::Moved(pt(140, 130)));
         assert_eq!(s.view().selection, Some(Rect::new(110, 100, 170, 170)));
         assert_eq!(entry(&s), None);
+        // A click there copies the typed size.
+        let mut s = adjusting();
+        s.handle(ms(4), key(Key::Tab));
+        s.handle(ms(5), key(Key::Digit(6)));
+        s.handle(ms(6), key(Key::Digit(0)));
+        s.handle(ms(7), Event::LeftDown(pt(130, 125)));
+        assert_eq!(s.handle(ms(8), Event::LeftUp(pt(130, 125))), Step::End(End::Take(Rect::new(100, 100, 160, 151))));
     }
 
     #[test]
-    fn a_double_click_inside_copies_the_region() {
+    fn a_click_inside_copies_the_region() {
+        let at = pt(150, 125);
         let mut s = adjusting();
-        assert_eq!(click(&mut s, 100, pt(150, 125)), Step::REDRAW);
-        assert_eq!(s.handle(ms(400), Event::LeftDown(pt(151, 126))), Step::End(End::Take(REGION)));
-        // Too slow.
+        assert_eq!(s.handle(ms(100), Event::LeftDown(at)), Step::REDRAW, "only on the release");
+        assert_eq!(s.handle(ms(2000), Event::LeftUp(at)), Step::End(End::Take(REGION)));
+        // A shaky hand neither moves the region nor spoils the click.
         let mut s = adjusting();
-        click(&mut s, 100, pt(150, 125));
-        assert_eq!(s.handle(ms(601), Event::LeftDown(pt(150, 125))), Step::REDRAW);
-        // Too far apart.
+        s.handle(ms(100), Event::LeftDown(at));
+        s.handle(ms(101), Event::Moved(pt(153, 122)));
+        assert_eq!(s.view().selection, Some(REGION));
+        assert_eq!(s.handle(ms(102), Event::LeftUp(pt(152, 123))), Step::End(End::Take(REGION)));
+    }
+
+    #[test]
+    fn a_drag_inside_is_no_click() {
+        let at = pt(150, 125);
+        // Even when it ends where it began.
         let mut s = adjusting();
-        click(&mut s, 100, pt(150, 125));
-        assert_eq!(s.handle(ms(200), Event::LeftDown(pt(150, 128))), Step::REDRAW);
-        // The first press moved the region.
+        s.handle(ms(100), Event::LeftDown(at));
+        s.handle(ms(101), Event::Moved(pt(154, 125)));
+        assert_eq!(s.view().selection, Some(REGION.offset(4, 0)));
+        assert_eq!(s.handle(ms(102), Event::LeftUp(at)), Step::REDRAW);
+        assert_eq!(s.view().selection, Some(REGION));
+        // Or when an arrow moved it by less than the threshold.
         let mut s = adjusting();
-        s.handle(ms(100), Event::LeftDown(pt(150, 125)));
-        s.handle(ms(101), Event::Moved(pt(160, 125)));
-        s.handle(ms(102), Event::LeftUp(pt(160, 125)));
-        assert_eq!(s.handle(ms(200), Event::LeftDown(pt(160, 125))), Step::REDRAW);
-        // On an edge, or after a press on an edge.
+        s.handle(ms(100), Event::LeftDown(at));
+        s.handle(ms(101), key(Key::Right));
+        assert_eq!(s.handle(ms(102), Event::LeftUp(pt(151, 125))), Step::STAY);
+        assert_eq!(s.view().selection, Some(REGION.offset(1, 0)));
+    }
+
+    #[test]
+    fn a_click_on_an_edge_or_outside_copies_nothing() {
+        for p in [pt(102, 125), pt(199, 149), pt(500, 500)] {
+            let mut s = adjusting();
+            s.handle(ms(100), Event::LeftDown(p));
+            assert_eq!(s.handle(ms(101), Event::LeftUp(p)), Step::STAY, "{p:?}");
+            assert_eq!(s.view().selection, Some(REGION));
+        }
+        // Nor does pressing outside and releasing inside.
         let mut s = adjusting();
-        click(&mut s, 100, pt(102, 125));
-        assert_eq!(s.handle(ms(200), Event::LeftDown(pt(102, 125))), Step::REDRAW);
-        let mut s = adjusting();
-        click(&mut s, 100, pt(102, 125));
-        assert_eq!(click(&mut s, 200, pt(150, 125)), Step::REDRAW);
-        assert_eq!(s.handle(ms(300), Event::LeftDown(pt(150, 125))), Step::End(End::Take(REGION)));
+        s.handle(ms(100), Event::LeftDown(pt(500, 500)));
+        assert_eq!(s.handle(ms(101), Event::LeftUp(pt(150, 125))), Step::REDRAW);
+        assert_eq!(s.view().selection, Some(REGION));
     }
 
     #[test]
