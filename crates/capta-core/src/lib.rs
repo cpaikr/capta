@@ -11,5 +11,6 @@ pub mod highlight;
 pub mod image;
 pub mod input;
 pub mod marks;
+pub mod preview;
 pub mod settings;
 pub mod toolbar;

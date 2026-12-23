@@ -1,8 +1,9 @@
 //! The small toolbar shown with a region that is being adjusted: where it
 //! goes, what is under a point on it, and typing a size into its fields.
 //!
-//! From left to right it holds a capture button, the width and height fields
-//! with a "×" between them, a button to select again and a cancel button. It
+//! From left to right it holds a capture button, a button to edit the capture,
+//! the width and height fields with a "×" between them, a button to select
+//! again and a cancel button. It
 //! sits just below the region, above it when there is no room below, and
 //! inside it when there is no room above either, always on the monitor that
 //! holds most of the region and sized for that monitor's scale.
@@ -35,6 +36,8 @@ const GAP: i32 = 10;
 pub enum Control {
     /// Copies the region, like Enter.
     Capture,
+    /// Copies the region and opens it in the editor.
+    Edit,
     Width,
     Height,
     /// Drops the region and goes back to choosing one.
@@ -44,13 +47,14 @@ pub enum Control {
 }
 
 impl Control {
-    pub const ALL: [Control; 5] = [Control::Capture, Control::Width, Control::Height, Control::Again, Control::Cancel];
+    pub const ALL: [Control; 6] =
+        [Control::Capture, Control::Edit, Control::Width, Control::Height, Control::Again, Control::Cancel];
 
     pub const fn field(self) -> Option<Field> {
         match self {
             Control::Width => Some(Field::Width),
             Control::Height => Some(Field::Height),
-            Control::Capture | Control::Again | Control::Cancel => None,
+            Control::Capture | Control::Edit | Control::Again | Control::Cancel => None,
         }
     }
 }
@@ -93,6 +97,7 @@ impl Field {
 pub struct Layout {
     pub bounds: Rect,
     pub capture: Rect,
+    pub edit: Rect,
     pub width: Rect,
     /// The "×" between the fields; not a control.
     pub times: Rect,
@@ -112,7 +117,7 @@ impl Layout {
         let s = |px: i32| scale(px, dpi);
         let (pad, button, sep) = (s(PADDING), s(BUTTON), s(SEPARATOR));
         let (field_w, field_h, times_w) = (s(FIELD_WIDTH), s(FIELD_HEIGHT), s(TIMES));
-        let w = pad + button + sep + field_w + times_w + field_w + sep + button + pad + button + pad;
+        let w = pad + button + pad + button + sep + field_w + times_w + field_w + sep + button + pad + button + pad;
         let h = button + 2 * pad;
         let gap = s(GAP);
 
@@ -131,17 +136,19 @@ impl Layout {
 
         let row = |x: i32, width: i32, height: i32| Rect::at(Point::new(x, top + (h - height) / 2), width, height);
         let capture = row(left + pad, button, button);
-        let width = row(capture.right + sep, field_w, field_h);
+        let edit = row(capture.right + pad, button, button);
+        let width = row(edit.right + sep, field_w, field_h);
         let times = row(width.right, times_w, field_h);
         let height = row(times.right, field_w, field_h);
         let again = row(height.right + sep, button, button);
         let cancel = row(again.right + pad, button, button);
-        Layout { bounds, capture, width, times, height, again, cancel, dpi }
+        Layout { bounds, capture, edit, width, times, height, again, cancel, dpi }
     }
 
     pub const fn rect(&self, control: Control) -> Rect {
         match control {
             Control::Capture => self.capture,
+            Control::Edit => self.edit,
             Control::Width => self.width,
             Control::Height => self.height,
             Control::Again => self.again,
@@ -270,14 +277,14 @@ mod tests {
         assert_eq!(t.dpi, 96);
         assert_eq!(t.bounds.top, 511, "10 px below");
         assert_eq!(t.bounds.height(), 36);
-        assert_eq!(t.bounds.width(), 230);
+        assert_eq!(t.bounds.width(), 262);
         assert_eq!(t.bounds.left + t.bounds.width() / 2, 600, "centred");
     }
 
     #[test]
     fn its_parts_are_in_order_inside_it_and_apart() {
         for t in [place(Rect::new(400, 300, 801, 501)), place(Rect::new(-900, 100, -500, 300))] {
-            let parts = [t.capture, t.width, t.times, t.height, t.again, t.cancel];
+            let parts = [t.capture, t.edit, t.width, t.times, t.height, t.again, t.cancel];
             for pair in parts.windows(2) {
                 assert!(pair[0].right <= pair[1].left, "{pair:?}");
             }
@@ -321,7 +328,7 @@ mod tests {
         let t = place(region);
         assert_eq!(t.dpi, 144);
         assert_eq!(t.bounds.height(), 54);
-        assert_eq!(t.bounds.width(), 345);
+        assert_eq!(t.bounds.width(), 393);
         assert!(LEFT.rect.encloses(&t.bounds), "kept on that monitor: {t:?}");
         // Mostly on the main one.
         let t = place(Rect::new(-100, 100, 600, 300));

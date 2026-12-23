@@ -25,10 +25,12 @@ pub struct Settings {
     pub adjust_region: bool,
     /// How long a delayed capture counts down.
     pub delay: Duration,
+    /// How long the preview of a capture stays in the corner. Zero shows none.
+    pub preview: Duration,
 }
 
-/// The longest delay the settings file accepts, in seconds.
-pub const MAX_DELAY_SECONDS: u64 = 60;
+/// The longest delay and preview the settings file accepts, in seconds.
+pub const MAX_SECONDS: u64 = 60;
 
 impl Default for Settings {
     fn default() -> Settings {
@@ -37,6 +39,7 @@ impl Default for Settings {
             include_cursor: false,
             adjust_region: false,
             delay: Duration::from_secs(3),
+            preview: Duration::from_secs(5),
         }
     }
 }
@@ -63,6 +66,10 @@ adjust_region = false
 # Seconds a delayed capture counts down, from 1 to 60. Start one from the tray
 # menu, or press D during a capture.
 delay_seconds = 3
+
+# Seconds a small preview of each capture stays in the corner of the screen,
+# up to 60. Click it to open the capture in the editor. 0: no preview.
+preview_seconds = 5
 "#;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,21 +130,28 @@ impl Settings {
                         .ok_or(SettingsError::Invalid { key: "adjust_region", expected: "true or false" })?;
                 }
                 "delay_seconds" => {
-                    let seconds = value
-                        .as_integer()
-                        .and_then(|n| u64::try_from(n).ok())
-                        .filter(|n| (1..=MAX_DELAY_SECONDS).contains(n))
-                        .ok_or(SettingsError::Invalid {
-                            key: "delay_seconds",
-                            expected: "a whole number from 1 to 60",
-                        })?;
-                    settings.delay = Duration::from_secs(seconds);
+                    settings.delay = seconds(value, 1).ok_or(SettingsError::Invalid {
+                        key: "delay_seconds",
+                        expected: "a whole number from 1 to 60",
+                    })?;
+                }
+                "preview_seconds" => {
+                    settings.preview = seconds(value, 0).ok_or(SettingsError::Invalid {
+                        key: "preview_seconds",
+                        expected: "a whole number from 0 to 60",
+                    })?;
                 }
                 other => return Err(SettingsError::UnknownKey(other.to_owned())),
             }
         }
         Ok(settings)
     }
+}
+
+/// A whole number of seconds from `least` to [`MAX_SECONDS`].
+fn seconds(value: &toml::Value, least: u64) -> Option<Duration> {
+    let seconds = u64::try_from(value.as_integer()?).ok()?;
+    (least..=MAX_SECONDS).contains(&seconds).then(|| Duration::from_secs(seconds))
 }
 
 #[cfg(test)]
@@ -153,7 +167,8 @@ mod tests {
                 capture: CaptureMode::Frozen,
                 include_cursor: false,
                 adjust_region: false,
-                delay: Duration::from_secs(3)
+                delay: Duration::from_secs(3),
+                preview: Duration::from_secs(5)
             }
         );
     }
@@ -186,6 +201,16 @@ mod tests {
         assert_eq!(
             Settings::parse("adjust_region = 1").map_err(|e| e.to_string()),
             Err("\"adjust_region\" must be true or false".into())
+        );
+    }
+
+    #[test]
+    fn the_preview_can_be_set_and_turned_off() {
+        assert_eq!(Settings::parse("preview_seconds = 0").map(|s| s.preview), Ok(Duration::ZERO));
+        assert_eq!(Settings::parse("preview_seconds = 12").map(|s| s.preview), Ok(Duration::from_secs(12)));
+        assert_eq!(
+            Settings::parse("preview_seconds = -1").map_err(|e| e.to_string()),
+            Err("\"preview_seconds\" must be a whole number from 0 to 60".into())
         );
     }
 

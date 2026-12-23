@@ -456,6 +456,7 @@ name = "capta"
 version = "0.1.0"
 dependencies = [
  "capta-core",
+ "capta-editor",
  "windows 0.101.0",
 ]
 

@@ -18,9 +18,13 @@ use capta_core::image::{Backdrop, Image};
 use capta_core::input::button_event;
 use capta_core::marks::magnifier_source;
 use capta_core::settings::{CaptureMode, Settings};
+use capta_editor::Open;
+use capta_editor::library::CaptureId;
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, VK_F11, VK_F12};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, VK_F10, VK_F11, VK_F12,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer, MSG, PBT_APMSUSPEND,
     PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetTimer, TranslateMessage,
@@ -33,22 +37,28 @@ use crate::countdown::{self, Countdown};
 use crate::detection::{self, Detection, Found};
 use crate::hook::{self, Hook};
 use crate::messages::{
-    HOTKEY_CAPTURE, HOTKEY_REPEAT, TIMER_AFTER_MENU, TIMER_CAPTURE, TIMER_COUNTDOWN, WM_APP_BUTTON,
-    WM_APP_COUNTDOWN_CLICKED, WM_APP_FOUND, WM_APP_KEY, WM_APP_MOVE, WM_APP_TRAY, WM_APP_WHEEL,
+    HOTKEY_CAPTURE, HOTKEY_EDITOR, HOTKEY_REPEAT, TIMER_AFTER_MENU, TIMER_CAPTURE, TIMER_COUNTDOWN, TIMER_PREVIEW,
+    WM_APP_BUTTON, WM_APP_COUNTDOWN_CLICKED, WM_APP_FOUND, WM_APP_KEY, WM_APP_MOVE, WM_APP_PREVIEW_CLICKED,
+    WM_APP_SAVED, WM_APP_TRAY, WM_APP_WHEEL,
 };
 use crate::overlay::{Overlay, OverlayWindow};
+use crate::preview::{self, Preview};
+use crate::saver::{After, Saved, Saver};
 use crate::screen::{self, Pointer};
 use crate::tray::{self, Command, Tray};
-use crate::{clipboard, files, log, watchdog};
+use crate::{clipboard, editor, files, log, watchdog, window};
 
 pub const HOTKEY_TEXT: &str = "Ctrl+Alt+F12";
 pub const REPEAT_HOTKEY_TEXT: &str = "Ctrl+Alt+F11";
+pub const EDITOR_HOTKEY_TEXT: &str = "Ctrl+Alt+F10";
 /// Checks the time limit and keeps the watchdog fed while the mouse is still.
 const TICK_MS: u32 = 50;
 /// Lets the tray menu fade before a capture chosen from it freezes the screen.
 const MENU_DELAY_MS: u32 = 200;
 /// How often the countdown of a delayed capture is brought up to date.
 const COUNTDOWN_TICK_MS: u32 = 100;
+/// How often the preview checks whether it is time to go.
+const PREVIEW_TICK_MS: u32 = 200;
 /// The longest the UI thread waits for the frozen picture, under the
 /// watchdog's 3 s.
 const FREEZE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -195,6 +205,10 @@ struct App {
     after_menu: Option<Command>,
     /// The last area copied, for repeating it. Kept in memory only.
     last_region: Option<Rect>,
+    saver: Saver,
+    /// The last capture saved, and the clipboard's number when it was copied.
+    last_saved: Option<(CaptureId, u32)>,
+    preview: Option<Previewed>,
     /// The last settings problem shown, so it is shown once, not every capture.
     settings_problem: Option<String>,
 }
@@ -206,6 +220,8 @@ impl App {
         // SAFETY: registering a message name has no preconditions.
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         TASKBAR_CREATED.store(taskbar_created, Ordering::Relaxed);
+        let library = files::library_dir().map_err(|e| Error::new(E_FAIL, e.to_string()))?;
+        let saver = Saver::start(library, hwnd).map_err(|e| Error::new(E_FAIL, e.to_string()))?;
         let app = App {
             hwnd,
             tray,
@@ -219,14 +235,23 @@ impl App {
             menu_closed: None,
             after_menu: None,
             last_region: None,
+            saver,
+            last_saved: None,
+            preview: None,
             settings_problem: None,
         };
         // Electron apps expose their elements only once asked, so ask early.
         app.detection.warm_up();
         countdown::register(hwnd)?;
+        preview::register(hwnd)?;
         let modifiers = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
         let mut taken = Vec::new();
-        for (id, key, text) in [(HOTKEY_CAPTURE, VK_F12, HOTKEY_TEXT), (HOTKEY_REPEAT, VK_F11, REPEAT_HOTKEY_TEXT)] {
+        let hotkeys = [
+            (HOTKEY_CAPTURE, VK_F12, HOTKEY_TEXT),
+            (HOTKEY_REPEAT, VK_F11, REPEAT_HOTKEY_TEXT),
+            (HOTKEY_EDITOR, VK_F10, EDITOR_HOTKEY_TEXT),
+        ];
+        for (id, key, text) in hotkeys {
             // SAFETY: registers a hotkey for our own window; Windows removes it
             // when the window is destroyed.
             if let Err(e) = unsafe { RegisterHotKey(Some(hwnd), id, modifiers, u32::from(key.0)) } {
@@ -249,6 +274,7 @@ impl App {
             WM_HOTKEY => match i32::try_from(wparam.0) {
                 Ok(HOTKEY_CAPTURE) => self.start_capture(),
                 Ok(HOTKEY_REPEAT) => self.repeat(),
+                Ok(HOTKEY_EDITOR) => self.open_editor(),
                 _ => {}
             },
             WM_APP_MOVE => self.feed(Event::Moved(hook::latest_point())),
@@ -259,6 +285,12 @@ impl App {
                 }
             }
             WM_APP_COUNTDOWN_CLICKED => self.cancel_delay(),
+            WM_APP_SAVED => {
+                while let Some(saved) = self.saver.saved() {
+                    self.on_saved(saved);
+                }
+            }
+            WM_APP_PREVIEW_CLICKED => self.preview_clicked(wparam.0 == 1),
             WM_APP_FOUND => self.collect_found(),
             WM_APP_BUTTON => {
                 if let Some((button, down, at)) = hook::decode_button(wparam, lparam)
@@ -280,6 +312,15 @@ impl App {
                 }
             }
             WM_TIMER if wparam.0 == TIMER_COUNTDOWN => self.count_down(),
+            WM_TIMER if wparam.0 == TIMER_PREVIEW => {
+                // It stays while the pointer is on it.
+                if let Some(p) = &self.preview
+                    && p.until <= Instant::now()
+                    && !p.window.contains(screen::cursor_pos())
+                {
+                    self.preview = None;
+                }
+            }
             WM_DISPLAYCHANGE => self.feed(Event::DisplayChanged),
             WM_POWERBROADCAST => {
                 if wparam.0 == PBT_APMSUSPEND as usize {
@@ -291,6 +332,8 @@ impl App {
             WM_ENDSESSION => {
                 if wparam.0 != 0 {
                     self.feed(Event::Cancel);
+                    // Windows ends the process once this returns.
+                    self.saver.finish();
                 }
             }
             m if m == self.taskbar_created => {
@@ -318,6 +361,7 @@ impl App {
                 self.start_delay(length);
             }
             Command::CancelDelay => self.cancel_delay(),
+            Command::OpenEditor => self.open_editor(),
             Command::OpenSettings => {
                 if let Err(e) = files::open_settings(self.hwnd) {
                     self.report("Could not open the settings file", e);
@@ -367,6 +411,8 @@ impl App {
     /// is dropped again in reverse order, which removes the hook and overlay.
     fn begin(&mut self) -> Result<Capture, String> {
         let started = Instant::now();
+        // The preview of the last capture must not be in this one.
+        self.preview = None;
         let settings = self.load_settings();
         let cursor = screen::cursor_pos();
         let desktop = screen::virtual_desktop();
@@ -441,6 +487,7 @@ impl App {
             freezing,
             pointer,
             delay: settings.delay,
+            preview: settings.preview,
             started,
             grab_ms,
             number,
@@ -580,7 +627,7 @@ impl App {
             summary(&stats.windows_ms)
         ));
         match end {
-            End::Take(area) => match self.take(area, &leftovers) {
+            End::Take(area) | End::Edit(area) => match self.take(area, &leftovers, matches!(end, End::Edit(_))) {
                 Ok(()) => self.last_region = Some(area),
                 Err(e) => self.report("Capture failed", e),
             },
@@ -608,12 +655,19 @@ impl App {
         }
         match capture::repeat(self.last_region, &screen::monitors()) {
             Ok(area) => {
+                self.preview = None;
                 let settings = self.load_settings();
                 let pointer = if settings.include_cursor { Pointer::take() } else { None };
-                let leftovers =
-                    Leftovers { desktop: area, frozen: None, pointer, delay: settings.delay, grab_ms: Vec::new() };
+                let leftovers = Leftovers {
+                    desktop: area,
+                    frozen: None,
+                    pointer,
+                    delay: settings.delay,
+                    preview: settings.preview,
+                    grab_ms: Vec::new(),
+                };
                 log::info("repeating the last region");
-                if let Err(e) = self.take(area, &leftovers) {
+                if let Err(e) = self.take(area, &leftovers, false) {
                     self.report("Repeat failed", e);
                 }
             }
@@ -672,7 +726,67 @@ impl App {
         self.start_capture();
     }
 
-    fn take(&self, area: Rect, leftovers: &Leftovers) -> Result<(), String> {
+    /// Open what the user most likely wants to edit: the last capture while it
+    /// is still on the clipboard, else what a running editor shows, else
+    /// whatever image is on the clipboard.
+    fn open_editor(&mut self) {
+        if self.capture.is_some() {
+            return;
+        }
+        let open = match self.last_saved {
+            Some((id, sequence)) if sequence == clipboard::sequence() => Open::Capture(id),
+            _ if editor::is_running() => Open::Nothing,
+            _ => Open::Clipboard,
+        };
+        self.edit(open);
+    }
+
+    fn edit(&mut self, open: Open) {
+        self.preview = None;
+        if let Err(e) = editor::show(open) {
+            self.report("The editor could not be opened", e);
+        }
+    }
+
+    fn on_saved(&mut self, saved: Saved) {
+        let Saved { id, small, after, took } = saved;
+        match &id {
+            Ok(id) => {
+                log::info(format_args!("saved to the library in {} ms", took.as_millis()));
+                self.last_saved = Some((*id, after.sequence));
+            }
+            Err(e) => {
+                log::error(format_args!("a capture was not saved: {e}"));
+                self.tray.notify("capta: capture copied but not saved", &format!("It is on the clipboard. {e}"), true);
+            }
+        }
+        if after.edit {
+            self.edit(id.map_or(Open::Clipboard, Open::Capture));
+        } else if let Ok(id) = id
+            && !after.preview.is_zero()
+            && self.capture.is_none()
+        {
+            self.preview = None;
+            match Preview::show(after.near, &small) {
+                Ok(window) => {
+                    let timer = Timer::start(self.hwnd, TIMER_PREVIEW, PREVIEW_TICK_MS);
+                    self.preview = Some(Previewed { window, _timer: timer, id, until: Instant::now() + after.preview });
+                }
+                Err(e) => log::warn(format_args!("could not show the preview: {e}")),
+            }
+        }
+    }
+
+    fn preview_clicked(&mut self, right: bool) {
+        let Some(preview) = self.preview.take() else { return };
+        if !right && !preview.window.closes_at(screen::cursor_pos()) {
+            self.edit(Open::Capture(preview.id));
+        }
+    }
+
+    /// Copy `area`, then hand it to the storage thread. With `edit`, it opens
+    /// in the editor once it is saved.
+    fn take(&self, area: Rect, leftovers: &Leftovers, edit: bool) -> Result<(), String> {
         let started = Instant::now();
         let mut image = if let Some(frozen) = &leftovers.frozen {
             frozen.crop(leftovers.desktop.top_left(), area).ok_or("the region is empty")?
@@ -695,6 +809,9 @@ impl App {
             area.top,
             ms_since(started)
         ));
+        let near = area.center();
+        let after = After { edit, near, preview: leftovers.preview, sequence: clipboard::sequence() };
+        self.saver.save(image, window::source_at(near), after);
         Ok(())
     }
 
@@ -729,6 +846,8 @@ struct Capture {
     pointer: Option<Pointer>,
     /// The countdown length for a delay asked for during this capture.
     delay: Duration,
+    /// How long to show the preview afterwards.
+    preview: Duration,
     started: Instant,
     grab_ms: Vec<f64>,
     number: u64,
@@ -742,6 +861,15 @@ struct Delay {
     _timer: Timer,
     started: Instant,
     length: Duration,
+}
+
+/// The preview of the last capture. Dropping it takes it off the screen.
+struct Previewed {
+    window: Preview,
+    /// Kept for its `Drop`, which stops it.
+    _timer: Timer,
+    id: CaptureId,
+    until: Instant,
 }
 
 /// Lookup times for the log, in milliseconds.
@@ -782,6 +910,7 @@ struct Leftovers {
     frozen: Option<Image>,
     pointer: Option<Pointer>,
     delay: Duration,
+    preview: Duration,
     grab_ms: Vec<f64>,
 }
 
@@ -796,13 +925,13 @@ impl Capture {
 
     /// Remove the hooks, the timer and the overlay, in that order.
     fn close(self) -> (Leftovers, Vec<f64>) {
-        let Capture { hook, timer, mut overlay, armed, desktop, frozen, pointer, delay, grab_ms, .. } = self;
+        let Capture { hook, timer, mut overlay, armed, desktop, frozen, pointer, delay, preview, grab_ms, .. } = self;
         drop(hook);
         drop(timer);
         let frame_ms = std::mem::take(&mut overlay.frame_ms);
         drop(overlay);
         drop(armed);
-        (Leftovers { desktop, frozen, pointer, delay, grab_ms }, frame_ms)
+        (Leftovers { desktop, frozen, pointer, delay, preview, grab_ms }, frame_ms)
     }
 }
 

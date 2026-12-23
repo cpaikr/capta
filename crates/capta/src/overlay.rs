@@ -337,6 +337,7 @@ impl Overlay {
             } else {
                 let (icon, background) = match control {
                     Control::Capture => (ICON_CAPTURE, Some(if hover { ACCENT_HOVER } else { ACCENT })),
+                    Control::Edit => (ICON_EDIT, hover.then_some(TOOLBAR_HOVER)),
                     Control::Again => (ICON_AGAIN, hover.then_some(TOOLBAR_HOVER)),
                     Control::Cancel | Control::Width | Control::Height => (ICON_CANCEL, hover.then_some(TOOLBAR_HOVER)),
                 };
@@ -376,8 +377,9 @@ enum Face {
 }
 
 const ICON_FONT: windows::core::PCWSTR = w!("Segoe Fluent Icons");
-/// Camera, Refresh and Cancel in Segoe Fluent Icons.
+/// Camera, Edit, Refresh and Cancel in Segoe Fluent Icons.
 const ICON_CAPTURE: &str = "\u{E722}";
+const ICON_EDIT: &str = "\u{E70F}";
 const ICON_AGAIN: &str = "\u{E72C}";
 const ICON_CANCEL: &str = "\u{E711}";
 const ACCENT_HOVER: u32 = 0xFFFF_A640;

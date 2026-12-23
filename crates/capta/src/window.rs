@@ -6,14 +6,17 @@
 //! hung. That makes them safe on the UI thread, for the fallback.
 
 use capta_core::geom::{Point, Rect};
+use capta_editor::library::Source;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
-use windows::Win32::System::Threading::GetCurrentProcessId;
-use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GA_PARENT, GA_ROOT, GetAncestor, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    WindowFromPoint,
+use windows::Win32::System::Threading::{
+    GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
-use windows::core::BOOL;
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GA_PARENT, GA_ROOT, GetAncestor, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, WindowFromPoint,
+};
+use windows::core::{BOOL, Owned, PWSTR};
 
 /// The windows of another program under a point.
 pub struct Hit {
@@ -90,6 +93,33 @@ fn process_of(h: HWND) -> u32 {
 
 fn rect_from(r: RECT) -> Rect {
     Rect::new(r.left, r.top, r.right, r.bottom)
+}
+
+/// The program and window title at `p`, for the library. Never log these.
+/// Windows keeps the titles itself, so a hung program is not asked for its
+/// title.
+pub fn source_at(p: Point) -> Source {
+    let Some(hit) = at(p) else { return Source::default() };
+    let mut title = [0; 512];
+    // SAFETY: a stale handle only makes this fail, and the buffer's size is
+    // passed with it.
+    let length = usize::try_from(unsafe { GetWindowTextW(hit.top, &mut title) }).unwrap_or(0);
+    Source { app: program_of(hit.top).unwrap_or_default(), title: String::from_utf16_lossy(&title[..length]) }
+}
+
+/// The file name of the program a window belongs to.
+fn program_of(h: HWND) -> Option<String> {
+    let mut path = [0; 1024];
+    let mut length = u32::try_from(path.len()).ok()?;
+    // SAFETY: the process handle is closed when dropped, and `length` is the
+    // buffer's size.
+    unsafe {
+        let process = Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_of(h)).ok()?);
+        let name = PWSTR(path.as_mut_ptr());
+        QueryFullProcessImageNameW(*process, PROCESS_NAME_WIN32, name, &raw mut length).ok()?;
+    }
+    let path = String::from_utf16_lossy(&path[..usize::try_from(length).ok()?]);
+    path.rsplit('\\').next().map(str::to_owned)
 }
 
 /// Visible top-level windows of other programs that are not minimised or

@@ -1,24 +1,110 @@
-//! Putting a capture on the clipboard.
+//! Images and text on the Windows clipboard.
 
+use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 
 use capta_core::dib;
 use capta_core::image::Image;
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND};
-use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
-use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows::Win32::System::Ole::CF_DIB;
-use windows::core::{Error, Result};
+use capta_editor::{Pasted, files};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
+    OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
+use windows::Win32::System::Ole::{CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT};
+use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+use windows::core::{Error, Result, w};
 
 /// Another app may hold the clipboard for a moment; try for up to 200 ms.
 const OPEN_TRIES: u32 = 10;
 const OPEN_PAUSE: Duration = Duration::from_millis(20);
 
+/// The clipboard while it is open. Dropping it closes it.
+struct Open;
+
+impl Open {
+    fn new(owner: Option<HWND>) -> Result<Open> {
+        // SAFETY: opening has no preconditions; closed again in Drop.
+        let open = || unsafe { OpenClipboard(owner) };
+        let mut opened = open();
+        for _ in 1..OPEN_TRIES {
+            if opened.is_ok() {
+                break;
+            }
+            thread::sleep(OPEN_PAUSE);
+            opened = open();
+        }
+        opened.map(|()| Open)
+    }
+
+    /// A copy of what is there in `format`.
+    #[expect(clippy::unused_self, reason = "proof that the clipboard is open")]
+    fn bytes(&self, format: u32) -> Option<Vec<u8>> {
+        // SAFETY: the clipboard is open. The handle belongs to it and stays
+        // valid meanwhile, and only as many bytes as the block holds are read.
+        unsafe {
+            IsClipboardFormatAvailable(format).ok()?;
+            let memory = HGLOBAL(GetClipboardData(format).ok()?.0);
+            let size = GlobalSize(memory);
+            let from = GlobalLock(memory).cast::<u8>();
+            if from.is_null() {
+                return None;
+            }
+            let bytes = std::slice::from_raw_parts(from, size).to_vec();
+            let _ = GlobalUnlock(memory);
+            Some(bytes)
+        }
+    }
+
+    #[expect(clippy::unused_self, reason = "proof that the clipboard is open")]
+    fn files(&self) -> Vec<PathBuf> {
+        // SAFETY: the clipboard is open, so its file list stays valid. Each
+        // buffer has room for the name and its final zero.
+        unsafe {
+            let Ok(list) = GetClipboardData(u32::from(CF_HDROP.0)) else { return Vec::new() };
+            let list = HDROP(list.0);
+            let count = DragQueryFileW(list, u32::MAX, None);
+            let name = |i| {
+                let length = usize::try_from(DragQueryFileW(list, i, None)).unwrap_or(0);
+                let mut name = vec![0; length + 1];
+                DragQueryFileW(list, i, Some(&mut name));
+                PathBuf::from(std::ffi::OsString::from_wide(&name[..length]))
+            };
+            (0..count).map(name).collect()
+        }
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        // SAFETY: opened in `new`, on this thread.
+        unsafe {
+            let _ = CloseClipboard();
+        }
+    }
+}
+
+/// Changes whenever something is put on the clipboard.
+pub fn sequence() -> u32 {
+    // SAFETY: no preconditions.
+    unsafe { GetClipboardSequenceNumber() }
+}
+
 /// Replace the clipboard contents with `image` as `CF_DIB`, which every
 /// program that pastes images accepts.
 pub fn copy_image(owner: HWND, image: &Image) -> Result<()> {
-    let bytes = dib::write(image);
+    replace(owner, u32::from(CF_DIB.0), &dib::write(image))
+}
+
+pub fn copy_text(owner: HWND, text: &str) -> Result<()> {
+    let bytes: Vec<u8> = text.replace('\n', "\r\n").encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+    replace(owner, u32::from(CF_UNICODETEXT.0), &bytes)
+}
+
+fn replace(owner: HWND, format: u32, bytes: &[u8]) -> Result<()> {
     // SAFETY: the global block is written within its size, and freed unless
     // SetClipboardData took ownership of it.
     unsafe {
@@ -30,24 +116,37 @@ pub fn copy_image(owner: HWND, image: &Image) -> Result<()> {
         }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
         let _ = GlobalUnlock(memory);
-
-        let mut opened = OpenClipboard(Some(owner));
-        for _ in 1..OPEN_TRIES {
-            if opened.is_ok() {
-                break;
-            }
-            thread::sleep(OPEN_PAUSE);
-            opened = OpenClipboard(Some(owner));
-        }
-        if let Err(e) = opened {
-            let _ = GlobalFree(Some(memory));
-            return Err(e);
-        }
-        let result = EmptyClipboard().and_then(|()| SetClipboardData(u32::from(CF_DIB.0), Some(HANDLE(memory.0))));
+        let result = Open::new(Some(owner)).and_then(|_open| {
+            EmptyClipboard()?;
+            SetClipboardData(format, Some(HANDLE(memory.0)))
+        });
         if result.is_err() {
             let _ = GlobalFree(Some(memory));
         }
-        let _ = CloseClipboard();
         result.map(|_| ())
     }
+}
+
+/// The image or image files on the clipboard. A PNG comes first, because the
+/// bitmap formats lose or garble transparency in many programs.
+pub fn paste() -> Result<Pasted> {
+    let open = Open::new(None)?;
+    // SAFETY: registering a format name has no preconditions.
+    let png = unsafe { RegisterClipboardFormatW(w!("PNG")) };
+    let image = open.bytes(png).and_then(|b| files::from_png(&b)).or_else(|| {
+        let formats = [CF_DIBV5, CF_DIB].map(|f| u32::from(f.0));
+        formats.into_iter().find_map(|f| dib::read(&open.bytes(f)?))
+    });
+    if let Some(image) = image {
+        return Ok(Pasted::Image(image));
+    }
+    let files = open.files();
+    Ok(if files.is_empty() { Pasted::Nothing } else { Pasted::Files(files) })
+}
+
+pub fn paste_text() -> Option<String> {
+    let bytes = Open::new(None).ok()?.bytes(u32::from(CF_UNICODETEXT.0))?;
+    let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let end = units.iter().position(|u| *u == 0).unwrap_or(units.len());
+    Some(String::from_utf16_lossy(&units[..end]))
 }

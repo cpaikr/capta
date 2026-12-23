@@ -1,4 +1,4 @@
-//! capta's folder in the user's local app data: settings and log.
+//! capta's folder in the user's local app data: settings, log and library.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -17,6 +17,11 @@ pub fn data_dir() -> std::io::Result<PathBuf> {
     let dir = PathBuf::from(base).join("capta");
     fs::create_dir_all(&dir)?;
     Ok(dir)
+}
+
+/// The capture library's folder.
+pub fn library_dir() -> std::io::Result<PathBuf> {
+    Ok(data_dir()?.join("library"))
 }
 
 fn settings_path() -> std::io::Result<PathBuf> {

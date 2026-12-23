@@ -26,6 +26,7 @@ pub enum Command {
     Repeat,
     Delay,
     CancelDelay,
+    OpenEditor,
     OpenSettings,
     Exit,
 }
@@ -37,6 +38,7 @@ impl Command {
             Command::Repeat => w!("&Repeat last region\tCtrl+Alt+F11"),
             Command::Delay => w!("Capture after a &delay"),
             Command::CancelDelay => w!("Cancel the &delayed capture"),
+            Command::OpenEditor => w!("Open &editor\tCtrl+Alt+F10"),
             Command::OpenSettings => w!("Open &settings file"),
             Command::Exit => w!("E&xit"),
         }
@@ -45,9 +47,9 @@ impl Command {
 
 /// The menu's entries, with a delay entry that cancels one already counting
 /// down.
-fn menu(counting_down: bool) -> [Command; 5] {
+fn menu(counting_down: bool) -> [Command; 6] {
     let delay = if counting_down { Command::CancelDelay } else { Command::Delay };
-    [Command::Capture, Command::Repeat, delay, Command::OpenSettings, Command::Exit]
+    [Command::Capture, Command::Repeat, delay, Command::OpenEditor, Command::OpenSettings, Command::Exit]
 }
 
 pub struct Tray {

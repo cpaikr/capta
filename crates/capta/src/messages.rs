@@ -21,9 +21,18 @@ pub const WM_APP_FOUND: u32 = WM_APP + 6;
 pub const WM_APP_KEY: u32 = WM_APP + 7;
 /// From the countdown window: it was clicked, which cancels the delay.
 pub const WM_APP_COUNTDOWN_CLICKED: u32 = WM_APP + 8;
+/// From the storage thread: a capture is saved, or could not be. See
+/// `Saver::saved`.
+pub const WM_APP_SAVED: u32 = WM_APP + 9;
+/// From the preview: it was clicked, with the right button if `wparam` is 1.
+pub const WM_APP_PREVIEW_CLICKED: u32 = WM_APP + 10;
+/// To the editor's inbox, from any process: show what `lparam` says. See
+/// `Open::code`.
+pub const WM_APP_OPEN: u32 = WM_APP + 11;
 
 pub const HOTKEY_CAPTURE: i32 = 1;
 pub const HOTKEY_REPEAT: i32 = 3;
+pub const HOTKEY_EDITOR: i32 = 4;
 
 /// Checks the capture's time limit while the mouse is still.
 pub const TIMER_CAPTURE: usize = 1;
@@ -31,3 +40,5 @@ pub const TIMER_CAPTURE: usize = 1;
 pub const TIMER_AFTER_MENU: usize = 2;
 /// Updates the countdown of a delayed capture.
 pub const TIMER_COUNTDOWN: usize = 3;
+/// Takes the preview away.
+pub const TIMER_PREVIEW: usize = 4;

@@ -17,11 +17,12 @@ const KEEP_BYTES: u64 = 1024 * 1024;
 
 static FILE: Mutex<Option<File>> = Mutex::new(None);
 
-/// Open `capta.log` in `dir`, moving a large one to `capta.old.log` first.
-pub fn init(dir: &Path) -> std::io::Result<()> {
-    let path = dir.join("capta.log");
+/// Open `<name>.log` in `dir`, moving a large one to `<name>.old.log` first.
+/// Each process has its own, so neither moves the file the other writes to.
+pub fn init(dir: &Path, name: &str) -> std::io::Result<()> {
+    let path = dir.join(format!("{name}.log"));
     if fs::metadata(&path).is_ok_and(|m| m.len() > KEEP_BYTES) {
-        fs::rename(&path, dir.join("capta.old.log"))?;
+        fs::rename(&path, dir.join(format!("{name}.old.log")))?;
     }
     let file = OpenOptions::new().create(true).append(true).open(path)?;
     *FILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(file);

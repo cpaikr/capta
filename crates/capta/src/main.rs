@@ -8,11 +8,15 @@ mod app;
 mod clipboard;
 mod countdown;
 mod detection;
+mod dialogs;
+mod editor;
 mod files;
 mod hook;
 mod log;
 mod messages;
 mod overlay;
+mod preview;
+mod saver;
 mod screen;
 mod tray;
 mod uia;
@@ -30,13 +34,23 @@ fn main() {
     // SAFETY: called first, before any window exists.
     let dpi_aware = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 
-    let log_ready = files::data_dir().and_then(|dir| log::init(&dir));
+    let to_edit = editor::requested(std::env::args().skip(1));
+    let name = if to_edit.is_some() { "editor" } else { "capta" };
+    let log_ready = files::data_dir().and_then(|dir| log::init(&dir, name));
     std::panic::set_hook(Box::new(|info| log::error(format_args!("panic: {info}"))));
     if let Err(e) = &log_ready {
         fatal(&format!("capta cannot write its log in %LOCALAPPDATA%\\capta: {e}"));
     }
     if let Err(e) = dpi_aware {
         log::warn(format_args!("per-monitor DPI awareness is unavailable: {e}"));
+    }
+
+    if let Some(open) = to_edit {
+        if let Err(e) = editor::run(open) {
+            log::error(format_args!("editor: {e}"));
+            fatal(&e);
+        }
+        return;
     }
 
     // SAFETY: a named mutex that lives until the process ends. Only its

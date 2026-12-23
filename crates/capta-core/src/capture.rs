@@ -113,6 +113,8 @@ impl Step {
 pub enum End {
     /// Copy this area of the desktop.
     Take(Rect),
+    /// Copy it, and open it in the editor.
+    Edit(Rect),
     Cancelled,
     /// Count down, then start a new capture.
     Delay,
@@ -391,6 +393,7 @@ impl Session {
         if on_toolbar {
             return match control {
                 Some(Control::Capture) => Step::End(End::Take(region)),
+                Some(Control::Edit) => Step::End(End::Edit(region)),
                 Some(Control::Cancel) => Step::End(End::Cancelled),
                 Some(Control::Again) => self.select_again(now),
                 Some(Control::Width | Control::Height) | None => {
@@ -1572,10 +1575,12 @@ mod tests {
     }
 
     #[test]
-    fn the_capture_and_cancel_buttons_act_on_the_press() {
+    fn the_capture_edit_and_cancel_buttons_act_on_the_press() {
         let mut s = adjusting();
         let t = bar(&s);
         assert_eq!(s.handle(ms(4), Event::LeftDown(centre(t.capture))), Step::End(End::Take(REGION)));
+        let mut s = adjusting();
+        assert_eq!(s.handle(ms(4), Event::LeftDown(centre(t.edit))), Step::End(End::Edit(REGION)));
         let mut s = adjusting();
         assert_eq!(s.handle(ms(4), Event::LeftDown(centre(t.cancel))), Step::End(End::Cancelled));
     }
