@@ -59,7 +59,7 @@ impl Strip {
 
 fn new(ui: &mut Ui, icons: &mut Icons) -> bool {
     let (rect, response) = tile(ui, "New image", false);
-    icons.paint(ui.painter(), Icon::Plus, rect.center(), 22.0, TEXT);
+    icons.paint(ui.painter(), Icon::New, rect.center(), 22.0, TEXT);
     caption(ui, rect, "New image", TEXT);
     response.on_hover_text("Start with an empty image (Ctrl+N)").clicked()
 }

@@ -15,6 +15,7 @@ const LINE: f64 = 1.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Icon {
+    New,
     Open,
     Paste,
     Recent,
@@ -42,6 +43,7 @@ impl Icon {
     /// Lines to stroke and shapes to fill, as SVG paths.
     const fn paths(self) -> (&'static str, &'static str) {
         match self {
+            Icon::New => ("M4.5 2.75 H11.5 L15.5 6.75 V17.25 H4.5 Z M11.5 2.75 V6.75 H15.5", ""),
             Icon::Open => ("M2.75 15.5 V4.75 H7.75 L9.5 7 H17.25 V15.5 Z", ""),
             Icon::Paste => ("M7 4.5 H4.25 V17.25 H15.75 V4.5 H13 M7 2.75 H13 V6 H7 Z", ""),
             Icon::Recent => ("M4.6 5.2 A7 7 0 1 1 3 10 M4.25 2.5 V5.75 H7.5 M10 6 V10.5 L13 12.25", ""),
@@ -149,6 +151,7 @@ mod tests {
             Icon::Check,
             Icon::Minus,
             Icon::Plus,
+            Icon::New,
             Icon::Delete,
         ];
         for icon in all {

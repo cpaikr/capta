@@ -133,7 +133,7 @@ impl Bars<'_> {
         ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
         ui.horizontal_centered(|ui| {
             for (icon, name, tip, kind, enabled, act) in [
-                (Icon::Plus, "New", "Start with an empty image (Ctrl+N)", Kind::Plain, !empty, Act::New),
+                (Icon::New, "New", "Start with an empty image (Ctrl+N)", Kind::Plain, !empty, Act::New),
                 (Icon::Open, "Add file", "Add an image from a file (Ctrl+O)", Kind::Plain, true, Act::AddFile),
                 (Icon::Paste, "Paste", "Add the image on the clipboard (Ctrl+V)", Kind::Plain, true, Act::Paste),
                 (Icon::Recent, "Recent", "Show earlier captures (R)", Kind::Toggle(recent), true, Act::Recent),
@@ -201,9 +201,10 @@ impl Bars<'_> {
         let galley = ui.painter().layout_no_wrap(name.to_owned(), theme::font(14.0), Color32::PLACEHOLDER);
         let (color, response) = button(ui, vec2(room + 46.0, 34.0), name, Kind::Main, enabled);
         let rect = response.rect;
-        self.icons.paint(ui.painter(), icon, pos2(rect.left() + 20.0, rect.center().y), 17.0, color);
-        let at = pos2(rect.left() + 34.0, rect.center().y - galley.size().y / 2.0);
-        ui.painter().galley(at, galley, color);
+        // The icon, 17 wide, and a gap of 6 before the word.
+        let content = egui::Rect::from_center_size(rect.center(), galley.size() + vec2(23.0, 0.0));
+        self.icons.paint(ui.painter(), icon, content.left_center() + vec2(8.5, 0.0), 17.0, color);
+        ui.painter().galley(content.left_top() + vec2(23.0, 0.0), galley, color);
         response
     }
 
@@ -322,10 +323,12 @@ impl Bars<'_> {
             let (rect, response) = ui.allocate_exact_size(vec2(26.0, 28.0), Sense::click());
             response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, *name));
             let at = rect.center();
-            ui.painter().circle_filled(at, 8.0, theme::screen(*color));
-            // Black is the colour of the bar, and needs an edge to be seen.
-            let edge = if theme::screen(*color) == theme::BAR { QUIET } else { theme::SWATCH_EDGE };
-            ui.painter().circle_stroke(at, 8.5, Stroke::new(1.0, edge));
+            // Black is the colour of the bar. With a thin edge it would look
+            // like an empty circle, so it lies on a light disc.
+            let black = theme::screen(*color) == theme::BAR;
+            let (edge, disc) = if black { (TEXT, 6.0) } else { (theme::SWATCH_EDGE, 8.0) };
+            ui.painter().circle_filled(at, 9.0, edge);
+            ui.painter().circle_filled(at, disc, theme::screen(*color));
             if on || response.has_focus() {
                 ui.painter().circle_stroke(at, 11.0, Stroke::new(2.0, if on { ACCENT } else { TEXT }));
             } else if response.hovered() {
