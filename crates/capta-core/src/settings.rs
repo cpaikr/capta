@@ -175,7 +175,7 @@ mod tests {
             Settings::parse("adjust_region = true\ndelay_seconds = 10"),
             Ok(Settings { adjust_region: true, delay: Duration::from_secs(10), ..Settings::default() })
         );
-        assert_eq!(Settings::parse("delay_seconds = 60").map(|s| s.delay), Ok(Duration::from_secs(60)));
+        assert_eq!(Settings::parse("delay_seconds = 60").map(|s| s.delay), Ok(Duration::from_mins(1)));
         for bad in ["0", "61", "-3", "2.5", "\"3\""] {
             assert_eq!(
                 Settings::parse(&format!("delay_seconds = {bad}")).map_err(|e| e.to_string()),

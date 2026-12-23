@@ -29,10 +29,10 @@ use crate::toolbar::{Control, Entry, Field, Layout, Screen, resize};
 
 /// A capture ends by itself after this long without any input, so a person
 /// who forgot it is never stuck with swallowed clicks and keys for longer.
-pub const IDLE_LIMIT: Duration = Duration::from_secs(60);
+pub const IDLE_LIMIT: Duration = Duration::from_mins(1);
 /// A capture ends by itself after this long even while input keeps coming,
 /// for example from a mouse that jitters on the desk.
-pub const CAPTURE_LIMIT: Duration = Duration::from_secs(300);
+pub const CAPTURE_LIMIT: Duration = Duration::from_mins(5);
 /// When the newest point has had no element answer for this long, its window
 /// is highlighted instead. A slow app must not leave the highlight behind.
 pub const FALLBACK_AFTER: Duration = Duration::from_millis(250);
