@@ -168,6 +168,12 @@ impl Writing {
         if key == Key::Insert && extend {
             return Reply::Paste;
         }
+        // Shift alone arrives here too, in the middle of a syllable such as 있.
+        // Only keys that do something to the text may end it.
+        let moves = matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown);
+        if !moves && !matches!(key, Key::Enter | Key::Backspace | Key::Delete | Key::Home | Key::End) {
+            return Reply::Ignored;
+        }
         self.settle(fonts);
         self.drive(fonts, |d| {
             match (key, word, extend) {
@@ -247,6 +253,22 @@ mod tests {
     fn feed(fonts: &mut Fonts, writing: &mut Writing, events: &[Event]) {
         for event in events {
             assert_eq!(writing.event(fonts, event), Reply::Done, "{event:?}");
+        }
+    }
+
+    #[test]
+    fn shift_and_ctrl_do_not_break_up_a_syllable() {
+        for key in [Key::ShiftLeft, Key::ShiftRight, Key::ControlLeft, Key::AltLeft] {
+            let (mut fonts, mut writing) = start("");
+            feed(&mut fonts, &mut writing, &[pre("ㅇ"), pre("이")]);
+            let held = if key == Key::ControlLeft { Modifiers::COMMAND } else { Modifiers::SHIFT };
+            assert_eq!(writing.event(&mut fonts, &press(key, held)), Reply::Ignored);
+            feed(
+                &mut fonts,
+                &mut writing,
+                &[pre("있"), pre(""), commit("있"), pre("ㄷ"), pre("다"), pre(""), commit("다")],
+            );
+            assert_eq!(writing.text(), "있다", "{key:?}");
         }
     }
 
