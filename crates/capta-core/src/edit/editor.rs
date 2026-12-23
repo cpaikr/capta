@@ -256,6 +256,16 @@ struct Writing {
     before: Document,
 }
 
+/// Arrow-key presses so far, on one thing.
+#[derive(Clone, Debug)]
+struct Nudged {
+    item: Item,
+    start: Document,
+    by: Point,
+    /// What they led to. Anything else done since makes this differ.
+    after: Document,
+}
+
 #[derive(Clone, Debug)]
 pub struct Editor {
     doc: Document,
@@ -268,6 +278,7 @@ pub struct Editor {
     area: Option<Rect>,
     gesture: Option<Gesture>,
     writing: Option<Writing>,
+    nudged: Option<Nudged>,
     guides: Vec<Guide>,
 }
 
@@ -283,6 +294,7 @@ impl Editor {
             area: None,
             gesture: None,
             writing: None,
+            nudged: None,
             guides: Vec::new(),
         }
     }
@@ -572,11 +584,7 @@ impl Editor {
             Drag::Draw(index) => self.drawn(index, &g),
             // The text tool on a balloon that is there: type into it.
             Drag::Move(Item::Mark(index)) if !g.moved && self.tool == Tool::Balloon => self.start_writing(index),
-            Drag::Move(Item::Mark(index)) | Drag::Grip(Item::Mark(index), _) => {
-                self.keep_cover_on_canvas(index);
-                self.remember(g.before, None);
-            }
-            Drag::Move(Item::Picture(_)) | Drag::Grip(Item::Picture(_), _) => self.remember(g.before, None),
+            Drag::Move(_) | Drag::Grip(..) => self.remember(g.before, None),
             Drag::Area | Drag::AreaGrip(..) | Drag::MoveArea(_) => {
                 let chosen = self.area.filter(|a| g.moved && a.width() >= SMALLEST && a.height() >= SMALLEST);
                 self.area = match self.tool {
@@ -609,23 +617,11 @@ impl Editor {
             }
         };
         if keep {
-            self.keep_cover_on_canvas(index);
             self.doc.settle(&g.before, &[Item::Mark(index)]);
             self.remember(g.before.clone(), None);
         } else {
             self.doc = g.before.clone();
             self.selected = None;
-        }
-    }
-
-    /// Highlights and black-outs are often drawn past the edge. Cut that off,
-    /// or it would cover a picture pasted beside this one later.
-    fn keep_cover_on_canvas(&mut self, index: usize) {
-        let canvas = self.doc.canvas;
-        if let Shape::Highlight { area } | Shape::Redact { area, .. } = &mut self.doc.marks[index].shape
-            && let Some(inside) = area.intersect(&canvas)
-        {
-            *area = inside;
         }
     }
 
@@ -831,21 +827,27 @@ impl Editor {
         self.selected = Some(Item::Mark(self.doc.marks.len() - 1));
     }
 
-    /// Move the selected thing with the arrow keys.
+    /// Move the selected thing with the arrow keys. Presses in a row are
+    /// worked out together, from where it was before the first.
     pub fn nudge(&mut self, dx: i32, dy: i32) {
         let Some(item) = self.selected else { return };
+        self.finish();
+        let last = self.nudged.take().filter(|n| n.item == item && n.after == self.doc);
+        let (start, by) = last.map_or((self.doc.clone(), Point::default()), |n| (n.start, n.by));
+        let by = Point::new(by.x + dx, by.y + dy);
         self.change(Some(Tag::Nudge(item)), |doc| {
-            let before = doc.clone();
+            *doc = start.clone();
             match item {
-                Item::Mark(i) => doc.marks[i].shift(dx, dy),
+                Item::Mark(i) => doc.marks[i].shift(by.x, by.y),
                 Item::Picture(i) if doc.pictures.len() > 1 => {
-                    let to = doc.pictures[i].clip.offset(dx, dy);
+                    let to = doc.pictures[i].clip.offset(by.x, by.y);
                     doc.fit_picture(i, to);
                 }
                 Item::Picture(_) => {}
             }
-            doc.settle(&before, &[item]);
+            doc.settle(&start, &[item]);
         });
+        self.nudged = Some(Nudged { item, start, by, after: self.doc.clone() });
     }
 
     /// Put the selected picture on top of the others, or below them.
@@ -995,6 +997,13 @@ impl Editor {
     pub fn fit_balloons(&mut self, measure: impl FnMut(&str, i32, i32) -> (i32, i32)) {
         let before = self.doc.clone();
         self.doc.fit_balloons(measure);
+        if let Some(w) = &self.writing
+            && let Some(area) = before.marks.get(w.mark).and_then(Mark::area)
+            // One that was put beside the image is meant to be there.
+            && w.before.canvas.contains(area.center())
+        {
+            self.doc.keep_inside(w.mark, w.before.canvas);
+        }
         if self.doc == before {
             return;
         }
@@ -1287,8 +1296,39 @@ mod tests {
         let mut e = editor();
         e.set_tool(Tool::Redact);
         drag(&mut e, at(-40, 250), at(500, 340));
-        assert_eq!(e.selected_mark().and_then(Mark::area), Some(Rect::new(0, 250, 400, 300)));
         assert_eq!(e.doc().canvas, Rect::new(0, 0, 400, 300));
+        e.paste(ImageId(1), 200, 100);
+        assert_eq!(e.doc().marks[0].area(), Some(Rect::new(0, 250, 400, 300)));
+    }
+
+    #[test]
+    fn a_black_out_moved_past_the_edge_is_still_whole_when_it_comes_back() {
+        let mut e = editor();
+        e.set_tool(Tool::Redact);
+        drag(&mut e, at(300, 100), at(380, 140));
+        drag(&mut e, at(340, 120), at(390, 120));
+        drag(&mut e, at(390, 120), at(340, 120));
+        assert_eq!(e.doc().marks[0].area(), Some(Rect::new(300, 100, 380, 140)));
+    }
+
+    #[test]
+    fn nudging_a_picture_over_another_leaves_one_more_black_out_not_thousands() {
+        let mut e = editor();
+        e.paste(ImageId(1), 200, 100);
+        drag(&mut e, at(100, 366), at(150, 150));
+        e.set_tool(Tool::Redact);
+        drag(&mut e, at(110, 120), at(160, 140));
+        e.set_tool(Tool::Select);
+        click(&mut e, 200, 170);
+        assert_eq!(e.selected(), Some(Item::Picture(1)));
+        for _ in 0..40 {
+            e.nudge(1, 0);
+        }
+        let areas: Vec<_> = e.doc().marks.iter().filter_map(Mark::area).collect();
+        let drawn = Rect::new(110, 120, 160, 140);
+        assert_eq!(areas, [drawn, drawn.offset(40, 0)]);
+        e.undo();
+        assert_eq!(e.doc().marks.len(), 1);
     }
 
     #[test]
@@ -1362,6 +1402,26 @@ mod tests {
         assert!(!e.can_undo());
         e.redo();
         assert_eq!(e.doc().marks.len(), 1);
+    }
+
+    #[test]
+    fn a_text_typed_at_the_edge_moves_in_and_one_put_outside_stays_there() {
+        let whole = editor().doc().canvas;
+        let mut e = editor();
+        e.set_tool(Tool::Balloon);
+        drag(&mut e, at(200, 100), at(390, 290));
+        for text in ["a", "a longer text", "a longer text that goes on, past the edge"] {
+            e.write(text);
+            e.fit_balloons(measure);
+            assert_eq!(e.doc().canvas, whole, "{text}");
+        }
+        assert!(whole.encloses(&e.doc().marks[0].area().expect("an area")));
+        let mut e = editor();
+        e.set_tool(Tool::Balloon);
+        drag(&mut e, at(200, 100), at(460, 100));
+        e.write("a longer text");
+        e.fit_balloons(measure);
+        assert!(e.doc().canvas.right > 460, "{:?}", e.doc().canvas);
     }
 
     #[test]

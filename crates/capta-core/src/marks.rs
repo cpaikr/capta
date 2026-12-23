@@ -5,6 +5,7 @@
 
 use crate::capture::{ToolbarView, View};
 use crate::geom::{Point, Rect};
+use crate::image::{Canvas, Image};
 
 /// Opaque, because in frozen mode anything see-through would show the live
 /// screen behind the overlay instead of the frozen picture.
@@ -248,6 +249,28 @@ fn selection_change(old: Option<Rect>, new: Option<Rect>, frame: i32) -> Vec<Rec
     }
 }
 
+/// The icon of the tray and of the editor's window: a crosshair in a frame.
+pub fn icon(size: i32) -> Image {
+    let mut px = vec![0; usize::try_from(size * size).unwrap_or(0)];
+    let line = (size / 16).max(1);
+    if let Some(mut c) = Canvas::new(&mut px, size, size) {
+        let all = c.bounds();
+        c.fill(all.inflate(-line), LOUPE_FRAME);
+        c.outline(all, line * 2, ACCENT);
+        let mid = size / 2;
+        c.fill(
+            Rect::new(mid - line / 2 - size / 5, mid - line / 2, mid + (line + 1) / 2 + size / 5, mid + (line + 1) / 2),
+            ACCENT,
+        );
+        c.fill(
+            Rect::new(mid - line / 2, mid - line / 2 - size / 5, mid + (line + 1) / 2, mid + (line + 1) / 2 + size / 5),
+            ACCENT,
+        );
+    }
+    Image::from_pixels(size, size, px)
+        .unwrap_or_else(|| Image::from_pixels(1, 1, vec![ACCENT]).expect("a 1 x 1 image is valid"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,5 +435,14 @@ mod tests {
         let s = style();
         let m = Marks::layout(&view(-500, 300, None), MONITOR, &s, (100, 16));
         assert_eq!(m.changed(&m, &s), vec![m.loupe.expect("a loupe").bounds]);
+    }
+
+    #[test]
+    fn icon_is_opaque_at_the_edge_and_centre() {
+        let image = icon(16);
+        let at = |x: i32, y: i32| image.pixels()[usize::try_from(y * 16 + x).expect("in range")];
+        assert_eq!(at(0, 0), ACCENT);
+        assert_eq!(at(8, 8), ACCENT);
+        assert_eq!(at(4, 4), LOUPE_FRAME);
     }
 }

@@ -20,8 +20,8 @@ const WHITE: Rgba = Rgba::from_rgb8(0xFF, 0xFF, 0xFF);
 const INK: Rgba = Rgba::from_rgb8(0x20, 0x20, 0x20);
 const CREAM: Rgba = Rgba::from_rgb8(0xFF, 0xF8, 0xE1);
 const BORDER: Rgba = Rgba::from_rgb8(0x8C, 0x8C, 0x8C);
-/// Side of the squares of a pixelated area. Everything in one becomes a
-/// single colour, for the blur too.
+/// Side of the squares of a pixelated area, in pixels of the picture under it.
+/// Everything in one becomes a single colour, for the blur too.
 pub const BLOCK: i32 = 16;
 /// The largest side drawn at once; the drawing library counts in `u16`.
 const SHEET: i32 = 4096;
@@ -43,7 +43,14 @@ struct Blocks {
     /// The document up to the black-out, which decides what is under it.
     under: Document,
     area: Rect,
-    small: Arc<Pixmap>,
+    small: Squares,
+}
+
+/// One pixel for each square, and how large the squares are.
+#[derive(Clone)]
+struct Squares {
+    pixels: Arc<Pixmap>,
+    side: i32,
 }
 
 /// Draws documents. It holds the pixels their pictures refer to.
@@ -51,6 +58,9 @@ pub struct Painter {
     pub fonts: Fonts,
     resources: Resources,
     pictures: HashMap<ImageId, Stored>,
+    /// Cropped images that are shown scaled, cut to what may be seen of them:
+    /// scaling mixes neighbouring pixels, and must not mix in dropped ones.
+    parts: Vec<(ImageId, Rect, Stored)>,
     blocks: Vec<Blocks>,
 }
 
@@ -62,7 +72,13 @@ impl Default for Painter {
 
 impl Painter {
     pub fn new() -> Painter {
-        Painter { fonts: Fonts::new(), resources: Resources::new(), pictures: HashMap::new(), blocks: Vec::new() }
+        Painter {
+            fonts: Fonts::new(),
+            resources: Resources::new(),
+            pictures: HashMap::new(),
+            parts: Vec::new(),
+            blocks: Vec::new(),
+        }
     }
 
     /// Keep `image` for the pictures that show `id`.
@@ -83,6 +99,7 @@ impl Painter {
     /// Forget every picture, for opening another document.
     pub fn clear(&mut self) {
         self.pictures.clear();
+        self.parts.clear();
         self.blocks.clear();
     }
 
@@ -112,9 +129,10 @@ impl Painter {
         let side = |v: i32| u16::try_from(v).expect("callers draw in sheets");
         let (width, height) = (side(area.width()), side(area.height()));
         // What the pixelated areas show is drawn first, on its own.
-        let blocks: HashMap<usize, Arc<Pixmap>> =
+        let blocks: HashMap<usize, Squares> =
             (0..doc.marks.len()).filter_map(|i| Some((i, self.blocks_under(doc, i, area)?))).collect();
 
+        self.parts.retain(|(image, source, _)| doc.pictures.iter().any(|p| p.image == *image && p.source == *source));
         let mut ctx = RenderContext::new(width, height);
         ctx.set_transform(Affine::translate((-f64::from(area.left), -f64::from(area.top))));
         ctx.set_paint(WHITE);
@@ -142,34 +160,59 @@ impl Painter {
 
     fn picture(&mut self, ctx: &mut RenderContext, picture: &Picture, area: Rect) {
         let Some(seen) = picture.clip.intersect(&area) else { return };
-        let Some(stored) = self.pictures.get_mut(&picture.image) else { return };
-        let (w, h) = (f64::from(stored.levels[0].width()), f64::from(stored.levels[0].height()));
-        let place = picture.place;
-        let (sx, sy) = (f64::from(place.width()) / w, f64::from(place.height()) / h);
-        // Halve it first until what is left to do is less than another half,
-        // or thin lines and small text would fall between the pixels.
-        let mut level = 0;
-        while sx.min(sy) * f64::from(1 << (level + 1)) <= 1.0 && level < 8 {
-            level += 1;
-            if stored.levels.len() == level {
-                let half = halved(&stored.levels[level - 1]);
-                stored.levels.push(Arc::new(half));
+        let Picture { image, source, place, .. } = *picture;
+        let origin = |x: i32, y: i32| Affine::translate((f64::from(x), f64::from(y)));
+        if place.width() == source.width() && place.height() == source.height() {
+            let Some(stored) = self.pictures.get(&image) else { return };
+            ctx.set_paint_transform(origin(place.left - source.left, place.top - source.top));
+            ctx.set_paint(image_paint(stored.levels[0].clone(), ImageQuality::Low));
+        } else {
+            let Some(stored) = self.part(image, source) else { return };
+            let (w, h) = (f64::from(stored.levels[0].width()), f64::from(stored.levels[0].height()));
+            let (sx, sy) = (f64::from(place.width()) / w, f64::from(place.height()) / h);
+            // Halve it first until what is left to do is less than another
+            // half, or thin lines and small text would fall between the
+            // pixels.
+            let mut level = 0;
+            while sx.min(sy) * f64::from(1 << (level + 1)) <= 1.0 && level < 8 {
+                level += 1;
+                if stored.levels.len() == level {
+                    let half = halved(&stored.levels[level - 1]);
+                    stored.levels.push(Arc::new(half));
+                }
             }
+            let zoom = f64::from(1 << level);
+            ctx.set_paint_transform(origin(place.left, place.top) * Affine::scale_non_uniform(sx * zoom, sy * zoom));
+            ctx.set_paint(image_paint(stored.levels[level].clone(), ImageQuality::Medium));
         }
-        let zoom = f64::from(1 << level);
-        let exact = place.width() == i32::from(stored.levels[0].width())
-            && place.height() == i32::from(stored.levels[0].height());
-        let quality = if exact { ImageQuality::Low } else { ImageQuality::Medium };
-        ctx.set_paint_transform(
-            Affine::translate((f64::from(place.left), f64::from(place.top)))
-                * Affine::scale_non_uniform(sx * zoom, sy * zoom),
-        );
-        ctx.set_paint(image_paint(stored.levels[level].clone(), quality));
         ctx.fill_rect(&rect(seen));
         ctx.reset_paint_transform();
     }
 
-    fn mark(&mut self, ctx: &mut RenderContext, mark: &Mark, label: Option<&str>, blocks: Option<&Arc<Pixmap>>) {
+    /// The pixels of `source`, a part of a stored image or all of it.
+    fn part(&mut self, image: ImageId, source: Rect) -> Option<&mut Stored> {
+        let whole = &self.pictures.get(&image)?.levels[0];
+        let all = Rect::new(0, 0, i32::from(whole.width()), i32::from(whole.height()));
+        if source == all {
+            return self.pictures.get_mut(&image);
+        }
+        if let Some(i) = self.parts.iter().position(|(id, area, _)| *id == image && *area == source) {
+            return Some(&mut self.parts[i].2);
+        }
+        let count = |v: i32| usize::try_from(v).unwrap_or(0);
+        let side = |v: i32| u16::try_from(v).ok();
+        let cut = source.intersect(&all).filter(|cut| *cut == source)?;
+        let mut pixels = Pixmap::new(side(cut.width())?, side(cut.height())?);
+        let rows = whole.data().chunks_exact(count(all.width())).skip(count(cut.top));
+        for (to, from) in pixels.data_mut().chunks_exact_mut(count(cut.width())).zip(rows) {
+            to.copy_from_slice(&from[count(cut.left)..count(cut.right)]);
+        }
+        pixels.recompute_may_have_transparency();
+        self.parts.push((image, source, Stored { levels: vec![Arc::new(pixels)] }));
+        self.parts.last_mut().map(|(.., stored)| stored)
+    }
+
+    fn mark(&mut self, ctx: &mut RenderContext, mark: &Mark, label: Option<&str>, blocks: Option<&Squares>) {
         let color = rgba(mark.color);
         let size = f64::from(mark.size);
         match &mark.shape {
@@ -199,12 +242,12 @@ impl Painter {
                 // nothing may show through.
                 ctx.set_paint(Rgba::BLACK);
                 ctx.fill_rect(&rect(*area));
-                if let Some(small) = blocks {
+                if let Some(Squares { pixels, side }) = blocks {
                     let quality = if *cover == Cover::Blur { ImageQuality::Medium } else { ImageQuality::Low };
                     ctx.set_paint_transform(
-                        Affine::translate(point(area.top_left()).to_vec2()) * Affine::scale(f64::from(BLOCK)),
+                        Affine::translate(point(area.top_left()).to_vec2()) * Affine::scale(f64::from(*side)),
                     );
-                    ctx.set_paint(image_paint(small.clone(), quality));
+                    ctx.set_paint(image_paint(pixels.clone(), quality));
                     ctx.fill_rect(&rect(*area));
                     ctx.reset_paint_transform();
                 }
@@ -305,7 +348,7 @@ impl Painter {
 
     /// The squares for the pixelated or blurred black-out at `index`, if it is
     /// one and shows in `area`.
-    fn blocks_under(&mut self, doc: &Document, index: usize, area: Rect) -> Option<Arc<Pixmap>> {
+    fn blocks_under(&mut self, doc: &Document, index: usize, area: Rect) -> Option<Squares> {
         let Shape::Redact { area: covered, cover: Cover::Pixelate | Cover::Blur } = doc.marks[index].shape else {
             return None;
         };
@@ -315,7 +358,8 @@ impl Painter {
         if let Some(kept) = self.blocks.iter().find(|b| b.area == covered && b.under == under) {
             return Some(kept.small.clone());
         }
-        let small = Arc::new(self.average(&under, covered));
+        let side = square_side(doc, covered);
+        let small = Squares { pixels: Arc::new(self.average(&under, covered, side)), side };
         if self.blocks.len() >= KEPT_BLOCKS {
             self.blocks.remove(0);
         }
@@ -324,14 +368,14 @@ impl Painter {
     }
 
     /// The average colour of each square of `area`.
-    fn average(&mut self, doc: &Document, area: Rect) -> Pixmap {
-        let blocks = |v: i32| u16::try_from((v + BLOCK - 1) / BLOCK).unwrap_or(u16::MAX);
+    fn average(&mut self, doc: &Document, area: Rect, side: i32) -> Pixmap {
+        let blocks = |v: i32| u16::try_from((v + side - 1) / side).unwrap_or(u16::MAX);
         let (columns, rows) = (blocks(area.width()), blocks(area.height()));
         let mut small = Pixmap::new(columns, rows);
         // A sheet holds whole squares, so none is split between two.
-        for sheet in sheets(area, SHEET / BLOCK * BLOCK) {
+        for sheet in sheets(area, SHEET / side * side) {
             let pixels = self.paint(doc, sheet);
-            for block in sheets(Rect::at(Point::default(), sheet.width(), sheet.height()), BLOCK) {
+            for block in sheets(Rect::at(Point::default(), sheet.width(), sheet.height()), side) {
                 let mut sum = [0_u32; 3];
                 let mut count = 0;
                 for y in block.top..block.bottom {
@@ -344,7 +388,7 @@ impl Painter {
                     }
                 }
                 let [r, g, b] = sum.map(|total| u8::try_from(total / count).unwrap_or(u8::MAX));
-                let at = |v: i32| u16::try_from(v / BLOCK).unwrap_or(0);
+                let at = |v: i32| u16::try_from(v / side).unwrap_or(0);
                 small.set_pixel(
                     at(sheet.left - area.left + block.left),
                     at(sheet.top - area.top + block.top),
@@ -355,6 +399,20 @@ impl Painter {
         small.set_may_have_transparency(false);
         small
     }
+}
+
+/// The size of the squares over `area`. An enlarged picture has fewer pixels
+/// in the same space, so it needs larger ones to hide as much.
+fn square_side(doc: &Document, area: Rect) -> i32 {
+    let scale = |(shown, own): (i32, i32)| f64::from(shown) / f64::from(own.max(1));
+    let largest = doc
+        .pictures
+        .iter()
+        .filter(|p| p.clip.intersect(&area).is_some())
+        .flat_map(|p| [(p.place.width(), p.source.width()), (p.place.height(), p.source.height())])
+        .map(scale)
+        .fold(1.0, f64::max);
+    capta_core::edit::round((f64::from(BLOCK) * largest).ceil()).min(SHEET / 4)
 }
 
 /// `area` in pieces of at most `side` by `side` pixels.
@@ -538,7 +596,7 @@ fn tear(area: Rect, axis: Axis) -> [BezPath; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use capta_core::edit::{Look, Looks, RED, YELLOW};
+    use capta_core::edit::{Editor, Look, Looks, Pointer, RED, YELLOW};
 
     /// Every pixel different from its neighbours, so a shift would show.
     fn noise(width: i32, height: i32) -> Image {
@@ -555,7 +613,12 @@ mod tests {
     }
 
     fn picture(id: u32, place: Rect) -> Picture {
-        Picture { image: ImageId(id), place, clip: place }
+        Picture { image: ImageId(id), source: Rect::new(0, 0, place.width(), place.height()), place, clip: place }
+    }
+
+    /// Whether red is mixed into any pixel of a grey image.
+    fn has_red(image: &Image) -> bool {
+        image.pixels().iter().any(|p| (p >> 16 & 0xFF) > (p & 0xFF))
     }
 
     fn document(pictures: Vec<Picture>, marks: Vec<Mark>) -> Document {
@@ -746,12 +809,69 @@ mod tests {
         let lines = |i: i32| if i % 400 % 8 == 0 { 0xFF00_0000 } else { 0xFFFF_FFFF };
         let image = Image::from_pixels(400, 80, (0..32_000).map(lines).collect()).expect("sizes match");
         let mut p = painter(&[(0, &image)]);
-        let doc = document(vec![picture(0, Rect::new(0, 0, 100, 20))], Vec::new());
+        let shown = Picture { source: Rect::new(0, 0, 400, 80), ..picture(0, Rect::new(0, 0, 100, 20)) };
+        let doc = document(vec![shown], Vec::new());
         let out = p.flatten(&doc, doc.canvas).expect("an image");
         let row: Vec<u32> = (0..100).map(|x| pixel(&out, x, 10) & 0xFF).collect();
         let mean = row.iter().sum::<u32>() / 100;
         assert!((215..=230).contains(&mean), "an eighth is black: {mean}");
         assert!(row.chunks(2).skip(1).take(48).all(|pair| pair.iter().any(|v| *v < 235)), "every line shows: {row:?}");
+    }
+
+    #[test]
+    fn scaling_never_mixes_in_what_was_cropped_away() {
+        // Red all around a white middle, which is all that is left of it.
+        let middle = Rect::new(33, 21, 97, 74);
+        let color = |i: i32| if middle.contains(Point::new(i % 130, i / 130)) { 0xFFFF_FFFF } else { 0xFFFF_0000 };
+        let image = Image::from_pixels(130, 100, (0..130 * 100).map(color).collect()).expect("sizes match");
+        let mut painter = painter(&[(0, &image)]);
+        for (width, height) in [(64, 53), (32, 26), (23, 19), (7, 5), (131, 110), (400, 331)] {
+            let place = Rect::at(Point::new(10, 10), width, height);
+            let shown = Picture { image: ImageId(0), source: middle, place, clip: place };
+            let doc = document(vec![shown], vec![]);
+            let flat = painter.flatten(&doc, doc.canvas).expect("pixels");
+            assert!(!has_red(&flat), "at {width} x {height}");
+        }
+    }
+
+    #[test]
+    fn enlarging_a_picture_shows_nothing_beside_its_black_out() {
+        // The black-out ends exactly where the red does.
+        let secret = Rect::new(20, 10, 60, 30);
+        let color = |i: i32| if secret.contains(Point::new(i % 100, i / 100)) { 0xFFFF_0000 } else { 0xFFFF_FFFF };
+        let image = Image::from_pixels(100, 80, (0..100 * 80).map(color).collect()).expect("sizes match");
+        let mut painter = painter(&[(0, &image)]);
+        for to in [37, 61, 133, 250, 600, 1400] {
+            let mut doc = Document::new();
+            doc.add_picture(ImageId(0), 100, 80);
+            doc.marks.push(mark(Shape::Redact { area: secret, cover: Cover::Black }, Looks::default().outline));
+            let mut editor = Editor::new(doc, Looks::default());
+            let at = |x, y| Pointer { at: Point::new(x, y), reach: 3, shift: true };
+            for (press, release) in [((90, 70), (90, 70)), ((100, 80), (to, to * 4 / 5))] {
+                editor.press(at(press.0, press.1));
+                editor.release(at(release.0, release.1));
+            }
+            let doc = editor.doc();
+            assert!((doc.canvas.width() - to).abs() <= 1, "scaled to {:?}", doc.canvas);
+            let flat = painter.flatten(doc, doc.canvas).expect("pixels");
+            assert!(!has_red(&flat), "at {to}");
+        }
+    }
+
+    #[test]
+    fn a_pixelated_area_hides_as_much_when_its_picture_is_enlarged() {
+        // Stripes four pixels wide, which 16-pixel squares turn to grey.
+        let color = |i: i32| if i % 64 / 4 % 2 == 0 { 0xFF00_0000 } else { 0xFFFF_FFFF };
+        let image = Image::from_pixels(64, 64, (0..64 * 64).map(color).collect()).expect("sizes match");
+        let mut painter = painter(&[(0, &image)]);
+        for scale in [1, 2, 5] {
+            let place = Rect::new(0, 0, 64 * scale, 64 * scale);
+            let shown = Picture { source: Rect::new(0, 0, 64, 64), ..picture(0, place) };
+            let cover = Shape::Redact { area: place, cover: Cover::Pixelate };
+            let doc = document(vec![shown], vec![mark(cover, Looks::default().outline)]);
+            let flat = painter.flatten(&doc, doc.canvas).expect("pixels");
+            assert!(flat.pixels().iter().all(|p| (110..146).contains(&(p & 0xFF))), "at {scale} times the size");
+        }
     }
 
     #[test]

@@ -40,10 +40,14 @@ pub struct Color(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Picture {
     pub image: ImageId,
-    /// Where the whole image lies, including any part trimmed away. A size
-    /// other than the image's own means it is shown scaled.
+    /// The part of the image that can be shown, in its own pixels. Cropping
+    /// and cutting out narrow it, and nothing ever widens it.
+    pub source: Rect,
+    /// Where `source` lies, including any part trimmed away. A size other than
+    /// that of `source` means it is shown scaled.
     pub place: Rect,
-    /// The part that is visible, inside `place`.
+    /// The part that is visible, inside `place`. Trimming narrows it, and it
+    /// can be widened again.
     pub clip: Rect,
 }
 
@@ -140,19 +144,54 @@ pub struct Document {
 }
 
 impl Picture {
-    /// `rect` of the finished image after the picture's visible part moves or
-    /// scales from `from` to `to`.
-    fn mapped(rect: Rect, from: Rect, to: Rect) -> Rect {
-        let a = map(rect.top_left(), from, to);
-        let b = map(Point::new(rect.right, rect.bottom), from, to);
-        Rect::new(a.x, a.y, b.x, b.y)
-    }
-
     /// Move and scale the picture so its visible part fills `to`.
     #[must_use]
     pub fn fitted(&self, to: Rect) -> Picture {
-        Picture { image: self.image, place: Picture::mapped(self.place, self.clip, to), clip: to }
+        Picture { place: mapped(self.place, self.clip, to), clip: to, ..*self }
     }
+
+    /// Give up what lies outside `area` for good. `None` if nothing visible
+    /// is left.
+    fn cut_to(&self, area: Rect) -> Option<Picture> {
+        let clip = self.clip.intersect(&area)?;
+        let inner = self.place.intersect(&area)?;
+        // Whole pixels of the image: one that shows in part is kept.
+        let axis = |from: i32, to: i32, place: (i32, i32), source: (i32, i32)| {
+            let (shown, own) = (i64::from(place.1 - place.0), i64::from(source.1 - source.0));
+            let first = (i64::from(from - place.0) * own).div_euclid(shown);
+            let last = -(-i64::from(to - place.0) * own).div_euclid(shown);
+            let back = |v: i64| place.0 + narrow((v * shown + own / 2).div_euclid(own));
+            ((source.0 + narrow(first), source.0 + narrow(last)), (back(first), back(last)))
+        };
+        let (p, s) = (self.place, self.source);
+        let (across, wide) = axis(inner.left, inner.right, (p.left, p.right), (s.left, s.right));
+        let (down, high) = axis(inner.top, inner.bottom, (p.top, p.bottom), (s.top, s.bottom));
+        Some(Picture {
+            image: self.image,
+            source: Rect::new(across.0, down.0, across.1, down.1),
+            place: Rect::new(wide.0, high.0, wide.1, high.1),
+            clip,
+        })
+    }
+}
+
+fn narrow(v: i64) -> i32 {
+    i32::try_from(v).unwrap_or(if v < 0 { i32::MIN / 2 } else { i32::MAX / 2 })
+}
+
+/// Where `rect` lands when `from` is moved and scaled onto `to`.
+fn mapped(rect: Rect, from: Rect, to: Rect) -> Rect {
+    let a = map(rect.top_left(), from, to);
+    let b = map(Point::new(rect.right, rect.bottom), from, to);
+    Rect::new(a.x, a.y, b.x, b.y)
+}
+
+/// How far a black-out must reach past what it hides after `from` was scaled
+/// onto `to`: a pixel for rounding, and as far as the first pixel beside it is
+/// smeared when a picture is enlarged.
+fn seam(from: Rect, to: Rect) -> i32 {
+    let grown = |from: i32, to: i32| if from == to { 0 } else { 1 + (to / from.max(1) + 1) / 2 };
+    grown(from.width(), to.width()).max(grown(from.height(), to.height()))
 }
 
 /// Where `p` lands when `from` is moved and scaled onto `to`.
@@ -209,6 +248,23 @@ impl Mark {
         }
     }
 
+    /// What a black-out covers, and how.
+    const fn hiding(&self) -> Option<(Rect, Cover)> {
+        match self.shape {
+            Shape::Redact { area, cover } => Some((area, cover)),
+            _ => None,
+        }
+    }
+
+    /// Where the mark shows words that a black-out may be there to hide.
+    fn words(&self) -> Option<Rect> {
+        match &self.shape {
+            Shape::Balloon { area, .. } => Some(*area),
+            Shape::Sticker { .. } => self.extent(),
+            _ => None,
+        }
+    }
+
     pub fn shift(&mut self, dx: i32, dy: i32) {
         let point = |p: &mut Point| *p = Point::new(p.x + dx, p.y + dy);
         match &mut self.shape {
@@ -232,7 +288,7 @@ impl Mark {
     /// Follow a picture whose visible part goes from `from` to `to`, if the
     /// mark lies on it according to `on`. Each end of an arrow or balloon
     /// follows what it is on. Rectangles scale with the picture; stickers and
-    /// text keep their size. Black-outs are split instead, see `move_cover`.
+    /// text keep their size. Black-outs have rules of their own, see `keep_hidden`.
     fn follow(&mut self, from: Rect, to: Rect, on: impl Fn(Point) -> Option<bool>) {
         let moved = |p: Point| map(p, from, to);
         // Whether each of two ends moves. One that lies on no picture goes
@@ -246,7 +302,7 @@ impl Mark {
         match &mut self.shape {
             Shape::Box { area } | Shape::Highlight { area } | Shape::Tear { area, .. } => {
                 if on(area.center()) == Some(true) {
-                    *area = Picture::mapped(*area, from, to);
+                    *area = mapped(*area, from, to);
                 }
             }
             Shape::Arrow { from: tail, to: head } => {
@@ -359,64 +415,177 @@ impl Document {
         let at = if self.canvas.is_empty() {
             Point::default()
         } else {
-            Point::new(self.canvas.left, self.canvas.bottom + GAP)
+            Point::new(self.canvas.left, self.trim_covers().max(self.canvas.bottom) + GAP)
         };
         let place = Rect::at(at, width, height);
-        self.pictures.push(Picture { image, place, clip: place });
+        self.pictures.push(Picture { image, source: Rect::new(0, 0, width, height), place, clip: place });
         let index = self.pictures.len() - 1;
         self.settle(&before, &[Item::Picture(index)]);
         index
     }
 
+    /// Cut off highlights and black-outs at the edge of the canvas, so they
+    /// do not colour what is added beside it. Returns how far down the ones
+    /// reach that still hide something out there.
+    fn trim_covers(&mut self) -> i32 {
+        let (before, canvas) = (self.clone(), self.canvas);
+        let origins = self.keep_marks(|m| match &mut m.shape {
+            Shape::Highlight { area } | Shape::Redact { area, .. } => {
+                area.intersect(&canvas).map(|inside| *area = inside).is_some()
+            }
+            _ => true,
+        });
+        let still: Vec<_> = self.pictures.iter().enumerate().map(|(i, p)| Moved::nowhere(i, i, p.clip)).collect();
+        self.keep_hidden(&before, &origins, &still);
+        self.marks.iter().filter_map(Mark::hiding).map(|(area, _)| area.bottom).max().unwrap_or(canvas.bottom)
+    }
+
+    /// Drop the marks that `keep`, which may change them, says no to. Returns
+    /// where the others were before.
+    fn keep_marks(&mut self, mut keep: impl FnMut(&mut Mark) -> bool) -> Vec<usize> {
+        let mut origins = Vec::with_capacity(self.marks.len());
+        let mut index = 0;
+        self.marks.retain_mut(|m| {
+            let kept = keep(m);
+            if kept {
+                origins.push(index);
+            }
+            index += 1;
+            kept
+        });
+        origins
+    }
+
     /// Move or scale a picture so its visible part fills `to`. What is marked
     /// on it goes with it, so a black-out stays over what it hides.
     pub(super) fn fit_picture(&mut self, index: usize, to: Rect) {
+        let before = self.clone();
         let from = self.pictures[index].clip;
-        let mut marks = Vec::with_capacity(self.marks.len());
-        for mut mark in std::mem::take(&mut self.marks) {
+        self.pictures[index] = self.pictures[index].fitted(to);
+        self.marks.clear();
+        let mut origins = Vec::with_capacity(before.marks.len());
+        for (origin, mark) in before.marks.iter().enumerate() {
             if let Shape::Redact { area, cover } = mark.shape {
-                let covers = self.move_cover(area, index, to).into_iter();
-                marks.extend(covers.map(|area| Mark { shape: Shape::Redact { area, cover }, ..mark.clone() }));
+                for area in before.move_cover(area, index, to) {
+                    self.marks.push(Mark { shape: Shape::Redact { area, cover }, ..mark.clone() });
+                    origins.push(origin);
+                }
             } else {
-                mark.follow(from, to, |p| self.picture_at(p).map(|i| i == index));
-                marks.push(mark);
+                let mut mark = mark.clone();
+                mark.follow(from, to, |p| before.picture_at(p).map(|i| i == index));
+                self.marks.push(mark);
+                origins.push(origin);
             }
         }
-        self.marks = marks;
-        self.pictures[index] = self.pictures[index].fitted(to);
+        let went = |(i, p): (usize, &Picture)| {
+            if i == index { Moved { before: i, after: i, from, to } } else { Moved::nowhere(i, i, p.clip) }
+        };
+        let moves: Vec<_> = before.pictures.iter().enumerate().map(went).collect();
+        self.keep_hidden(&before, &origins, &moves);
     }
 
-    /// What a black-out of `area` becomes when a picture goes to `to`: the
-    /// part over the picture moves along and the rest stays.
+    /// What a black-out of `area` becomes when a picture goes to `to`. One
+    /// that is on this picture alone goes along. Of one that others lie under
+    /// too, what they need stays; `keep_hidden` adds what has moved.
     fn move_cover(&self, area: Rect, picture: usize, to: Rect) -> Vec<Rect> {
-        let from = self.pictures[picture].clip;
-        let Some(over) = area.intersect(&from) else { return vec![area] };
-        let shared = self.pictures.iter().enumerate().any(|(i, p)| i != picture && p.clip.intersect(&over).is_some());
-        // Where pictures overlap, both keep the cover: too much black is
-        // better than too little.
-        let mut covers = if shared { vec![area] } else { area.subtract(&from) };
-        let scaled = from.width() != to.width() || from.height() != to.height();
-        // Rounding must never uncover a row of pixels.
-        covers.push(Picture::mapped(over, from, to).inflate(i32::from(scaled)));
-        covers
+        let Picture { place, clip, .. } = self.pictures[picture];
+        let Some(over) = area.intersect(&place) else { return vec![area] };
+        let others = || self.pictures.iter().enumerate().filter(|(i, _)| *i != picture).map(|(_, p)| p.place);
+        if others().any(|p| p.intersect(&over).is_some()) {
+            vec![area]
+        } else if others().any(|p| p.intersect(&area).is_some()) {
+            area.subtract(&place)
+        } else {
+            vec![mapped(area, clip, to).inflate(seam(clip, to))]
+        }
+    }
+
+    /// Make sure that what the black-outs of `before` hid is still hidden: the
+    /// parts of pictures, trimmed ones included, and the words in balloons and
+    /// stickers under them. Everything that moves pictures ends with this.
+    /// `origins` has the place in `before` of each mark, and `moves` says
+    /// where the pictures went.
+    fn keep_hidden(&mut self, before: &Document, origins: &[usize], moves: &[Moved]) {
+        let words: Vec<_> = self.marks.iter().zip(origins).map(|(m, o)| (*o, m.words())).collect();
+        let mut added = 0;
+        for (index, mark) in before.marks.iter().enumerate() {
+            let Some((area, cover)) = mark.hiding() else { continue };
+            let mut needed = Vec::new();
+            for m in moves {
+                if let Some(over) = area.intersect(&before.pictures[m.before].place) {
+                    let reach = seam(m.from, m.to);
+                    let now = mapped(over, m.from, m.to).inflate(reach);
+                    needed.extend(now.intersect(&self.pictures[m.after].place.inflate(reach)));
+                }
+            }
+            for (origin, new) in &words {
+                // Something drawn over the black-out was never hidden.
+                if *origin < index
+                    && let (Some(old), Some(new)) = (before.marks[*origin].words(), new)
+                    && let Some(over) = area.intersect(&old)
+                {
+                    needed.extend(over.offset(new.left - old.left, new.top - old.top).intersect(new));
+                }
+            }
+            // Right above where the old one was, below what was drawn later.
+            let at = origins.iter().filter(|o| **o <= index).count() + added;
+            for area in needed {
+                added += usize::from(self.hide(area, cover, mark, at));
+            }
+        }
+    }
+
+    /// Cover `area`, as far as it is not covered yet. Returns whether that
+    /// took another black-out.
+    fn hide(&mut self, area: Rect, cover: Cover, like: &Mark, at: usize) -> bool {
+        let as_good = |c: Cover| c == cover || c == Cover::Black;
+        let mut open = vec![area];
+        for (covered, _) in self.marks.iter().filter_map(Mark::hiding).filter(|(_, c)| as_good(*c)) {
+            open = open.iter().flat_map(|o| o.subtract(&covered)).collect();
+        }
+        if open.is_empty() {
+            return false;
+        }
+        // Off by a little, from rounding: widen that one instead.
+        for mark in &mut self.marks {
+            if let Shape::Redact { area: covered, cover: c } = &mut mark.shape
+                && *c == cover
+                && covered.inflate(3).encloses(&area)
+            {
+                *covered = covered.union(&area);
+                return false;
+            }
+        }
+        self.marks.insert(at.min(self.marks.len()), Mark { shape: Shape::Redact { area, cover }, ..like.clone() });
+        true
     }
 
     pub fn picture_at(&self, at: Point) -> Option<usize> {
         self.pictures.iter().rposition(|p| p.clip.contains(at))
     }
 
-    /// Keep only `area`. What lies outside is dropped, not hidden, so pasting
-    /// something there later cannot bring it back.
+    /// Keep only `area`. What lies outside is dropped, not hidden, so neither
+    /// pasting something there later nor pulling out a picture's edge can
+    /// bring it back.
     pub(super) fn crop(&mut self, area: Rect) {
         let Some(area) = self.canvas.intersect(&area) else { return };
+        let before = self.clone();
         self.canvas = area;
-        self.pictures.retain_mut(|p| p.clip.intersect(&area).map(|clip| p.clip = clip).is_some());
-        self.marks.retain_mut(|m| match &mut m.shape {
+        self.pictures.clear();
+        let mut moves = Vec::new();
+        for (i, p) in before.pictures.iter().enumerate() {
+            if let Some(rest) = p.cut_to(area) {
+                moves.push(Moved::nowhere(i, self.pictures.len(), p.clip));
+                self.pictures.push(rest);
+            }
+        }
+        let origins = self.keep_marks(|m| match &mut m.shape {
             Shape::Highlight { area: a } | Shape::Redact { area: a, .. } | Shape::Tear { area: a, .. } => {
                 a.intersect(&area).map(|inside| *a = inside).is_some()
             }
             _ => m.bounds().intersect(&area).is_some(),
         });
+        self.keep_hidden(&before, &origins, &moves);
     }
 
     /// Take out the rows or columns from `from` to `to` and close the gap,
@@ -436,19 +605,27 @@ impl Document {
         let seam = if tear && from > low && to < high { TEAR } else { 0 };
         let cut = Cut { axis, from, to, close: to - from - seam };
 
-        let mut pictures = Vec::with_capacity(self.pictures.len() + 1);
-        for p in &self.pictures {
-            for (side, shift) in [(cut.before(p.clip), 0), (cut.after(p.clip), cut.close)] {
+        let before = self.clone();
+        self.pictures.clear();
+        let mut moves = Vec::new();
+        for (i, p) in before.pictures.iter().enumerate() {
+            for (side, shift) in [(cut.before(p.place), 0), (cut.after(p.place), cut.close)] {
                 if side.is_empty() {
                     continue;
                 }
+                let Some(rest) = p.cut_to(side) else { continue };
                 let (dx, dy) = cut.along(-shift);
-                pictures.push(Picture { image: p.image, place: p.place.offset(dx, dy), clip: side.offset(dx, dy) });
+                moves.push(Moved { before: i, after: self.pictures.len(), from: side, to: side.offset(dx, dy) });
+                self.pictures.push(Picture {
+                    place: rest.place.offset(dx, dy),
+                    clip: rest.clip.offset(dx, dy),
+                    ..rest
+                });
             }
         }
-        self.pictures = pictures;
-        self.marks.retain_mut(|m| cut.apply(m));
+        let origins = self.keep_marks(|m| cut.apply(m));
         self.canvas = cut.rect(c);
+        self.keep_hidden(&before, &origins, &moves);
         if seam > 0 {
             let area = match axis {
                 Axis::Rows => Rect::new(c.left, from, c.right, from + seam),
@@ -470,6 +647,36 @@ impl Document {
             let width = line.unwrap_or(w.max(size)) + 2 * PADDING;
             *area = resized(*area, *tip, width, h + 2 * PADDING);
         }
+    }
+
+    /// Slide a balloon back inside `canvas` where it has grown past the edge
+    /// and there is room. Typing a longer text then does not widen the image.
+    pub(super) fn keep_inside(&mut self, mark: usize, canvas: Rect) {
+        let Some(Mark { shape: Shape::Balloon { area, .. }, .. }) = self.marks.get_mut(mark) else { return };
+        let room = canvas.inflate(-MARGIN);
+        let back = |low: i32, high: i32, min: i32, max: i32| {
+            if high - low > max - min { 0 } else { (max - high).min(0) + (min - low).max(0) }
+        };
+        let dx = back(area.left, area.right, room.left, room.right);
+        let dy = back(area.top, area.bottom, room.top, room.bottom);
+        *area = area.offset(dx, dy);
+    }
+}
+
+/// Where a picture went: `from` became `to`, and the rest of it moved and
+/// scaled along.
+#[derive(Clone, Copy)]
+struct Moved {
+    /// Its place in the list before and after.
+    before: usize,
+    after: usize,
+    from: Rect,
+    to: Rect,
+}
+
+impl Moved {
+    const fn nowhere(before: usize, after: usize, clip: Rect) -> Moved {
+        Moved { before, after, from: clip, to: clip }
     }
 }
 
@@ -715,6 +922,7 @@ mod tests {
         let mut d = one();
         d.pictures.push(Picture {
             image: ImageId(1),
+            source: Rect::new(0, 0, 400, 300),
             place: Rect::new(400, 0, 800, 300),
             clip: Rect::new(400, 0, 800, 300),
         });
@@ -730,6 +938,7 @@ mod tests {
         let mut d = one();
         d.pictures.push(Picture {
             image: ImageId(1),
+            source: Rect::new(0, 0, 100, 100),
             place: Rect::new(100, 100, 200, 200),
             clip: Rect::new(100, 100, 200, 200),
         });
@@ -769,7 +978,7 @@ mod tests {
         d.crop(Rect::new(-50, -50, 300, 230));
         assert_eq!(d.canvas, Rect::new(0, 0, 300, 230));
         assert_eq!(d.pictures[0].clip, d.canvas);
-        assert_eq!(d.pictures[0].place, Rect::new(0, 0, 400, 300), "the pixels stay where they were");
+        assert_eq!((d.pictures[0].place, d.pictures[0].source), (d.canvas, d.canvas), "nothing is left to pull out");
         assert_eq!(d.marks, [redact(Rect::new(0, 200, 300, 230))]);
         // The space below is free again: nothing old shows beside a new picture.
         let pasted = d.add_picture(ImageId(1), 300, 50);
@@ -805,7 +1014,8 @@ mod tests {
         assert_eq!(d.canvas, Rect::new(0, 0, 400, 214));
         let clips: Vec<_> = d.pictures.iter().map(|p| p.clip).collect();
         assert_eq!(clips, [Rect::new(0, 0, 400, 100), Rect::new(0, 114, 400, 214)]);
-        assert_eq!(d.pictures[1].place, Rect::new(0, -86, 400, 214), "row 200 of the image is now at 114");
+        assert_eq!(d.pictures[1].place, clips[1]);
+        assert_eq!(d.pictures[1].source, Rect::new(0, 200, 400, 300), "row 200 of the image is now at 114");
         assert_eq!(
             d.marks,
             [
@@ -855,6 +1065,146 @@ mod tests {
             areas,
             [Rect::new(200, 200, 324, 280), Rect::new(136, 160, 260, 240), Rect::new(200, 200, 374, 280)]
         );
+    }
+
+    #[test]
+    fn what_was_cropped_or_cut_out_cannot_be_pulled_out_again() {
+        let mut d = one();
+        d.marks = vec![redact(Rect::new(320, 40, 380, 60))];
+        d.crop(Rect::new(0, 0, 300, 300));
+        assert_eq!(d.pictures[0].place, d.pictures[0].clip);
+        let mut d = one();
+        d.cut_out(Axis::Rows, 100, 200, false);
+        assert!(d.pictures.iter().all(|p| p.place == p.clip));
+        // At another scale, a pixel that shows in part is kept whole.
+        let mut d = one();
+        d.fit_picture(0, Rect::new(0, 0, 1000, 750));
+        d.canvas = d.pictures[0].clip;
+        d.crop(Rect::new(101, 0, 1000, 750));
+        assert_eq!(d.pictures[0].source, Rect::new(40, 0, 400, 300));
+        assert_eq!((d.pictures[0].place.left, d.pictures[0].clip.left), (100, 101));
+    }
+
+    #[test]
+    fn words_under_a_black_out_stay_hidden_when_their_picture_changes() {
+        let note = |area, tip| {
+            let shape = Shape::Balloon { area, tip, text: "1,234".into(), line: None };
+            Mark { shape, color: RED, size: 16 }
+        };
+        let area = Rect::new(200, 100, 300, 140);
+        let mut d = one();
+        d.add_picture(ImageId(1), 400, 300);
+        d.marks = vec![note(area, None), redact(area), note(Rect::new(210, 105, 260, 135), None)];
+        let covered = |d: &Document| {
+            let words = d.marks[0].area().expect("the first note");
+            let mut open = vec![words];
+            for (c, _) in d.marks[1..].iter().filter_map(Mark::hiding) {
+                open = open.iter().flat_map(|o| o.subtract(&c)).collect();
+            }
+            open.is_empty()
+        };
+        let mut smaller = d.clone();
+        smaller.fit_picture(0, Rect::new(0, 0, 200, 150));
+        assert!(covered(&smaller), "text keeps its size where the picture shrinks: {:?}", smaller.marks);
+        let last = smaller.marks.last().expect("the second note");
+        assert!(matches!(last.shape, Shape::Balloon { .. }), "what was written on the black stays above it");
+        let mut cropped = d.clone();
+        cropped.crop(Rect::new(0, 0, 250, 300));
+        cropped.add_picture(ImageId(2), 100, 100);
+        assert!(covered(&cropped), "{:?}", cropped.marks);
+        // A note beside the picture that is taken out while its tip stays.
+        d.marks = vec![note(area, Some(Point::new(20, 20))), redact(area)];
+        d.cut_out(Axis::Rows, 90, 150, false);
+        assert!(covered(&d), "{:?}", d.marks);
+    }
+
+    /// Hides random spots, then moves, scales, trims, crops, cuts and pastes
+    /// at random, and checks that no spot ever shows again.
+    #[test]
+    fn nothing_hidden_ever_comes_back() {
+        let mut state = 7_u64;
+        let mut random = move |below: i32| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            i32::try_from((state >> 33) % u64::try_from(below.max(1)).expect("positive")).expect("small")
+        };
+        // Where the middle of an image's pixel is, on every picture it is on.
+        let shown = |d: &Document, image: ImageId, at: Point| -> Vec<(f64, f64)> {
+            let axis = |v: i32, s: (i32, i32), p: (i32, i32)| {
+                f64::from(p.0) + (f64::from(v - s.0) + 0.5) * f64::from(p.1 - p.0) / f64::from(s.1 - s.0)
+            };
+            let on = d.pictures.iter().filter(|p| p.image == image && p.source.contains(at));
+            on.map(|p| {
+                let (s, r) = (p.source, p.place);
+                (axis(at.x, (s.left, s.right), (r.left, r.right)), axis(at.y, (s.top, s.bottom), (r.top, r.bottom)))
+            })
+            .collect()
+        };
+        let within = |r: Rect, (x, y): (f64, f64)| {
+            x >= f64::from(r.left) && x <= f64::from(r.right) && y >= f64::from(r.top) && y <= f64::from(r.bottom)
+        };
+        for run in 0..3000 {
+            let mut d = one();
+            d.add_picture(ImageId(1), 300, 200);
+            let mut hidden: Vec<(ImageId, Point)> = Vec::new();
+            for step in 0..8 {
+                let c = d.canvas;
+                let mut part = |least: i32| {
+                    let (w, h) = (least + random(c.width() / 2), least + random(c.height() / 2));
+                    Rect::at(Point::new(c.left + random(c.width()), c.top + random(c.height())), w, h)
+                };
+                let area = part(12);
+                let what = random(9);
+                let sizes = [(400, 300), (300, 200)];
+                match what {
+                    0..=2 => {
+                        d.marks.push(redact(area));
+                        for (id, (w, h)) in (0..).map(ImageId).zip(sizes) {
+                            let spots = (0..60).map(|_| (id, Point::new(random(w), random(h))));
+                            let spots: Vec<_> = spots.collect();
+                            hidden.extend(spots.into_iter().filter(|(id, at)| {
+                                let places = shown(&d, *id, *at);
+                                !places.is_empty() && places.iter().all(|p| within(area.inflate(-1), *p))
+                            }));
+                        }
+                    }
+                    3 | 4 if !d.pictures.is_empty() => {
+                        let i = usize::try_from(random(100)).expect("small") % d.pictures.len();
+                        let clip = d.pictures[i].clip;
+                        let percent = [100, 100, 37, 63, 140, 290][usize::try_from(random(6)).expect("small")];
+                        let size = |v: i32| (v * percent / 100).clamp(8, 3000);
+                        let to = Point::new(area.left - 40, area.top - 40);
+                        d.fit_picture(i, Rect::at(to, size(clip.width()), size(clip.height())));
+                        let before = d.clone();
+                        d.settle(&before, &[Item::Picture(i)]);
+                    }
+                    5 if !d.pictures.is_empty() => {
+                        // Trim it, or pull it out as far as it goes.
+                        let i = usize::try_from(random(100)).expect("small") % d.pictures.len();
+                        let place = d.pictures[i].place;
+                        d.pictures[i].clip = place.intersect(&area).filter(|_| random(2) == 0).unwrap_or(place);
+                    }
+                    6 => {
+                        d.crop(area);
+                    }
+                    7 => {
+                        let axis = if random(2) == 0 { Axis::Rows } else { Axis::Columns };
+                        let (from, to) =
+                            if axis == Axis::Rows { (area.top, area.bottom) } else { (area.left, area.right) };
+                        d.cut_out(axis, from, to, random(2) == 0);
+                    }
+                    _ => {
+                        d.add_picture(ImageId(9), 50, 50);
+                    }
+                }
+                for (id, at) in &hidden {
+                    for spot in shown(&d, *id, *at) {
+                        let covered = d.marks.iter().filter_map(Mark::hiding).any(|(a, _)| within(a, spot));
+                        assert!(covered, "run {run}, step {step}, action {what}: {id:?} {at:?} shows at {spot:?}");
+                    }
+                }
+                assert!(d.marks.len() < 60, "run {run}: {} marks", d.marks.len());
+            }
+        }
     }
 
     #[test]
