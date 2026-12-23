@@ -173,6 +173,13 @@ impl Picture {
             clip,
         })
     }
+
+    /// How far pixels of this picture may lie from where they were, in `rest`
+    /// that was cut from it: a scaled one is put on whole pixels again.
+    fn rounding(&self, rest: &Picture) -> i32 {
+        let (s, p) = (self.source, self.place);
+        i32::from(rest.source != s && (s.width(), s.height()) != (p.width(), p.height()))
+    }
 }
 
 fn narrow(v: i64) -> i32 {
@@ -436,7 +443,7 @@ impl Document {
             _ => true,
         });
         let still: Vec<_> = self.pictures.iter().enumerate().map(|(i, p)| Moved::nowhere(i, i, p.clip)).collect();
-        self.keep_hidden(&before, &origins, &still);
+        self.keep_hidden(&before, origins, &still);
         self.marks.iter().filter_map(Mark::hiding).map(|(area, _)| area.bottom).max().unwrap_or(canvas.bottom)
     }
 
@@ -478,10 +485,11 @@ impl Document {
             }
         }
         let went = |(i, p): (usize, &Picture)| {
-            if i == index { Moved { before: i, after: i, from, to } } else { Moved::nowhere(i, i, p.clip) }
+            let still = Moved::nowhere(i, i, p.clip);
+            if i == index { Moved { from, to, reach: seam(from, to), ..still } } else { still }
         };
         let moves: Vec<_> = before.pictures.iter().enumerate().map(went).collect();
-        self.keep_hidden(&before, &origins, &moves);
+        self.keep_hidden(&before, origins, &moves);
     }
 
     /// What a black-out of `area` becomes when a picture goes to `to`. One
@@ -505,68 +513,67 @@ impl Document {
     /// stickers under them. Everything that moves pictures ends with this.
     /// `origins` has the place in `before` of each mark, and `moves` says
     /// where the pictures went.
-    fn keep_hidden(&mut self, before: &Document, origins: &[usize], moves: &[Moved]) {
-        let words: Vec<_> = self.marks.iter().zip(origins).map(|(m, o)| (*o, m.words())).collect();
-        let mut added = 0;
+    fn keep_hidden(&mut self, before: &Document, mut origins: Vec<usize>, moves: &[Moved]) {
         for (index, mark) in before.marks.iter().enumerate() {
-            let Some((area, cover)) = mark.hiding() else { continue };
-            let mut needed = Vec::new();
+            let Some((area, _)) = mark.hiding() else { continue };
             for m in moves {
                 if let Some(over) = area.intersect(&before.pictures[m.before].place) {
-                    let reach = seam(m.from, m.to);
-                    let now = mapped(over, m.from, m.to).inflate(reach);
-                    needed.extend(now.intersect(&self.pictures[m.after].place.inflate(reach)));
+                    let now = mapped(over, m.from, m.to).inflate(m.reach);
+                    if let Some(now) = now.intersect(&self.pictures[m.after].place.inflate(m.reach)) {
+                        self.hide(now, (index, mark), 0, &mut origins);
+                    }
                 }
             }
-            for (origin, new) in &words {
-                // Something drawn over the black-out was never hidden.
-                if *origin < index
-                    && let (Some(old), Some(new)) = (before.marks[*origin].words(), new)
+            // Something drawn over the black-out was never hidden by it.
+            for (origin, under) in before.marks[..index].iter().enumerate() {
+                if let Some(old) = under.words()
                     && let Some(over) = area.intersect(&old)
+                    && let Some(at) = origins.iter().position(|o| *o == origin)
+                    && let Some(new) = self.marks[at].words()
+                    && let Some(now) = over.offset(new.left - old.left, new.top - old.top).intersect(&new)
                 {
-                    needed.extend(over.offset(new.left - old.left, new.top - old.top).intersect(new));
+                    self.hide(now, (index, mark), at + 1, &mut origins);
                 }
-            }
-            // Right above where the old one was, below what was drawn later.
-            let at = origins.iter().filter(|o| **o <= index).count() + added;
-            for area in needed {
-                added += usize::from(self.hide(area, cover, mark, at));
             }
         }
     }
 
-    /// Cover `area`, as far as it is not covered yet. Returns whether that
-    /// took another black-out.
-    fn hide(&mut self, area: Rect, cover: Cover, like: &Mark, at: usize) -> bool {
+    /// Cover `area` in the way of `like`, the mark that was at `origin`, as far
+    /// as the black-outs from `above` on do not cover it yet. Those below hide
+    /// nothing of what is there.
+    fn hide(&mut self, area: Rect, (origin, like): (usize, &Mark), above: usize, origins: &mut Vec<usize>) {
+        let Some((_, cover)) = like.hiding() else { return };
         let as_good = |c: Cover| c == cover || c == Cover::Black;
         let mut open = vec![area];
-        for (covered, _) in self.marks.iter().filter_map(Mark::hiding).filter(|(_, c)| as_good(*c)) {
+        for (covered, _) in self.marks[above..].iter().filter_map(Mark::hiding).filter(|(_, c)| as_good(*c)) {
             open = open.iter().flat_map(|o| o.subtract(&covered)).collect();
         }
         if open.is_empty() {
-            return false;
+            return;
         }
         // Off by a little, from rounding: widen that one instead.
-        for mark in &mut self.marks {
+        for mark in &mut self.marks[above..] {
             if let Shape::Redact { area: covered, cover: c } = &mut mark.shape
                 && *c == cover
                 && covered.inflate(3).encloses(&area)
             {
                 *covered = covered.union(&area);
-                return false;
+                return;
             }
         }
-        self.marks.insert(at.min(self.marks.len()), Mark { shape: Shape::Redact { area, cover }, ..like.clone() });
-        true
+        // Right above where the old one was, below what was drawn later.
+        let at = origins.partition_point(|o| *o <= origin);
+        self.marks.insert(at, Mark { shape: Shape::Redact { area, cover }, ..like.clone() });
+        origins.insert(at, origin);
     }
 
     pub fn picture_at(&self, at: Point) -> Option<usize> {
         self.pictures.iter().rposition(|p| p.clip.contains(at))
     }
 
-    /// Keep only `area`. What lies outside is dropped, not hidden, so neither
+    /// Keep only `area`. The pixels outside are dropped, not hidden, so neither
     /// pasting something there later nor pulling out a picture's edge can
-    /// bring it back.
+    /// bring them back. A mark that crosses the edge is kept whole.
     pub(super) fn crop(&mut self, area: Rect) {
         let Some(area) = self.canvas.intersect(&area) else { return };
         let before = self.clone();
@@ -575,7 +582,7 @@ impl Document {
         let mut moves = Vec::new();
         for (i, p) in before.pictures.iter().enumerate() {
             if let Some(rest) = p.cut_to(area) {
-                moves.push(Moved::nowhere(i, self.pictures.len(), p.clip));
+                moves.push(Moved { reach: p.rounding(&rest), ..Moved::nowhere(i, self.pictures.len(), p.clip) });
                 self.pictures.push(rest);
             }
         }
@@ -585,7 +592,7 @@ impl Document {
             }
             _ => m.bounds().intersect(&area).is_some(),
         });
-        self.keep_hidden(&before, &origins, &moves);
+        self.keep_hidden(&before, origins, &moves);
     }
 
     /// Take out the rows or columns from `from` to `to` and close the gap,
@@ -615,7 +622,8 @@ impl Document {
                 }
                 let Some(rest) = p.cut_to(side) else { continue };
                 let (dx, dy) = cut.along(-shift);
-                moves.push(Moved { before: i, after: self.pictures.len(), from: side, to: side.offset(dx, dy) });
+                let to = side.offset(dx, dy);
+                moves.push(Moved { before: i, after: self.pictures.len(), from: side, to, reach: p.rounding(&rest) });
                 self.pictures.push(Picture {
                     place: rest.place.offset(dx, dy),
                     clip: rest.clip.offset(dx, dy),
@@ -625,7 +633,7 @@ impl Document {
         }
         let origins = self.keep_marks(|m| cut.apply(m));
         self.canvas = cut.rect(c);
-        self.keep_hidden(&before, &origins, &moves);
+        self.keep_hidden(&before, origins, &moves);
         if seam > 0 {
             let area = match axis {
                 Axis::Rows => Rect::new(c.left, from, c.right, from + seam),
@@ -640,18 +648,33 @@ impl Document {
     /// Give every balloon the size its text needs. `measure` returns the size
     /// of a text wrapped at a line length.
     pub(super) fn fit_balloons(&mut self, mut measure: impl FnMut(&str, i32, i32) -> (i32, i32)) {
-        for mark in &mut self.marks {
+        for i in 0..self.marks.len() {
+            let blacked_out = self.is_blacked_out(i);
+            let mark = &mut self.marks[i];
             let size = mark.size;
             let Shape::Balloon { area, tip, text, line } = &mut mark.shape else { continue };
             let (w, h) = measure(text, size, line.unwrap_or(MAX_LINE));
             let width = line.unwrap_or(w.max(size)) + 2 * PADDING;
-            *area = resized(*area, *tip, width, h + 2 * PADDING);
+            // Its first words must not move out from under the black.
+            let tip = tip.filter(|_| !blacked_out);
+            *area = resized(*area, tip, width, h + 2 * PADDING);
         }
+    }
+
+    /// Whether a black-out lies on some of the words of this mark.
+    fn is_blacked_out(&self, mark: usize) -> bool {
+        let words = self.marks[mark].words();
+        let mut above = self.marks[mark + 1..].iter().filter_map(Mark::hiding);
+        words.is_some_and(|words| above.any(|(area, _)| area.intersect(&words).is_some()))
     }
 
     /// Slide a balloon back inside `canvas` where it has grown past the edge
     /// and there is room. Typing a longer text then does not widen the image.
+    /// One with a black-out on it stays where it is.
     pub(super) fn keep_inside(&mut self, mark: usize, canvas: Rect) {
+        if self.is_blacked_out(mark) {
+            return;
+        }
         let Some(Mark { shape: Shape::Balloon { area, .. }, .. }) = self.marks.get_mut(mark) else { return };
         let room = canvas.inflate(-MARGIN);
         let back = |low: i32, high: i32, min: i32, max: i32| {
@@ -672,11 +695,13 @@ struct Moved {
     after: usize,
     from: Rect,
     to: Rect,
+    /// How much further a black-out must reach than what it hides.
+    reach: i32,
 }
 
 impl Moved {
     const fn nowhere(before: usize, after: usize, clip: Rect) -> Moved {
-        Moved { before, after, from: clip, to: clip }
+        Moved { before, after, from: clip, to: clip, reach: 0 }
     }
 }
 
@@ -1112,10 +1137,66 @@ mod tests {
         cropped.crop(Rect::new(0, 0, 250, 300));
         cropped.add_picture(ImageId(2), 100, 100);
         assert!(covered(&cropped), "{:?}", cropped.marks);
+        // Black that was there before the note hides nothing of it.
+        let mut older = d.clone();
+        older.marks.insert(0, redact(Rect::new(0, 0, 400, 300)));
+        older.marks[1] = note(area, Some(Point::new(20, 320)));
+        older.cut_out(Axis::Rows, 90, 150, false);
+        let words = older.marks[1].area().expect("the first note");
+        let above = older.marks[2..].iter().filter_map(Mark::hiding);
+        assert!(above.fold(vec![words], |open, (c, _)| open.iter().flat_map(|o| o.subtract(&c)).collect()).is_empty());
         // A note beside the picture that is taken out while its tip stays.
         d.marks = vec![note(area, Some(Point::new(20, 20))), redact(area)];
         d.cut_out(Axis::Rows, 90, 150, false);
         assert!(covered(&d), "{:?}", d.marks);
+    }
+
+    #[test]
+    fn blacked_out_words_stay_put_while_the_rest_is_typed() {
+        let mut d = one();
+        let area = Rect::new(300, 100, 380, 140);
+        let shape = Shape::Balloon { area, tip: Some(Point::new(395, 290)), text: "1".into(), line: None };
+        d.marks = vec![Mark { shape, color: RED, size: 16 }, redact(Rect::new(300, 100, 380, 120))];
+        let canvas = d.canvas;
+        d.fit_balloons(|_, _, _| (200, 60));
+        d.keep_inside(0, canvas);
+        let now = d.marks[0].area().expect("the note");
+        assert_eq!((now.top_left(), now.width()), (area.top_left(), 200 + 2 * PADDING));
+        // Without the black-out it grows away from its tip and into the image.
+        d.marks.pop();
+        d.keep_inside(0, canvas);
+        assert!(d.marks[0].area().expect("the note").right < canvas.right);
+    }
+
+    #[test]
+    fn cropping_a_scaled_picture_again_and_again_keeps_its_black_out_wide_enough() {
+        for width in 401..460 {
+            let mut d = one();
+            d.fit_picture(0, Rect::new(0, 0, width, 300));
+            d.canvas = d.pictures[0].clip;
+            let black = Rect::new(150, 100, 211, 160);
+            d.marks = vec![redact(black)];
+            // The columns of the image that the black-out covers in full.
+            let on = |d: &Document, v: i32| {
+                let (s, p) = (d.pictures[0].source, d.pictures[0].place);
+                let scale = f64::from(p.width()) / f64::from(s.width());
+                (
+                    f64::from(p.left) + f64::from(v - s.left) * scale,
+                    f64::from(p.left) + f64::from(v + 1 - s.left) * scale,
+                )
+            };
+            let covers = |d: &Document, v: i32| {
+                let (from, to) = on(d, v);
+                let mut black = d.marks.iter().filter_map(Mark::hiding);
+                black.any(|(a, _)| f64::from(a.left) <= from + 0.01 && f64::from(a.right) >= to - 0.01)
+            };
+            let hidden: Vec<i32> = (0..400).filter(|v| covers(&d, *v)).collect();
+            for step in 1..6 {
+                let c = d.canvas;
+                d.crop(Rect::new(c.left + 7, 0, c.right - 11, 300));
+                assert!(hidden.iter().all(|v| covers(&d, *v)), "{width} wide, crop {step}: {:?}", d.marks);
+            }
+        }
     }
 
     /// Hides random spots, then moves, scales, trims, crops, cuts and pastes
