@@ -1,30 +1,32 @@
 //! The editor's process: starting it, telling it what to open, and what its
 //! window needs from Windows.
 //!
-//! There is one editor at a time. Its process has a hidden window that other
-//! processes post to; see [`WM_APP_OPEN`].
+//! There is one editor at a time. Its process has a hidden window, the inbox,
+//! that other processes post to; see [`WM_APP_OPEN`].
 
-use std::path::PathBuf;
+use std::cell::OnceCell;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use capta_core::image::Image;
-use capta_editor::{Host, Open, Pasted, Start};
+use capta_editor::library::CaptureId;
+use capta_editor::{Ask, Host, Open, Pasted, Start};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, INPUT, SendInput};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW, GetMessageW,
-    GetWindowThreadProcessId, HWND_MESSAGE, MSG, PostMessageW, RegisterClassExW, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WNDCLASSEXW,
+    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
+    GetMessageW, GetWindowThreadProcessId, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, WM_DESTROY,
+    WM_ENDSESSION, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{Error, Owned, PCWSTR, w};
 
-use crate::messages::WM_APP_OPEN;
+use crate::messages::{WM_APP_CLOSING, WM_APP_OPEN};
 use crate::{clipboard, dialogs, files, log};
 
 /// The first argument of the editor's process. What to open follows as the
@@ -33,6 +35,9 @@ const ARGUMENT: &str = "--edit";
 const CLASS: PCWSTR = w!("capta.editor");
 /// How long a second editor waits for the first to be ready to be told.
 const HANDOVER: Duration = Duration::from_secs(10);
+/// How long a shutdown may wait for the last edits. Windows itself gives a
+/// process about 5 s.
+const SHUTDOWN: Duration = Duration::from_secs(4);
 
 /// What to open, if the command line asks for the editor.
 pub fn requested(mut arguments: impl Iterator<Item = String>) -> Option<Open> {
@@ -45,8 +50,8 @@ pub fn is_running() -> bool {
 }
 
 fn inbox() -> Option<HWND> {
-    // SAFETY: a lookup by class name among message-only windows.
-    unsafe { FindWindowExW(Some(HWND_MESSAGE), None, CLASS, None) }.ok().filter(|h| !h.is_invalid())
+    // SAFETY: a lookup by class name.
+    unsafe { FindWindowW(CLASS, None) }.ok().filter(|h| !h.is_invalid())
 }
 
 /// Show `open` in the editor, starting it if it is not running.
@@ -70,7 +75,9 @@ fn let_forward(process: u32) {
     // SAFETY: no preconditions; the size is that of the struct passed.
     unsafe {
         SendInput(&nothing, size_of::<INPUT>().try_into().unwrap_or(0));
-        let _ = AllowSetForegroundWindow(process);
+        if let Err(e) = AllowSetForegroundWindow(process) {
+            log::warn(format_args!("the editor may open behind other windows: {e}"));
+        }
     }
 }
 
@@ -109,9 +116,7 @@ pub fn run(open: Open) -> Result<(), String> {
     };
     let library = files::library_dir().map_err(|e| e.to_string())?;
     log::info("editor started");
-    let (sender, asked) = mpsc::channel();
-    let host = Box::new(Windows { sender: Some(sender), asked, window: HWND::default() });
-    let ended = capta_editor::run(Start { library, open, host });
+    let ended = capta_editor::run(Start { library, open, host: Box::new(Windows::new()) });
     log::info("editor closed");
     ended
 }
@@ -130,14 +135,26 @@ fn claim() -> windows::core::Result<Option<Owned<HANDLE>>> {
 
 /// Windows, as the editor's window sees it.
 struct Windows {
-    /// For the inbox's thread, until it starts.
-    sender: Option<Sender<Open>>,
-    asked: Receiver<Open>,
+    sender: Sender<Ask>,
+    asked: Receiver<Ask>,
+    /// Makes the window look at `asked`, once it is there.
+    wake: Option<Wake>,
     /// The editor's window, once it has been in front.
     window: HWND,
+    inbox: Option<JoinHandle<()>>,
+    /// Told when everything is saved.
+    closed: Option<Sender<()>>,
+    dialog: Option<JoinHandle<()>>,
 }
 
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
 impl Windows {
+    fn new() -> Windows {
+        let (sender, asked) = mpsc::channel();
+        Windows { sender, asked, wake: None, window: HWND::default(), inbox: None, closed: None, dialog: None }
+    }
+
     /// The editor's window, to own dialogs and the clipboard. A copy can be
     /// ready only after the user went on to another program, so it is
     /// remembered.
@@ -149,22 +166,59 @@ impl Windows {
         }
         self.window
     }
+
+    /// Show a dialog on a thread of its own, so that the window behind it
+    /// keeps drawing and hearing from the tray. The dialog blocks its input.
+    fn dialog(&mut self, show: impl FnOnce(HWND) -> Ask + Send + 'static) {
+        // Its keys pressed twice arrive here before it blocks the window.
+        if self.dialog.as_ref().is_some_and(|d| !d.is_finished()) {
+            return;
+        }
+        let Some(wake) = self.wake.clone() else { return };
+        // A number, because handles cannot cross threads.
+        let owner = self.owner().0 as isize;
+        let sender = self.sender.clone();
+        let work = move || {
+            // SAFETY: joins this thread to an apartment of its own, which
+            // dialogs need, and leaves it when the dialog is gone.
+            let joined = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+            let _ = sender.send(show(HWND(owner as *mut _)));
+            if joined {
+                // SAFETY: as above.
+                unsafe { CoUninitialize() };
+            }
+            wake();
+        };
+        match thread::Builder::new().name("dialog".into()).spawn(work) {
+            Ok(thread) => self.dialog = Some(thread),
+            Err(e) => log::error(format_args!("could not start a dialog's thread: {e}")),
+        }
+    }
+}
+
+fn unopened(e: &Error) -> String {
+    log::warn(format_args!("dialog: {e}"));
+    format!("The dialog could not be opened: {e}")
 }
 
 impl Host for Windows {
-    fn connect(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
-        let Some(sender) = self.sender.take() else { return };
+    fn connect(&mut self, wake: Wake) {
+        self.wake = Some(wake.clone());
+        let (closed, told) = mpsc::channel();
+        self.closed = Some(closed);
+        let inbox = Inbox { sender: self.sender.clone(), wake, closed: told };
         let listen = move || {
-            if let Err(e) = listen(&sender, &*wake) {
+            if let Err(e) = listen(inbox) {
                 log::error(format_args!("the editor cannot be told what to open: {e}"));
             }
         };
-        if let Err(e) = thread::Builder::new().name("inbox".into()).spawn(listen) {
-            log::error(format_args!("could not start the editor's inbox: {e}"));
+        match thread::Builder::new().name("inbox".into()).spawn(listen) {
+            Ok(thread) => self.inbox = Some(thread),
+            Err(e) => log::error(format_args!("could not start the editor's inbox: {e}")),
         }
     }
 
-    fn asked(&mut self) -> Option<Open> {
+    fn asked(&mut self) -> Option<Ask> {
         // Called for every frame.
         self.owner();
         self.asked.try_recv().ok()
@@ -178,20 +232,51 @@ impl Host for Windows {
         clipboard::paste_text()
     }
 
-    fn copy(&mut self, image: &Image) -> Result<(), String> {
-        clipboard::copy_image(self.owner(), image).map_err(|e| busy(&e))
+    fn copy(&mut self, image: &Image, capture: Option<CaptureId>) -> Result<(), String> {
+        clipboard::copy_image(self.owner(), image, capture).map_err(|e| busy(&e))
     }
 
     fn copy_text(&mut self, text: &str) -> Result<(), String> {
         clipboard::copy_text(self.owner(), text).map_err(|e| busy(&e))
     }
 
-    fn choose_images(&mut self) -> Result<Vec<PathBuf>, String> {
-        dialogs::open_images(self.owner()).map_err(|e| format!("The dialog could not be opened: {e}"))
+    fn choose_images(&mut self) {
+        self.dialog(|owner| Ask::Images(dialogs::open_images(owner).map_err(|e| unopened(&e))));
     }
 
-    fn choose_target(&mut self) -> Result<Option<PathBuf>, String> {
-        dialogs::save_image(self.owner()).map_err(|e| format!("The dialog could not be opened: {e}"))
+    fn choose_target(&mut self) {
+        self.dialog(|owner| Ask::Target(dialogs::save_image(owner).map_err(|e| unopened(&e))));
+    }
+
+    fn closing(&mut self) {
+        // From now on another process finds no editor, and starts one that
+        // waits for this one to end.
+        if let Some(inbox) = inbox() {
+            // SAFETY: posting never waits.
+            let _ = unsafe { PostMessageW(Some(inbox), WM_APP_CLOSING, WPARAM(0), LPARAM(0)) };
+        }
+    }
+
+    fn closed(&mut self) {
+        // The inbox may be holding up Windows' shutdown for this.
+        self.closed = None;
+        if let Some(thread) = self.inbox.take() {
+            // Told again, because the first time may have come before its
+            // window was there.
+            let started = Instant::now();
+            while !thread.is_finished() && started.elapsed() < Duration::from_secs(1) {
+                self.closing();
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        // What was asked for while the window was closing.
+        for ask in self.asked.try_iter() {
+            if let Ask::Open(open @ (Open::Capture(_) | Open::Clipboard)) = ask
+                && let Err(e) = show(open)
+            {
+                log::error(format_args!("could not start another editor: {e}"));
+            }
+        }
     }
 }
 
@@ -200,10 +285,35 @@ fn busy(e: &Error) -> String {
     "The clipboard is in use by another program. Try again.".into()
 }
 
-/// Receive what other processes ask for, on a thread of its own.
-fn listen(sender: &Sender<Open>, wake: &dyn Fn()) -> windows::core::Result<()> {
-    // SAFETY: plain class registration, a message-only window and its message
-    // loop, all on this thread.
+/// What the inbox's window needs, on its thread.
+struct Inbox {
+    sender: Sender<Ask>,
+    wake: Wake,
+    /// Disconnected when everything is saved.
+    closed: Receiver<()>,
+}
+
+thread_local! {
+    static INBOX: OnceCell<Inbox> = const { OnceCell::new() };
+}
+
+impl Inbox {
+    fn ask(&self, ask: Ask) {
+        // Only fails when the editor has closed.
+        let _ = self.sender.send(ask);
+        (self.wake)();
+    }
+}
+
+/// Receive what other processes ask for, and hear when Windows shuts down, on
+/// a thread of its own. winit's own window tells nobody about a shutdown.
+fn listen(inbox: Inbox) -> windows::core::Result<()> {
+    INBOX.with(|cell| {
+        let _ = cell.set(inbox);
+    });
+    // SAFETY: plain class registration, a window that is never shown, and its
+    // message loop, all on this thread. It is a top-level window because
+    // message-only ones do not hear of a shutdown.
     unsafe {
         let instance = GetModuleHandleW(None)?.into();
         let class = WNDCLASSEXW {
@@ -217,38 +327,46 @@ fn listen(sender: &Sender<Open>, wake: &dyn Fn()) -> windows::core::Result<()> {
             return Err(Error::from_thread());
         }
         CreateWindowExW(
-            WINDOW_EX_STYLE(0),
+            WS_EX_TOOLWINDOW,
             CLASS,
             w!("capta editor"),
-            WINDOW_STYLE(0),
+            WS_POPUP,
             0,
             0,
             0,
             0,
-            Some(HWND_MESSAGE),
+            None,
             None,
             Some(instance),
             None,
         )?;
         let mut msg = MSG::default();
         while GetMessageW(&raw mut msg, None, 0, 0).0 > 0 {
-            // Posted messages all pass here, so the window needs no state.
-            if msg.message == WM_APP_OPEN {
-                if sender.send(Open::from_code(msg.lParam.0 as i64)).is_err() {
-                    return Ok(());
-                }
-                wake();
-            } else {
-                DispatchMessageW(&raw const msg);
-            }
+            DispatchMessageW(&raw const msg);
         }
     }
     Ok(())
 }
 
 unsafe extern "system" fn inbox_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // SAFETY: default handling with the arguments we were given.
-    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    let with = |act: &dyn Fn(&Inbox)| INBOX.with(|cell| cell.get().into_iter().for_each(act));
+    match msg {
+        WM_APP_OPEN => with(&|inbox| inbox.ask(Ask::Open(Open::from_code(lparam.0 as i64)))),
+        WM_ENDSESSION if wparam.0 != 0 => with(&|inbox| {
+            // Windows ends the process once this returns.
+            inbox.ask(Ask::End);
+            let _ = inbox.closed.recv_timeout(SHUTDOWN);
+        }),
+        WM_APP_CLOSING => {
+            // SAFETY: our own window, on its own thread.
+            let _ = unsafe { DestroyWindow(hwnd) };
+        }
+        // SAFETY: ends this thread's message loop.
+        WM_DESTROY => unsafe { PostQuitMessage(0) },
+        // SAFETY: default handling with the arguments we were given.
+        _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+    LRESULT(0)
 }
 
 #[cfg(test)]

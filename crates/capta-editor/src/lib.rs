@@ -19,5 +19,5 @@ mod view;
 mod window;
 mod writing;
 
-pub use host::{Host, Open, Pasted};
+pub use host::{Ask, Host, Open, Pasted};
 pub use window::{Start, Window, run};

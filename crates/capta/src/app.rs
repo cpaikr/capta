@@ -206,8 +206,10 @@ struct App {
     /// The last area copied, for repeating it. Kept in memory only.
     last_region: Option<Rect>,
     saver: Saver,
-    /// The last capture saved, and the clipboard's number when it was copied.
-    last_saved: Option<(CaptureId, u32)>,
+    /// The last capture that was copied.
+    last: Option<Last>,
+    /// What to show in the editor once the capture in progress has ended.
+    edit_next: Option<Open>,
     preview: Option<Previewed>,
     /// The last settings problem shown, so it is shown once, not every capture.
     settings_problem: Option<String>,
@@ -236,7 +238,8 @@ impl App {
             after_menu: None,
             last_region: None,
             saver,
-            last_saved: None,
+            last: None,
+            edit_next: None,
             preview: None,
             settings_problem: None,
         };
@@ -331,6 +334,7 @@ impl App {
             WM_QUERYENDSESSION => return Some(LRESULT(1)),
             WM_ENDSESSION => {
                 if wparam.0 != 0 {
+                    self.edit_next = None;
                     self.feed(Event::Cancel);
                     // Windows ends the process once this returns.
                     self.saver.finish();
@@ -646,6 +650,9 @@ impl App {
                 self.tray.notify("capta: capture cancelled", "The monitor layout changed during the capture.", false);
             }
         }
+        if let Some(open) = self.edit_next.take() {
+            self.edit(open);
+        }
     }
 
     /// Copy the last region again at once, without capture mode.
@@ -726,22 +733,36 @@ impl App {
         self.start_capture();
     }
 
-    /// Open what the user most likely wants to edit: the last capture while it
-    /// is still on the clipboard, else what a running editor shows, else
-    /// whatever image is on the clipboard.
+    /// Open what the user most likely wants to edit: the capture that is on
+    /// the clipboard, taken just now or copied from the editor, else what a
+    /// running editor shows, else whatever image is on the clipboard.
     fn open_editor(&mut self) {
         if self.capture.is_some() {
             return;
         }
-        let open = match self.last_saved {
-            Some((id, sequence)) if sequence == clipboard::sequence() => Open::Capture(id),
-            _ if editor::is_running() => Open::Nothing,
-            _ => Open::Clipboard,
+        let copied = self.last.as_mut().filter(|last| last.sequence == clipboard::sequence());
+        let open = match copied {
+            Some(Last { id: Some(id), .. }) => Open::Capture(*id),
+            Some(last) => {
+                // Still being saved.
+                last.edit = true;
+                return;
+            }
+            None => match clipboard::capture() {
+                Some(id) => Open::Capture(id),
+                None if editor::is_running() => Open::Nothing,
+                None => Open::Clipboard,
+            },
         };
         self.edit(open);
     }
 
     fn edit(&mut self, open: Open) {
+        if self.capture.is_some() {
+            // The editor's window would be in the shot.
+            self.edit_next = Some(open);
+            return;
+        }
         self.preview = None;
         if let Err(e) = editor::show(open) {
             self.report("The editor could not be opened", e);
@@ -750,17 +771,21 @@ impl App {
 
     fn on_saved(&mut self, saved: Saved) {
         let Saved { id, small, after, took } = saved;
+        let last = self.last.take_if(|last| last.sequence == after.sequence);
+        let edit = after.edit || last.is_some_and(|last| last.edit);
         match &id {
             Ok(id) => {
                 log::info(format_args!("saved to the library in {} ms", took.as_millis()));
-                self.last_saved = Some((*id, after.sequence));
+                if last.is_some() {
+                    self.last = Some(Last { sequence: after.sequence, id: Some(*id), edit: false });
+                }
             }
             Err(e) => {
                 log::error(format_args!("a capture was not saved: {e}"));
                 self.tray.notify("capta: capture copied but not saved", &format!("It is on the clipboard. {e}"), true);
             }
         }
-        if after.edit {
+        if edit {
             self.edit(id.map_or(Open::Clipboard, Open::Capture));
         } else if let Ok(id) = id
             && !after.preview.is_zero()
@@ -786,7 +811,7 @@ impl App {
 
     /// Copy `area`, then hand it to the storage thread. With `edit`, it opens
     /// in the editor once it is saved.
-    fn take(&self, area: Rect, leftovers: &Leftovers, edit: bool) -> Result<(), String> {
+    fn take(&mut self, area: Rect, leftovers: &Leftovers, edit: bool) -> Result<(), String> {
         let started = Instant::now();
         let mut image = if let Some(frozen) = &leftovers.frozen {
             frozen.crop(leftovers.desktop.top_left(), area).ok_or("the region is empty")?
@@ -800,7 +825,7 @@ impl App {
         {
             log::warn(format_args!("could not draw the mouse pointer: {e}"));
         }
-        clipboard::copy_image(self.hwnd, &image).map_err(|e| format!("copying to the clipboard: {e}"))?;
+        clipboard::copy_image(self.hwnd, &image, None).map_err(|e| format!("copying to the clipboard: {e}"))?;
         log::info(format_args!(
             "copied {} x {} at {}, {} to the clipboard in {:.1} ms",
             area.width(),
@@ -810,7 +835,9 @@ impl App {
             ms_since(started)
         ));
         let near = area.center();
-        let after = After { edit, near, preview: leftovers.preview, sequence: clipboard::sequence() };
+        let sequence = clipboard::sequence();
+        self.last = Some(Last { sequence, id: None, edit });
+        let after = After { edit, near, preview: leftovers.preview, sequence };
         self.saver.save(image, window::source_at(near), after);
         Ok(())
     }
@@ -861,6 +888,18 @@ struct Delay {
     _timer: Timer,
     started: Instant,
     length: Duration,
+}
+
+/// The last capture that was copied.
+#[derive(Clone, Copy)]
+struct Last {
+    /// The clipboard's number once it was on it. While that is unchanged, so
+    /// is the clipboard.
+    sequence: u32,
+    /// Its place in the library, once it is saved.
+    id: Option<CaptureId>,
+    /// Open it in the editor as soon as it is saved.
+    edit: bool,
 }
 
 /// The preview of the last capture. Dropping it takes it off the screen.

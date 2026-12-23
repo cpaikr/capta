@@ -1,4 +1,5 @@
-//! Windows' own dialogs for opening and saving images, used by the editor.
+//! Windows' own dialogs for opening and saving images, used by the editor. They
+//! return when the dialog is closed, on a thread that has joined a COM apartment.
 
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
@@ -15,8 +16,8 @@ use windows::core::{HSTRING, Result, w};
 
 /// Images to open. Empty when the dialog was cancelled.
 pub fn open_images(owner: HWND) -> Result<Vec<PathBuf>> {
-    // SAFETY: COM is ready on this thread, where winit called OleInitialize.
-    // The dialog and its results are used only here.
+    // SAFETY: the caller's thread has joined an apartment. The dialog and its
+    // results are used only here.
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Images"), pszSpec: w!("*.png;*.jpg;*.jpeg") }])?;

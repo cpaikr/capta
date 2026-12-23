@@ -25,24 +25,46 @@ pub enum Pasted {
     Nothing,
 }
 
+/// What reaches the window from outside.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ask {
+    /// Another process wants something shown.
+    Open(Open),
+    /// The answer to [`Host::choose_images`]. Empty when the user changed
+    /// their mind.
+    Images(Result<Vec<PathBuf>, String>),
+    /// The answer to [`Host::choose_target`].
+    Target(Result<Option<PathBuf>, String>),
+    /// The system is about to end the process.
+    End,
+}
+
 /// Errors are sentences to show to the user.
 pub trait Host {
     /// Called once, when the window is there. `wake` makes it call
     /// [`Host::asked`] soon, and can be called from any thread.
     fn connect(&mut self, wake: Arc<dyn Fn() + Send + Sync>);
 
-    /// The next thing another process asked for.
-    fn asked(&mut self) -> Option<Open>;
+    /// The next thing that came from outside.
+    fn asked(&mut self) -> Option<Ask>;
 
     fn paste(&mut self) -> Result<Pasted, String>;
     fn paste_text(&mut self) -> Option<String>;
-    fn copy(&mut self, image: &Image) -> Result<(), String>;
+    /// Put an image on the clipboard. `capture` is what it is the whole of, so
+    /// that the capture can be opened again instead of the flat image.
+    fn copy(&mut self, image: &Image, capture: Option<CaptureId>) -> Result<(), String>;
     fn copy_text(&mut self, text: &str) -> Result<(), String>;
 
-    /// Let the user choose images to open. Empty when they changed their mind.
-    fn choose_images(&mut self) -> Result<Vec<PathBuf>, String>;
-    /// Let the user choose where to save, as PNG or JPEG.
-    fn choose_target(&mut self) -> Result<Option<PathBuf>, String>;
+    /// Let the user choose images to open. The answer comes through
+    /// [`Host::asked`], and until then the window takes no input.
+    fn choose_images(&mut self);
+    /// Let the user choose where to save, as PNG or JPEG, in the same way.
+    fn choose_target(&mut self);
+
+    /// The window is closing: take no more requests from other processes.
+    fn closing(&mut self) {}
+    /// Everything is saved, and the process may end.
+    fn closed(&mut self) {}
 }
 
 impl Open {

@@ -7,17 +7,20 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use capta_core::edit::{Document, ImageId, Looks};
 use capta_core::image::Image;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::files;
 
 /// The longest side of the small pictures in the list of recent captures.
 pub const THUMBNAIL: i32 = 320;
+/// How long to wait for the other process.
+const BUSY: Duration = Duration::from_secs(5);
 /// The layout of the database, kept in its `user_version`.
 const VERSION: i32 = 1;
 const TABLES: &str = "
@@ -69,6 +72,8 @@ pub struct Library {
     db: Connection,
 }
 
+const GONE: &str = "This capture is no longer in the library.";
+
 /// A sentence for the log or the user.
 type Result<T> = std::result::Result<T, String>;
 
@@ -86,8 +91,15 @@ impl Library {
         fs::create_dir_all(dir).map_err(|e| unwritable(&e))?;
         let mut db = Connection::open(dir.join("library.db")).map_err(failed)?;
         // The other process may be writing.
-        db.busy_timeout(Duration::from_secs(5)).map_err(failed)?;
-        db.pragma_update(None, "journal_mode", "WAL").map_err(failed)?;
+        db.busy_timeout(BUSY).map_err(failed)?;
+        // SQLite does not wait by itself while a new database changes to WAL.
+        let started = Instant::now();
+        while let Err(e) = db.pragma_update(None, "journal_mode", "WAL") {
+            if e.sqlite_error_code() != Some(ErrorCode::DatabaseBusy) || started.elapsed() > BUSY {
+                return Err(failed(e));
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
         db.pragma_update(None, "synchronous", "NORMAL").map_err(failed)?;
         let setup = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(failed)?;
         let version: i32 = setup.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(failed)?;
@@ -144,17 +156,22 @@ impl Library {
 
     /// Keep the edits, once the pictures they use have been added.
     pub fn keep(&self, id: CaptureId, doc: &Document, small: &Image) -> Result<()> {
+        if let Some(p) = doc.pictures.iter().find(|p| !self.picture(id, p.image).exists()) {
+            return Err(format!("Picture {} of this capture is not in the library.", p.image.0));
+        }
         let edits = serde_json::to_string(doc).map_err(|e| e.to_string())?;
         let row = params![id.0, edits, doc.canvas.width(), doc.canvas.height()];
         let sql = "UPDATE capture SET edits = ?2, width = ?3, height = ?4 WHERE id = ?1";
-        self.db.execute(sql, row).map_err(failed)?;
+        if self.db.execute(sql, row).map_err(failed)? == 0 {
+            return Err(GONE.into());
+        }
         files::write(&self.thumbnail(id), small)
     }
 
     pub fn load(&self, id: CaptureId) -> Result<Saved> {
         let sql = "SELECT edits FROM capture WHERE id = ?1";
         let edits: Option<Option<String>> = self.db.query_row(sql, [id.0], |r| r.get(0)).optional().map_err(failed)?;
-        let edits = edits.ok_or("This capture is no longer in the library.")?;
+        let edits = edits.ok_or(GONE)?;
         let Some(edits) = edits else {
             let first = files::read(&self.picture(id, ImageId(0)))?;
             let mut doc = Document::new();
@@ -297,6 +314,37 @@ mod tests {
             library.add(*id, &plain(4, 4, 0xFF00_0000), &Source::default()).expect("add");
         }
         assert_eq!(library.recent(2).expect("recent"), vec![ids[3], ids[2]]);
+    }
+
+    #[test]
+    fn processes_that_open_a_new_library_together_all_can() {
+        for round in 0..20 {
+            let dir = scratch(&format!("together-{round}"));
+            thread::scope(|s| {
+                let open = || Library::open(&dir).map(drop);
+                let all: Vec<_> = (0..4).map(|_| s.spawn(open)).collect();
+                for one in all {
+                    one.join().expect("no panic").expect("opens");
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn edits_that_cannot_be_kept_say_so() {
+        let dir = scratch("refused");
+        let library = Library::open(&dir).expect("open");
+        let id = Library::reserve(&dir).expect("a place");
+        let image = plain(10, 10, 0xFF00_0000);
+        library.add_picture(id, ImageId(0), &image).expect("only the file");
+        let mut doc = Document::new();
+        doc.add_picture(ImageId(0), 10, 10);
+        assert!(library.keep(id, &doc, &image).is_err(), "there is no row for it");
+        library.add(id, &image, &source()).expect("add");
+        library.keep(id, &doc, &image).expect("keep");
+        doc.add_picture(ImageId(1), 10, 10);
+        assert!(library.keep(id, &doc, &image).is_err(), "its second picture is missing");
+        assert_eq!(library.load(id).expect("still opens").doc.pictures.len(), 1);
     }
 
     #[test]

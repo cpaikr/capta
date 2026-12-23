@@ -18,8 +18,11 @@ pub const TOOLS_HEIGHT: f32 = 58.0;
 pub const SETTINGS_HEIGHT: f32 = 40.0;
 pub const STATUS_HEIGHT: f32 = 28.0;
 
-/// Below this width the tools lose their names.
-const ROOMY: f32 = 1024.0;
+/// From this width on, every button in the top row has its name under it.
+const ALL_NAMED: f32 = 1050.0;
+/// From this width on, at least the tools have. It fits half of a 1920-pixel
+/// screen, for working beside the document.
+const TOOLS_NAMED: f32 = 938.0;
 
 /// Something to do, from a button or a key.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -96,7 +99,7 @@ pub fn hint(editor: &Editor) -> &'static str {
             Some(Shape::Balloon { .. }) => "Double-click to change the text. Delete removes it.",
             Some(_) => "Drag to move, or use the arrow keys. Delete removes it.",
             None if editor.doc().pictures.len() > 1 => "Drag to move. Corners resize, sides trim.",
-            None => "Paste another image to put it beside this one.",
+            None => "Paste another image to put it below this one.",
         },
         Tool::Select => "Click something to select it.",
         Tool::Box => "Drag to draw a box.",
@@ -117,35 +120,26 @@ pub fn hint(editor: &Editor) -> &'static str {
 pub struct Bars<'a> {
     pub icons: &'a mut Icons,
     pub editor: &'a Editor,
+    /// The image was copied a moment ago.
+    pub copied: bool,
     pub act: &'a mut Option<Act>,
 }
 
 impl Bars<'_> {
     pub fn tools(&mut self, ui: &mut Ui, recent: bool) {
-        let roomy = ui.available_width() >= ROOMY;
+        let width = ui.available_width();
+        let (all, tools) = (width >= ALL_NAMED, width >= TOOLS_NAMED);
         let empty = self.editor.doc().canvas.is_empty();
         ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
         ui.horizontal_centered(|ui| {
-            self.tool(
-                ui,
-                roomy,
-                (Icon::Open, "Add file"),
-                "Add an image from a file (Ctrl+O)",
-                Kind::Plain,
-                true,
-                Act::AddFile,
-            );
-            self.tool(
-                ui,
-                roomy,
-                (Icon::Paste, "Paste"),
-                "Add the image on the clipboard (Ctrl+V)",
-                Kind::Plain,
-                true,
-                Act::Paste,
-            );
-            let tip = "Show earlier captures (R)";
-            self.tool(ui, roomy, (Icon::Recent, "Recent"), tip, Kind::Toggle(recent), true, Act::Recent);
+            for (icon, name, tip, kind, enabled, act) in [
+                (Icon::Plus, "New", "Start with an empty image (Ctrl+N)", Kind::Plain, !empty, Act::New),
+                (Icon::Open, "Add file", "Add an image from a file (Ctrl+O)", Kind::Plain, true, Act::AddFile),
+                (Icon::Paste, "Paste", "Add the image on the clipboard (Ctrl+V)", Kind::Plain, true, Act::Paste),
+                (Icon::Recent, "Recent", "Show earlier captures (R)", Kind::Toggle(recent), true, Act::Recent),
+            ] {
+                self.tool(ui, all, (icon, name, tip), kind, enabled, act);
+            }
             divider(ui);
             for (tool, icon, name, key, tip) in TOOLS {
                 if tool == Tool::Crop {
@@ -153,7 +147,7 @@ impl Bars<'_> {
                 }
                 let tip = format!("{tip} ({key})");
                 let kind = Kind::Choice(self.editor.tool() == tool && !empty);
-                self.tool(ui, roomy, (icon, name), &tip, kind, !empty, Act::Tool(tool));
+                self.tool(ui, tools, (icon, name, &tip), kind, !empty, Act::Tool(tool));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (label, tip) = if self.editor.tool() == Tool::Area && self.editor.area().is_some() {
@@ -161,58 +155,51 @@ impl Bars<'_> {
                 } else {
                     ("Copy", "Copy the finished image (Ctrl+C)")
                 };
-                if self.main(ui, Icon::Copy, label, !empty).on_hover_text(tip).clicked() {
+                let (icon, name) = if self.copied { (Icon::Check, "Copied") } else { (Icon::Copy, label) };
+                // As wide with either name, so nothing beside it jumps.
+                let room = wide(ui, label, 14.0).max(wide(ui, "Copied", 14.0));
+                if self.main(ui, icon, name, room, !empty).on_hover_text(tip).clicked() {
                     *self.act = Some(Act::Copy);
                 }
                 ui.add_space(6.0);
-                self.tool(
-                    ui,
-                    roomy,
-                    (Icon::Save, "Save"),
-                    "Save the image as a file (Ctrl+S)",
-                    Kind::Plain,
-                    !empty,
-                    Act::Save,
-                );
+                let save = (Icon::Save, "Save", "Save the image as a file (Ctrl+S)");
+                self.tool(ui, all, save, Kind::Plain, !empty, Act::Save);
                 divider(ui);
                 let (undo, redo) = (self.editor.can_undo(), self.editor.can_redo());
-                self.tool(ui, roomy, (Icon::Redo, "Redo"), "Redo (Ctrl+Y)", Kind::Plain, redo, Act::Redo);
-                self.tool(ui, roomy, (Icon::Undo, "Undo"), "Undo (Ctrl+Z)", Kind::Plain, undo, Act::Undo);
+                self.tool(ui, all, (Icon::Redo, "Redo", "Redo (Ctrl+Y)"), Kind::Plain, redo, Act::Redo);
+                self.tool(ui, all, (Icon::Undo, "Undo", "Undo (Ctrl+Z)"), Kind::Plain, undo, Act::Undo);
             });
         });
     }
 
-    #[expect(clippy::too_many_arguments, reason = "a row of buttons reads best as a table")]
     fn tool(
         &mut self,
         ui: &mut Ui,
-        roomy: bool,
-        (icon, name): (Icon, &str),
-        tip: &str,
+        named: bool,
+        (icon, name, tip): (Icon, &str, &str),
         kind: Kind,
         enabled: bool,
         act: Act,
     ) {
-        let size = if roomy { vec2(54.0, 46.0) } else { vec2(34.0, 38.0) };
+        let size = if named { vec2(50.0, 46.0) } else { vec2(34.0, 46.0) };
         let (color, response) = button(ui, size, name, kind, enabled);
         let at = response.rect.center();
-        if roomy {
+        if named {
             self.icons.paint(ui.painter(), icon, at - vec2(0.0, 7.0), icons::size(), color);
             ui.painter().text(at + vec2(0.0, 14.0), Align2::CENTER_CENTER, name, theme::font(11.0), color);
         } else {
             self.icons.paint(ui.painter(), icon, at, icons::size(), color);
         }
-        let tip = if roomy { tip.to_owned() } else { format!("{name}: {tip}") };
+        let tip = if named || tip.starts_with(name) { tip.to_owned() } else { format!("{name}: {tip}") };
         if response.on_hover_text(tip.clone()).on_disabled_hover_text(tip).clicked() {
             *self.act = Some(act);
         }
     }
 
-    /// The orange button.
-    fn main(&mut self, ui: &mut Ui, icon: Icon, name: &str, enabled: bool) -> Response {
+    /// The orange button, with room for a name of width `room`.
+    fn main(&mut self, ui: &mut Ui, icon: Icon, name: &str, room: f32, enabled: bool) -> Response {
         let galley = ui.painter().layout_no_wrap(name.to_owned(), theme::font(14.0), Color32::PLACEHOLDER);
-        let size = vec2(galley.size().x + 46.0, 34.0);
-        let (color, response) = button(ui, size, name, Kind::Main, enabled);
+        let (color, response) = button(ui, vec2(room + 46.0, 34.0), name, Kind::Main, enabled);
         let rect = response.rect;
         self.icons.paint(ui.painter(), icon, pos2(rect.left() + 20.0, rect.center().y), 17.0, color);
         let at = pos2(rect.left() + 34.0, rect.center().y - galley.size().y / 2.0);
@@ -336,8 +323,9 @@ impl Bars<'_> {
             response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, *name));
             let at = rect.center();
             ui.painter().circle_filled(at, 8.0, theme::screen(*color));
-            // Black needs an edge to be seen on the bar.
-            ui.painter().circle_stroke(at, 8.5, Stroke::new(1.0, theme::SWATCH_EDGE));
+            // Black is the colour of the bar, and needs an edge to be seen.
+            let edge = if theme::screen(*color) == theme::BAR { QUIET } else { theme::SWATCH_EDGE };
+            ui.painter().circle_stroke(at, 8.5, Stroke::new(1.0, edge));
             if on || response.has_focus() {
                 ui.painter().circle_stroke(at, 11.0, Stroke::new(2.0, if on { ACCENT } else { TEXT }));
             } else if response.hovered() {
@@ -384,12 +372,10 @@ impl Bars<'_> {
         }
         if chosen == Label::Number {
             divider(ui);
-            if ui.available_width() > 145.0 {
-                ui.label(egui::RichText::new("Start at").font(theme::font(13.0)).color(QUIET));
-            }
             self.small(ui, Icon::Minus, "Start one lower", first > 0, Act::FirstNumber(first - 1));
-            let (rect, _) = ui.allocate_exact_size(vec2(24.0, 28.0), Sense::hover());
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, first, theme::font(13.0), TEXT);
+            let (rect, _) = ui.allocate_exact_size(vec2(58.0, 28.0), Sense::hover());
+            let from = format!("From {first}");
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, from, theme::font(13.0), TEXT);
             self.small(ui, Icon::Plus, "Start one higher", first < 999, Act::FirstNumber(first + 1));
         }
     }
@@ -407,13 +393,13 @@ impl Bars<'_> {
     }
 
     fn for_pictures(&mut self, ui: &mut Ui, doc: &Document) {
-        let tip = "Draw a thin line around the finished image";
-        self.switch(ui, "Border", tip, doc.border, Act::Border(!doc.border));
         if matches!(self.editor.selected(), Some(Item::Picture(_))) && doc.pictures.len() > 1 {
-            divider(ui);
             self.word(ui, "To front", "Put this picture over the others", Kind::Plain, true, Act::Raise(true));
             self.word(ui, "To back", "Put this picture under the others", Kind::Plain, true, Act::Raise(false));
+            divider(ui);
         }
+        let tip = "Draw a thin line around the finished image";
+        self.switch(ui, "Image border", tip, doc.border, Act::Border(!doc.border));
     }
 
     fn for_area(&mut self, ui: &mut Ui, tool: Tool) {
@@ -441,8 +427,8 @@ impl Bars<'_> {
         if let Some(area) = area {
             ui.add_space(8.0);
             let size = match (tool, self.editor.looks().axis) {
-                (Tool::CutOut, Axis::Rows) => format!("{} rows of pixels", area.height()),
-                (Tool::CutOut, Axis::Columns) => format!("{} columns of pixels", area.width()),
+                (Tool::CutOut, Axis::Rows) => format!("{} px high", area.height()),
+                (Tool::CutOut, Axis::Columns) => format!("{} px wide", area.width()),
                 _ => format!("{} × {}", area.width(), area.height()),
             };
             ui.label(egui::RichText::new(size).font(theme::font(13.0)).color(QUIET));
@@ -501,15 +487,21 @@ impl Bars<'_> {
             ui.label(egui::RichText::new(how).font(theme::font(13.0)).color(QUIET));
             ui.add_space(10.0);
             // Both buttons and the space between them.
-            let width = 82.0 + 8.0 + 83.0;
+            let (paste, add) = (wide(ui, "Paste", 14.0), wide(ui, "Add a file", 13.0));
+            let width = paste + 46.0 + 8.0 + add + 20.0;
             ui.allocate_ui_with_layout(vec2(width, 36.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                if self.main(ui, Icon::Paste, "Paste", true).on_hover_text("Ctrl+V").clicked() {
+                if self.main(ui, Icon::Paste, "Paste", paste, true).on_hover_text("Ctrl+V").clicked() {
                     *self.act = Some(Act::Paste);
                 }
-                self.word(ui, "Open a file", "Ctrl+O", Kind::Plain, true, Act::AddFile);
+                self.word(ui, "Add a file", "Ctrl+O", Kind::Plain, true, Act::AddFile);
             });
         });
     }
+}
+
+/// How wide a word is.
+fn wide(ui: &Ui, text: &str, size: f32) -> f32 {
+    ui.painter().layout_no_wrap(text.to_owned(), theme::font(size), Color32::PLACEHOLDER).size().x
 }
 
 /// The part all buttons share: size, background, focus ring and what screen

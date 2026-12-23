@@ -3,11 +3,13 @@
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Write};
 use std::path::Path;
+use std::thread;
+use std::time::Duration;
 
 use capta_core::image::Image;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
-use image::{DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageReader};
+use image::{DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageReader, Limits};
 
 const JPEG_QUALITY: u8 = 92;
 
@@ -26,6 +28,11 @@ pub fn read(path: &Path) -> Result<Image, String> {
 
 fn decode(reader: ImageReader<BufReader<File>>) -> Result<Option<Image>, image::ImageError> {
     let mut decoder = reader.into_decoder()?;
+    // A damaged file can claim any size, and asking for that much memory
+    // would end the process.
+    let mut limits = Limits::default();
+    limits.reserve(decoder.total_bytes())?;
+    decoder.set_limits(limits)?;
     let orientation = decoder.orientation()?;
     let mut picture = DynamicImage::from_decoder(decoder)?;
     picture.apply_orientation(orientation);
@@ -56,11 +63,28 @@ pub fn write(path: &Path, image: &Image) -> Result<(), String> {
     let mut part = path.as_os_str().to_owned();
     part.push(".part");
     let part = Path::new(&part);
-    let written = encode(part, image, jpeg).and_then(|()| Ok(fs::rename(part, path)?));
+    let written = encode(part, image, jpeg).and_then(|()| Ok(replace(part, path)?));
     written.map_err(|e| {
         let _ = fs::remove_file(part);
         format!("{} could not be saved: {e}", name(path))
     })
+}
+
+/// Put `part` in the place of `path`. A virus scanner or backup may hold a file
+/// that was just written for a moment.
+fn replace(part: &Path, path: &Path) -> std::io::Result<()> {
+    for _ in 0..10 {
+        if fs::rename(part, path).is_ok() {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    fs::rename(part, path)
+}
+
+/// Whether the name is one of an image that can be opened.
+pub fn is_image(path: &Path) -> bool {
+    path.extension().is_some_and(|e| ["png", "jpg", "jpeg"].iter().any(|known| e.eq_ignore_ascii_case(known)))
 }
 
 fn encode(path: &Path, image: &Image, jpeg: bool) -> Result<(), image::ImageError> {
@@ -137,6 +161,23 @@ mod tests {
         assert_eq!(&fs::read(&path).expect("read")[..3], &[0xFF, 0xD8, 0xFF], "a JPEG file");
         let [b, g, r, a] = read(&path).expect("open").pixels()[0].to_le_bytes();
         assert!(r > 250 && (120..136).contains(&g) && (120..136).contains(&b) && a == 255, "{r} {g} {b} {a}");
+    }
+
+    #[test]
+    fn a_damaged_file_that_claims_to_be_huge_is_refused() {
+        // A PNG header for 20,000,000 pixels a side, and nothing after it.
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend(20_000_000_u32.to_be_bytes().repeat(2));
+        png.extend([8, 6, 0, 0, 0]);
+        let sum = png[12..].iter().fold(u32::MAX, |sum, byte| {
+            (0..8).fold(sum ^ u32::from(*byte), |s, _| if s & 1 == 1 { s >> 1 ^ 0xEDB8_8320 } else { s >> 1 })
+        });
+        png.extend((!sum).to_be_bytes());
+        png.extend(b"\0\0\0\0IDAT\x35\xaf\x06\x1e");
+        let path = scratch("huge.png");
+        fs::write(&path, &png).expect("write");
+        assert_eq!(read(&path).expect_err("too large"), "huge.png is too large to open.");
+        assert_eq!(from_png(&png), None);
     }
 
     #[test]

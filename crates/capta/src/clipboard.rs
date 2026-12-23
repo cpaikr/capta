@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use capta_core::dib;
 use capta_core::image::Image;
+use capta_editor::library::CaptureId;
 use capta_editor::{Pasted, files};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{
@@ -94,36 +95,78 @@ pub fn sequence() -> u32 {
 }
 
 /// Replace the clipboard contents with `image` as `CF_DIB`, which every
-/// program that pastes images accepts.
-pub fn copy_image(owner: HWND, image: &Image) -> Result<()> {
-    replace(owner, u32::from(CF_DIB.0), &dib::write(image))
+/// program that pastes images accepts. If it is the whole of a saved capture,
+/// its number goes along in a format of capta's own: see [`capture`].
+pub fn copy_image(owner: HWND, image: &Image, capture: Option<CaptureId>) -> Result<()> {
+    let id = capture.map(|c| (own_format(), c.0.to_le_bytes().to_vec()));
+    let formats: Vec<_> = [(u32::from(CF_DIB.0), dib::write(image))].into_iter().chain(id).collect();
+    replace(owner, &formats)
+}
+
+/// The capture that the image on the clipboard is the whole of, if the editor
+/// copied it.
+pub fn capture() -> Option<CaptureId> {
+    let bytes = Open::new(None).ok()?.bytes(own_format())?;
+    Some(CaptureId(i64::from_le_bytes(bytes.get(..8)?.try_into().ok()?)))
+}
+
+fn own_format() -> u32 {
+    // SAFETY: registering a format name has no preconditions.
+    unsafe { RegisterClipboardFormatW(w!("capta.capture")) }
 }
 
 pub fn copy_text(owner: HWND, text: &str) -> Result<()> {
     let bytes: Vec<u8> = text.replace('\n', "\r\n").encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
-    replace(owner, u32::from(CF_UNICODETEXT.0), &bytes)
+    replace(owner, &[(u32::from(CF_UNICODETEXT.0), bytes)])
 }
 
-fn replace(owner: HWND, format: u32, bytes: &[u8]) -> Result<()> {
-    // SAFETY: the global block is written within its size, and freed unless
-    // SetClipboardData took ownership of it.
-    unsafe {
-        let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
-        let dst = GlobalLock(memory).cast::<u8>();
-        if dst.is_null() {
-            let _ = GlobalFree(Some(memory));
-            return Err(Error::from_thread());
+fn replace(owner: HWND, formats: &[(u32, Vec<u8>)]) -> Result<()> {
+    // Prepared first, so the clipboard is open only for a moment.
+    let blocks = formats.iter().map(|(format, bytes)| Ok((*format, Block::new(bytes)?)));
+    let blocks = blocks.collect::<Result<Vec<_>>>()?;
+    let _open = Open::new(Some(owner))?;
+    // SAFETY: the clipboard is open.
+    unsafe { EmptyClipboard()? };
+    for (format, block) in blocks {
+        block.give(format)?;
+    }
+    Ok(())
+}
+
+/// Memory to be handed to the clipboard. Dropping it frees it.
+struct Block(HGLOBAL);
+
+impl Block {
+    fn new(bytes: &[u8]) -> Result<Block> {
+        // SAFETY: the block is written within its size.
+        unsafe {
+            let block = Block(GlobalAlloc(GMEM_MOVEABLE, bytes.len())?);
+            let to = GlobalLock(block.0).cast::<u8>();
+            if to.is_null() {
+                return Err(Error::from_thread());
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), to, bytes.len());
+            let _ = GlobalUnlock(block.0);
+            Ok(block)
         }
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
-        let _ = GlobalUnlock(memory);
-        let result = Open::new(Some(owner)).and_then(|_open| {
-            EmptyClipboard()?;
-            SetClipboardData(format, Some(HANDLE(memory.0)))
-        });
-        if result.is_err() {
-            let _ = GlobalFree(Some(memory));
+    }
+
+    /// Put it on the clipboard, which must be open.
+    fn give(self, format: u32) -> Result<()> {
+        // SAFETY: from here on the memory belongs to the clipboard, unless
+        // this fails.
+        unsafe { SetClipboardData(format, Some(HANDLE(self.0.0)))? };
+        std::mem::forget(self);
+        Ok(())
+    }
+}
+
+impl Drop for Block {
+    fn drop(&mut self) {
+        // SAFETY: allocated in `new`, and not given away.
+        unsafe {
+            let _ = GlobalFree(Some(self.0));
         }
-        result.map(|_| ())
     }
 }
 

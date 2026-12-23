@@ -10,9 +10,11 @@ use std::time::Duration;
 use capta_core::edit::{Label, Shape};
 use capta_core::image::Image;
 use capta_editor::library::{CaptureId, Library, Saved, Source};
-use capta_editor::{Host, Open, Pasted, Start, Window};
+use capta_editor::{Ask, Host, Open, Pasted, Start, Window};
 use eframe::egui::accesskit::Role;
-use eframe::egui::{Event, ImeEvent, Key, Modifiers, Pos2, Rect, Ui, pos2, vec2};
+use eframe::egui::{
+    Event, ImeEvent, Key, Modifiers, Pos2, Rect, Ui, ViewportCommand, ViewportEvent, ViewportId, pos2, vec2,
+};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, Node};
 
@@ -28,7 +30,9 @@ struct Desk {
     clipboard: Option<Pasted>,
     text: Option<String>,
     copied: Option<Image>,
-    asked: Vec<Open>,
+    asked: Vec<Ask>,
+    /// The capture that the copied image is the whole of.
+    whole: Option<CaptureId>,
     target: Option<PathBuf>,
 }
 
@@ -37,7 +41,7 @@ struct Fake(Rc<RefCell<Desk>>);
 impl Host for Fake {
     fn connect(&mut self, _wake: Arc<dyn Fn() + Send + Sync>) {}
 
-    fn asked(&mut self) -> Option<Open> {
+    fn asked(&mut self) -> Option<Ask> {
         self.0.borrow_mut().asked.pop()
     }
 
@@ -49,8 +53,9 @@ impl Host for Fake {
         self.0.borrow().text.clone()
     }
 
-    fn copy(&mut self, image: &Image) -> Result<(), String> {
+    fn copy(&mut self, image: &Image, capture: Option<CaptureId>) -> Result<(), String> {
         let mut desk = self.0.borrow_mut();
+        desk.whole = capture;
         desk.copied = Some(image.clone());
         desk.clipboard = Some(Pasted::Image(image.clone()));
         Ok(())
@@ -61,12 +66,12 @@ impl Host for Fake {
         Ok(())
     }
 
-    fn choose_images(&mut self) -> Result<Vec<PathBuf>, String> {
-        Ok(Vec::new())
-    }
+    fn choose_images(&mut self) {}
 
-    fn choose_target(&mut self) -> Result<Option<PathBuf>, String> {
-        Ok(self.0.borrow().target.clone())
+    fn choose_target(&mut self) {
+        let mut desk = self.0.borrow_mut();
+        let target = desk.target.clone();
+        desk.asked.push(Ask::Target(Ok(target)));
     }
 }
 
@@ -199,8 +204,32 @@ impl Test {
     /// What Copy puts on the clipboard.
     fn copied(&mut self) -> Image {
         self.desk.borrow_mut().copied = None;
+        // It says so for a moment, in case this is the second time.
+        self.harness.run_steps(100);
         self.button("Copy");
         self.desk.borrow_mut().copied.take().expect("an image was copied")
+    }
+
+    /// Put another capture in the library and the pointer on it in the strip.
+    fn point_at_another(&mut self) {
+        let library = Library::open(&self.library).expect("open");
+        let id = Library::reserve(&self.library).expect("a place");
+        library.add(id, &plain(100, 60, 0xFF00_80FF), &Source::default()).expect("add");
+        self.key(Key::R);
+        self.until("the strip", |t| t.harness.query_all_by_label("Capture, Just now").count() == 2);
+        // The newest comes first, after the tile for a new image.
+        let place = self.harness.get_all_by_label("Capture, Just now").next().expect("a tile").rect();
+        self.harness.hover_at(place.center());
+        self.steps();
+    }
+
+    /// Whether the window goes away when the user closes it.
+    fn closes(&mut self) -> bool {
+        let window = self.harness.input_mut().viewports.entry(ViewportId::ROOT).or_default();
+        window.events.push(ViewportEvent::Close);
+        self.harness.step();
+        let told = &self.harness.output().viewport_output[&ViewportId::ROOT].commands;
+        !told.contains(&ViewportCommand::CancelClose)
     }
 
     /// Close the window, and read what the library then holds.
@@ -366,7 +395,7 @@ fn another_capture_takes_over_and_the_first_is_saved() {
     let library = Library::open(&t.library).expect("open");
     let id = Library::reserve(&t.library).expect("a place");
     library.add(id, &plain(320, 200, PAPER), &Source::default()).expect("add");
-    t.desk.borrow_mut().asked.push(Open::Capture(id));
+    t.desk.borrow_mut().asked.push(Ask::Open(Open::Capture(id)));
     t.until("the other capture", |t| t.harness.query_by_label("320 × 200 px").is_some());
     let saved = t.close();
     assert_eq!(saved.iter().map(|s| s.doc.marks.len()).collect::<Vec<_>>(), [0, 1]);
@@ -375,15 +404,7 @@ fn another_capture_takes_over_and_the_first_is_saved() {
 #[test]
 fn an_earlier_capture_can_be_added_from_the_strip() {
     let mut t = Test::pasted("strip");
-    let library = Library::open(&t.library).expect("open");
-    let id = Library::reserve(&t.library).expect("a place");
-    library.add(id, &plain(100, 60, 0xFF00_80FF), &Source::default()).expect("add");
-    t.key(Key::R);
-    t.until("the strip", |t| t.harness.query_all_by_label("Capture, Just now").count() == 2);
-    // The newest comes first, after the tile for a new image.
-    let place = t.harness.get_all_by_label("Capture, Just now").next().expect("a tile").rect();
-    t.harness.hover_at(place.center());
-    t.steps();
+    t.point_at_another();
     t.button("Add to this image");
     t.until("the picture", |t| t.harness.query_by_label("400 × 376 px").is_some());
     let saved = t.close();
@@ -456,11 +477,114 @@ fn every_control_can_be_reached_in_small_windows_too() {
         t.button(tool);
         // What was drawn stays selected, which adds more to the row.
         t.drag((-100.0, -50.0), (100.0, 50.0));
-        for size in [SIZE, (800.0, 420.0)] {
+        for size in [SIZE, (820.0, 420.0)] {
             t.fits(tool, size);
         }
         t.key(Key::Escape);
     }
+}
+
+#[test]
+fn edits_that_cannot_be_saved_hold_the_window_open_once() {
+    let mut t = Test::pasted("stuck");
+    assert!(t.closes(), "everything is saved");
+    let folder = fs::read_dir(&t.library).expect("a library").flatten().find(|e| e.path().is_dir()).expect("a capture");
+    let blocked = folder.path().join("1.png");
+    fs::create_dir_all(blocked.join("in the way")).expect("a folder");
+    t.paste(100, 100, RED);
+    assert!(!t.closes());
+    t.steps();
+    assert!(t.harness.query_by_label_contains("Close again to leave without saving").is_some());
+    assert!(t.closes(), "the user insists");
+    // It is tried again by itself, and the warning goes away.
+    fs::remove_dir_all(&blocked).expect("out of the way");
+    t.until("the news", |t| t.harness.query_by_label_contains("Everything is saved again").is_some());
+    let saved = read(&t.library);
+    assert_eq!((saved[0].doc.pictures.len(), saved[0].images.len()), (2, 2));
+}
+
+#[test]
+fn an_image_that_is_nowhere_is_not_lost_without_a_word() {
+    let file = std::env::temp_dir().join(format!("capta-window-{}-nowhere", std::process::id()));
+    let _ = fs::remove_file(&file);
+    fs::write(&file, "in the way").expect("write");
+    let mut t = Test::again(file, Open::Nothing);
+    assert!(t.closes(), "there is nothing to lose");
+    t.paste(400, 300, PAPER);
+    assert!(!t.closes());
+    assert!(t.closes());
+}
+
+#[test]
+fn what_is_typed_is_saved_while_typing() {
+    let mut t = Test::pasted("typing");
+    t.key(Key::T);
+    t.click(0.0, 0.0);
+    t.compose(&["ㄱ", "그", "금"]);
+    let library = t.library.clone();
+    t.until("the text", |_| read(&library).first().is_some_and(|saved| texts(saved) == ["금"]));
+    // Which leaves the typing as it was.
+    t.compose(&["그", ""]);
+    t.harness.event(Event::Ime(ImeEvent::Commit("그".into())));
+    t.steps();
+    assert_eq!(texts(&t.close()[0]), ["그"]);
+}
+
+#[test]
+fn shift_in_the_middle_of_a_syllable_does_not_double_it() {
+    let mut t = Test::pasted("shift");
+    t.key(Key::T);
+    t.click(0.0, 0.0);
+    t.compose(&["ㅇ", "이"]);
+    t.harness.key_press_modifiers(Modifiers::SHIFT, Key::ShiftLeft);
+    t.steps();
+    t.compose(&["있", ""]);
+    t.harness.event(Event::Ime(ImeEvent::Commit("있".into())));
+    t.steps();
+    assert_eq!(texts(&t.close()[0]), ["있"]);
+}
+
+#[test]
+fn only_one_image_file_is_taken_from_the_clipboard_unasked() {
+    let mut t = Test::start("files", Open::Nothing);
+    let (image, text) = (t.library.join("shown.png"), t.library.join("list.txt"));
+    capta_editor::files::write(&image, &plain(120, 80, PAPER)).expect("write");
+    fs::write(&text, "a").expect("write");
+    let mut open = |paths: &[&PathBuf]| {
+        t.desk.borrow_mut().clipboard = Some(Pasted::Files(paths.iter().map(|p| (*p).clone()).collect()));
+        t.desk.borrow_mut().asked.push(Ask::Open(Open::Clipboard));
+        t.steps();
+        t.harness.query_by_label("120 × 80 px").is_some()
+    };
+    assert_eq!([open(&[&text]), open(&[&image, &image]), open(&[&image])], [false, false, true]);
+}
+
+#[test]
+fn a_picture_that_loads_too_late_is_not_added_to_the_next_image() {
+    let mut t = Test::pasted("late");
+    t.point_at_another();
+    t.harness.get_by_label("Add to this image").click();
+    t.harness.key_press_modifiers(Modifiers::COMMAND, Key::N);
+    t.steps();
+    t.paste(90, 60, PAPER);
+    std::thread::sleep(Duration::from_millis(100));
+    t.steps();
+    assert!(t.harness.query_by_label("90 × 60 px").is_some());
+    assert_eq!(t.close()[0].doc.pictures.len(), 1);
+}
+
+#[test]
+fn a_copy_says_so_on_its_button_and_which_capture_it_is() {
+    let mut t = Test::pasted("told");
+    t.button("Copy");
+    assert!(t.desk.borrow().whole.is_some(), "the editor can open it again with everything editable");
+    assert!(t.harness.query_by_label("Copied").is_some());
+    t.harness.run_steps(100);
+    assert!(t.harness.query_by_label("Copied").is_none());
+    t.button("Copy part");
+    t.drag((-60.0, -40.0), (20.0, 10.0));
+    t.ctrl(Key::C);
+    assert!(t.desk.borrow().whole.is_none(), "a part is not the whole");
 }
 
 #[test]

@@ -29,6 +29,8 @@ pub const WM_APP_PREVIEW_CLICKED: u32 = WM_APP + 10;
 /// To the editor's inbox, from any process: show what `lparam` says. See
 /// `Open::code`.
 pub const WM_APP_OPEN: u32 = WM_APP + 11;
+/// To the editor's inbox, from its own window: take no more requests.
+pub const WM_APP_CLOSING: u32 = WM_APP + 12;
 
 pub const HOTKEY_CAPTURE: i32 = 1;
 pub const HOTKEY_REPEAT: i32 = 3;

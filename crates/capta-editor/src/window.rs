@@ -15,11 +15,11 @@ use eframe::egui::{
 use crate::bars::{self, Act, Bars};
 use crate::draw::Painter;
 use crate::files;
-use crate::host::{Host, Open, Pasted};
+use crate::host::{Ask, Host, Open, Pasted};
 use crate::icons::Icons;
 use crate::library::{CaptureId, Library, Memory, THUMBNAIL, shrink};
 use crate::overlay;
-use crate::storage::{Done, Job, Storage};
+use crate::storage::{Done, Job, Storage, Write};
 use crate::strip::{self, Strip};
 use crate::text::to_f32;
 use crate::theme;
@@ -32,6 +32,8 @@ pub const REACH: f32 = 7.0;
 const SETTLE: f64 = 0.8;
 /// Seconds news stays in the status line.
 const NEWS: f64 = 4.0;
+/// Seconds the Copy button says that it did.
+const COPIED: f64 = 1.5;
 /// Clicks closer together than this belong together, in seconds and points.
 const DOUBLE: (f64, f32) = (0.5, 5.0);
 
@@ -51,8 +53,9 @@ pub fn run(start: Start) -> Result<(), String> {
         viewport: egui::ViewportBuilder::default()
             .with_title("capta")
             .with_inner_size([width, height])
-            .with_min_inner_size([800.0, 420.0])
-            .with_maximized(memory.maximized),
+            .with_min_inner_size([820.0, 420.0])
+            .with_maximized(memory.maximized)
+            .with_icon(window_icon()),
         persist_window: false,
         // The window does copy, cut and paste itself: see `Host`.
         clipboard_shortcuts: false,
@@ -62,6 +65,15 @@ pub fn run(start: Start) -> Result<(), String> {
         Ok(Box::new(Window::new(&cc.egui_ctx, start, library, memory)) as Box<dyn eframe::App>)
     };
     eframe::run_native("capta", options, Box::new(make)).map_err(|e| format!("The editor could not be opened: {e}"))
+}
+
+fn window_icon() -> egui::IconData {
+    let icon = capta_core::marks::icon(64);
+    let rgba = icon.pixels().iter().flat_map(|p| {
+        let [b, g, r, a] = p.to_le_bytes();
+        [r, g, b, a]
+    });
+    egui::IconData { rgba: rgba.collect(), width: 64, height: 64 }
 }
 
 /// Where the image on screen is kept.
@@ -112,10 +124,23 @@ pub struct Window {
     next: u32,
     /// The document as last seen, and since when it is that.
     seen: (Document, f64),
-    /// The document as last given to the library.
+    /// The document as last given to the storage thread, which sees to it that
+    /// it is written.
     kept: Document,
+    /// Counts the documents shown, so that a late answer is not put on another
+    /// one.
+    session: u32,
     loading: Option<CaptureId>,
+    /// What to write once the user has chosen a file.
+    saving: Option<Image>,
     news: Option<News>,
+    /// What the library could not write yet, as told to the user.
+    unsaved: Option<String>,
+    /// Until when the Copy button says that it did.
+    copied: f64,
+    /// Until when another try to close is taken as meant, in spite of edits
+    /// that could not be saved.
+    warned: f64,
     memory: Memory,
 }
 
@@ -150,8 +175,13 @@ impl Window {
             next: 0,
             seen: (Document::new(), 0.0),
             kept: Document::new(),
+            session: 0,
             loading: None,
+            saving: None,
             news: None,
+            unsaved: None,
+            copied: 0.0,
+            warned: 0.0,
             memory,
         };
         if let Some(text) = broken {
@@ -164,7 +194,14 @@ impl Window {
 
     pub fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        self.listen(&ctx);
+        match ctx.cumulative_frame_nr() {
+            0 => ctx.request_repaint(),
+            // The window appears after the first frame, sometimes behind the
+            // one that was in front.
+            1 => ctx.send_viewport_cmd(ViewportCommand::Focus),
+            _ => {}
+        }
+        self.behind(&ctx);
         self.drops(&ctx);
         self.keys(&ctx);
         self.settle_sizes();
@@ -176,7 +213,16 @@ impl Window {
             ctx.request_repaint();
         }
         self.stage(ui);
-        self.autosave(&ctx);
+    }
+
+    /// What goes on whether the window can be seen or not.
+    fn behind(&mut self, ctx: &Context) {
+        self.listen(ctx);
+        self.catch_up(ctx);
+        self.autosave(ctx);
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.may_close(ctx);
+        }
     }
 
     // ---- Opening and saving --------------------------------------------
@@ -193,14 +239,29 @@ impl Window {
         }
     }
 
-    /// What other processes and the library have for the window.
-    pub fn listen(&mut self, ctx: &Context) {
-        while let Some(open) = self.host.asked() {
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(ViewportCommand::Focus);
-            self.open(ctx, open);
-            self.storage.send(Job::Recent);
+    /// What came from outside.
+    fn listen(&mut self, ctx: &Context) {
+        while let Some(ask) = self.host.asked() {
+            match ask {
+                Ask::Open(open) => {
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    self.open(ctx, open);
+                    self.storage.send(Job::Recent);
+                }
+                Ask::Images(Ok(paths)) => self.add_files(ctx, &paths),
+                Ask::Images(Err(text)) => self.tell(ctx, text, true),
+                Ask::Target(target) => self.save_to(ctx, target),
+                Ask::End => {
+                    self.close();
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+            }
         }
+    }
+
+    /// What the library has for the window.
+    fn catch_up(&mut self, ctx: &Context) {
         while let Some(done) = self.storage.next() {
             match done {
                 Done::Loaded(id, saved) if self.loading == Some(id) => {
@@ -220,13 +281,21 @@ impl Window {
                         Err(text) => self.tell(ctx, text, true),
                     }
                 }
-                Done::Loaded(..) => {}
-                Done::Flattened(image) => {
+                Done::Flattened(session, image) if session == self.session => {
                     let added = image.and_then(|image| self.add(image));
                     self.told(ctx, added);
                 }
+                // The user went on to something else meanwhile.
+                Done::Loaded(..) | Done::Flattened(..) => {}
                 Done::Recent(captures) => self.strip.fill(ctx, captures),
-                Done::Failed(text) => self.tell(ctx, text, true),
+                Done::Failed(text) => {
+                    self.unsaved = Some(text.clone());
+                    self.tell(ctx, text, true);
+                }
+                Done::Recovered => {
+                    self.unsaved = None;
+                    self.tell(ctx, "Everything is saved again.", false);
+                }
             }
         }
     }
@@ -234,13 +303,15 @@ impl Window {
     fn open(&mut self, ctx: &Context, open: Open) {
         match open {
             Open::Nothing => {}
-            Open::Capture(id) if self.place == Place::Library(id) => {}
+            Open::Capture(id) if self.place == Place::Library(id) => self.loading = None,
             Open::Capture(id) => {
                 self.loading = Some(id);
                 self.storage.send(Job::Load(id));
             }
             Open::Clipboard => match self.host.paste() {
                 Ok(Pasted::Nothing) => {}
+                // Files copied for something else are not what was asked for.
+                Ok(Pasted::Files(paths)) if paths.len() != 1 || !files::is_image(&paths[0]) => {}
                 Ok(pasted) => {
                     self.clear();
                     self.put(ctx, pasted);
@@ -253,6 +324,7 @@ impl Window {
     /// Show another document. The one before must have been kept.
     fn show(&mut self, doc: Document, place: Place, next: u32) {
         self.writing = None;
+        self.session += 1;
         self.kept.clone_from(&doc);
         self.seen.0.clone_from(&doc);
         self.editor = Editor::new(doc, *self.editor.looks());
@@ -285,7 +357,7 @@ impl Window {
                     return Err(text);
                 }
             },
-            Place::Library(id) => self.storage.send(Job::AddPicture(id, number, image)),
+            Place::Library(id) => self.storage.send(Job::Write(id, Write::AddPicture(number, image))),
             Place::Nowhere => {}
         }
         Ok(())
@@ -314,19 +386,31 @@ impl Window {
         self.add_files(ctx, &paths);
     }
 
-    /// Give the edits to the library, if there are new ones.
+    /// Leave the text, and give the edits to the library.
     fn keep(&mut self) {
         self.end_writing();
-        let doc = self.editor.doc();
+        self.store();
+    }
+
+    /// Give the edits to the library, if there are new ones, also in the
+    /// middle of a text.
+    fn store(&mut self) {
         let Place::Library(id) = self.place else { return };
-        if *doc == self.kept || doc.canvas.is_empty() {
+        let mut doc = self.editor.doc().clone();
+        if let Some(i) = self.editor.writing()
+            && matches!(&doc.marks[i].shape, Shape::Balloon { text, .. } if text.trim().is_empty())
+        {
+            // It goes away if it is left like this.
+            doc.marks.remove(i);
+        }
+        if doc == self.kept || doc.canvas.is_empty() {
             return;
         }
-        if let Some(image) = self.painter.flatten(doc, doc.canvas) {
-            self.storage.send(Job::Keep(id, doc.clone(), shrink(&image, THUMBNAIL)));
+        if let Some(image) = self.painter.flatten(&doc, doc.canvas) {
+            self.storage.send(Job::Write(id, Write::Keep(doc.clone(), shrink(&image, THUMBNAIL))));
             self.storage.send(Job::Recent);
         }
-        self.kept.clone_from(doc);
+        self.kept = doc;
     }
 
     /// Save once nothing has changed for a moment.
@@ -335,24 +419,45 @@ impl Window {
         if *self.editor.doc() != self.seen.0 {
             self.seen = (self.editor.doc().clone(), now);
         }
-        if self.kept == self.seen.0 || self.editor.is_dragging() || self.editor.writing().is_some() {
+        if self.kept == self.seen.0 || self.editor.is_dragging() {
             return;
         }
         let left = self.seen.1 + SETTLE - now;
         if left > 0.0 {
             ctx.request_repaint_after_secs(left_f32(left));
         } else {
-            self.keep();
+            self.store();
+        }
+    }
+
+    /// The user wants to close the window. Edits that cannot be saved keep it
+    /// open once, with the reason.
+    fn may_close(&mut self, ctx: &Context) {
+        self.keep();
+        let flushed = self.storage.flush();
+        // What it tells must not take the place of the warning below.
+        self.catch_up(ctx);
+        let lost = match flushed {
+            Err(text) => text,
+            Ok(()) if self.place == Place::Nowhere => "This image is not in the library.".into(),
+            Ok(()) => return,
+        };
+        let now = ctx.input(|i| i.time);
+        if now >= self.warned {
+            self.warned = now + 3.0 * NEWS;
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.tell(ctx, format!("{lost} Close again to leave without saving."), true);
         }
     }
 
     /// Save everything, before the window goes away.
     pub fn close(&mut self) {
-        self.editor.finish();
+        self.host.closing();
         self.keep();
         self.memory.looks = *self.editor.looks();
         self.storage.send(Job::Remember(self.memory));
         self.storage.finish();
+        self.host.closed();
     }
 
     fn copy(&mut self, ctx: &Context) {
@@ -360,8 +465,13 @@ impl Window {
         let doc = self.editor.doc();
         let part = self.editor.area().filter(|_| self.editor.tool() == Tool::Area);
         let Some(image) = self.painter.flatten(doc, part.unwrap_or(doc.canvas)) else { return };
-        match self.host.copy(&image) {
+        let capture = match self.place {
+            Place::Library(id) if part.is_none() => Some(id),
+            _ => None,
+        };
+        match self.host.copy(&image, capture) {
             Ok(()) => {
+                self.copied = ctx.input(|i| i.time) + COPIED;
                 let what = if part.is_some() { "Copied this part" } else { "Copied" };
                 self.tell(ctx, format!("{what}, {} × {} px.", image.width(), image.height()), false);
             }
@@ -372,8 +482,17 @@ impl Window {
     fn save(&mut self, ctx: &Context) {
         self.end_writing();
         let doc = self.editor.doc();
-        let Some(image) = self.painter.flatten(doc, doc.canvas) else { return };
-        let saved = self.host.choose_target().and_then(|path| {
+        if let Some(image) = self.painter.flatten(doc, doc.canvas) {
+            // As it is now, whatever is on screen when the answer comes.
+            self.saving = Some(image);
+            self.host.choose_target();
+        }
+        ctx.request_repaint();
+    }
+
+    fn save_to(&mut self, ctx: &Context, target: Result<Option<PathBuf>, String>) {
+        let Some(image) = self.saving.take() else { return };
+        let saved = target.and_then(|path| {
             let Some(path) = path else { return Ok(None) };
             files::write(&path, &image).map(|()| Some(path))
         });
@@ -396,10 +515,7 @@ impl Window {
         let empty = self.editor.doc().canvas.is_empty();
         match act {
             Act::New => self.clear(),
-            Act::AddFile => match self.host.choose_images() {
-                Ok(paths) => self.add_files(ctx, &paths),
-                Err(text) => self.tell(ctx, text, true),
-            },
+            Act::AddFile => self.host.choose_images(),
             Act::Paste => match self.host.paste() {
                 Ok(pasted) => self.put(ctx, pasted),
                 Err(text) => self.tell(ctx, text, true),
@@ -409,7 +525,7 @@ impl Window {
                 self.storage.send(Job::Recent);
             }
             Act::OpenCapture(id) => self.open(ctx, Open::Capture(id)),
-            Act::AddCapture(id) => self.storage.send(Job::Flatten(id)),
+            Act::AddCapture(id) => self.storage.send(Job::Flatten(id, self.session)),
             // The rest needs an image.
             _ if empty => {}
             Act::Tool(tool) => self.editor.set_tool(tool),
@@ -578,7 +694,8 @@ impl Window {
         if self.editor.doc().canvas.is_empty() {
             if self.loading.is_none() {
                 let mut act = None;
-                Bars { icons: &mut self.icons, editor: &self.editor, act: &mut act }.start(ui, !self.strip.is_empty());
+                Bars { icons: &mut self.icons, editor: &self.editor, copied: false, act: &mut act }
+                    .start(ui, !self.strip.is_empty());
                 if let Some(act) = act {
                     self.act(ui.ctx(), act);
                     ui.ctx().request_repaint();
@@ -778,7 +895,11 @@ impl Window {
         }
         let bar = |x, y| Frame::new().fill(theme::BAR).inner_margin(Margin::symmetric(x, y));
         let empty = self.editor.doc().canvas.is_empty();
-        let mut bars = Bars { icons: &mut self.icons, editor: &self.editor, act };
+        let copied = self.copied > now;
+        if copied {
+            ctx.request_repaint_after_secs(left_f32(self.copied - now));
+        }
+        let mut bars = Bars { icons: &mut self.icons, editor: &self.editor, copied, act };
         Panel::top("tools")
             .exact_size(bars::TOOLS_HEIGHT)
             .resizable(false)
@@ -793,7 +914,8 @@ impl Window {
                 .frame(bar(12, 0))
                 .show(ui, |ui| bars.settings(ui));
         }
-        let news = self.news.as_ref().map(|n| (n.text.as_str(), n.bad));
+        let lasting = self.unsaved.as_ref().map(|text| (text.as_str(), true));
+        let news = self.news.as_ref().map(|n| (n.text.as_str(), n.bad)).or(lasting);
         Panel::bottom("status")
             .exact_size(bars::STATUS_HEIGHT)
             .resizable(false)
@@ -818,7 +940,7 @@ impl Window {
 impl eframe::App for Window {
     /// Runs also while the window is minimised.
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        self.listen(ctx);
+        self.behind(ctx);
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
