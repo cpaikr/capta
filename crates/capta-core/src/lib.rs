@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod capture;
+pub mod edit;
 pub mod geom;
 pub mod highlight;
 pub mod image;

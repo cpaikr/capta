@@ -25,12 +25,12 @@ start from the tray menu or a key pressed during capture.
 
 **Edit**
 
-- Arrows, boxes, highlighter and text.
-- Step numbers that count up by themselves.
-- Blur, pixelate or black out.
+- Arrows, boxes, highlighter, and text balloons with or without a pointer.
+- Stickers: numbers or letters that count up by themselves, and check marks.
+- Black out (the default), pixelate or blur.
 - Crop, cut-out with a torn edge, resize, border and shadow.
-- Paste or drop an existing image to annotate it.
-- Combine captures by dragging a past one onto the current one.
+- Paste, drop or open more images and arrange them as one.
+- Copy part of the image, which can be pasted back as an image of its own.
 
 **Output**
 
@@ -67,6 +67,26 @@ owner's choice, saved tool styles, and pinning captures on screen.
 - **egui for the editor and library.** The grid, search and Korean text input are
   too much to build by hand. Microsoft's `windows-reactor` (WinUI) looks more
   native but was still a preview with open crash bugs on 2026-12-17.
+- **The editor's tools, look and order of work** were agreed with the owner on
+  2026-12-24. Tools come before storage. New marks are red with 3 px lines,
+  balloons are cream, and stickers are red circles with a white ring. Left out:
+  a stamp library, a freehand pen and templates.
+- **Each tool keeps its last colour and size.** Named, saved styles stay out.
+- **Pictures lie below all marks, and marks move with the picture they are on.**
+  A black-out can then never slide off what it hides, or end up under a pasted
+  picture. An arrow between two pictures keeps each end on its own picture.
+- **Cropping drops what is outside instead of hiding it,** so a picture pasted
+  there later cannot bring it back. The library still has the original.
+- **Copy always takes the whole image,** also while a mark is selected, because
+  a mark stays selected after it is drawn. The copy tool takes a part, and
+  Ctrl+D duplicates a mark.
+- **`vello_cpu` draws the marks and `parley` lays out the text,** in one bitmap
+  that is both shown and exported, instead of Direct2D as first proposed. Both
+  are portable, so the drawing can be tested anywhere, and `vello_cpu` is
+  already part of egui. Measured on an M1 Mac: 2 ms for a 1920 x 1200 image
+  with seven marks, 5 ms at 3840 x 2160.
+- **Blur is made from the pixelated picture,** so it never shows more than that
+  does. Both are weaker than black and the editor says so.
 - **SQLite plus PNG files for the library.** Originals are ordinary PNG files;
   dates, app names, window titles and annotations go in one database.
 - **The library holds unredacted originals and window titles,** accepted by the
@@ -193,9 +213,11 @@ owner's choice, saved tool styles, and pinning captures on screen.
 
 | Part | Choice |
 | --- | --- |
-| Language | Rust. `eframe` 0.38 needs 1.95 or newer, so raise the 1.92 pin at milestone 4. |
+| Language | Rust 1.95, which `eframe` 0.38 needs |
 | Tray, hotkeys, overlay, hook, detection, clipboard, preview | `windows` 0.101, called directly with no helper crates |
-| Editor and library window | `eframe`/`egui` 0.38, in its own process |
+| Editor and library window | `eframe`/`egui` 0.38 with OpenGL (`glow`), in its own process |
+| Drawing marks and text | `vello_cpu` 0.4 and `parley` 0.13, the newest that share egui 0.38's versions |
+| Stored edits | JSON through `serde` |
 | Library index | `rusqlite` 0.44 with bundled SQLite |
 | Image files | `image` 0.25, only the PNG and JPEG formats |
 | Settings | `toml` |
@@ -247,13 +269,18 @@ Each one leaves a usable app.
 
      On 2026-12-21 a single click inside the region began to copy it. Covered by
      unit tests only, not yet checked live.
-4. **Editor.** Start with a small egui test of Korean typing, startup time and
-   memory. Then store captures on disk, the preview, the editor process, arrows,
-   boxes, highlighter, text, step numbers, redaction, crop, undo, copy, save, and
-   opening existing images.
+4. **Editor.** In progress since 2026-12-24, in this order:
+   1. The rules for editing (`capta-core::edit`), the drawing, and the window
+      with a Korean text balloon.
+   2. Opening from the tray menu, a hotkey or the adjust toolbar with the
+      clipboard's image; pasting, moving, snapping, cropping, undo, copy, save.
+   3. Boxes, arrows and stickers.
+   4. Balloons.
+   5. Highlighter, black-out, copying a part, cut-out and border.
+   6. Saved captures that reopen with everything editable, and the preview.
 5. **Library.** Recent strip, grid by day, search, reopening with edits, size
    warning, and the trash with restore and empty.
-6. **Finishing touches.** Cut-out, resize, border, shadow, combining captures.
+6. **Finishing touches.** Resizing the finished image, shadow.
 7. **Scrolling capture.** Last, because it is the hardest.
 
 ## Open questions
@@ -261,11 +288,21 @@ Each one leaves a usable app.
 | Question | Decide by | Notes |
 | --- | --- | --- |
 | Does the 20 MB memory target mean the working set or private memory? | Milestone 4 | UI Automation brought the idle working set to about 20 MB and 25-40 MB after captures, mostly shared Windows libraries. Private memory stayed at 2-5 MB. See Targets. |
-| Does egui hold up for Korean typing? | Milestone 4, before building on it | Its Windows IME support improved in 2026 but has open bugs. If it fails, compare `windows-reactor` and Direct2D. |
-| What draws annotations? | Milestone 4 | Screen and export must match. Proposed: Direct2D draws them into a bitmap, and egui only shows it. |
 | Size limit and day count? | Milestone 5 | Proposed defaults: warn at 5 GB, offer 30 days. Both adjustable. |
 | Which key starts scrolling during a capture? | Milestone 7 | |
 | Keep the name capta? | Before a public release | A Rust audio crate already uses it on crates.io. Products and trademarks have not been checked. |
+
+## Waiting for Windows
+
+The editor is being written on a Mac, where the Windows code is compiled and
+linted but never linked or run. Check on the owner's PC:
+
+- Typing Korean into a balloon: composing, clicking away in the middle of a
+  syllable, Backspace inside one, and the candidate window's place. If it
+  fails, compare `windows-reactor` before building further on egui.
+- That the editor starts at all where only basic OpenGL is available, such as
+  in a remote desktop session. If not, switch `eframe` to `wgpu`.
+- Startup time and memory of the editor (see Targets).
 
 ## Targets
 
@@ -300,5 +337,4 @@ Guesses to test against, not measurements:
 
 ## Next step
 
-Start milestone 4 with the small egui test of Korean typing, startup time and
-memory, after raising the Rust pin to 1.95.
+Continue milestone 4 with the drawing and the window.

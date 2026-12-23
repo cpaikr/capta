@@ -15,6 +15,9 @@ license = "Elastic-2.0"
 capta-core = { path = "crates/capta-core" }
 # Only the parser: settings are read into a plain table and checked by hand.
 toml = { version = "1.2", default-features = false, features = ["std", "parse", "serde"] }
+# Edits are stored as JSON in the library.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

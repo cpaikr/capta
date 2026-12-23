@@ -4,7 +4,9 @@
 //! one. Rectangles are half-open: a pixel `(x, y)` is inside when
 //! `left <= x < right` and `top <= y < bottom`.
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Point {
     pub x: i32,
     pub y: i32,
@@ -16,7 +18,7 @@ impl Point {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rect {
     pub left: i32,
     pub top: i32,
@@ -50,6 +52,10 @@ impl Rect {
 
     pub const fn top_left(&self) -> Point {
         Point::new(self.left, self.top)
+    }
+
+    pub const fn center(&self) -> Point {
+        Point::new(self.left + self.width() / 2, self.top + self.height() / 2)
     }
 
     pub const fn is_empty(&self) -> bool {

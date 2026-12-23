@@ -3,17 +3,21 @@
 **Status:** milestones 1 to 3 are built: the tray process, the capture state
 machine, the overlay, the mouse and keyboard hooks, the clipboard copy,
 highlighting with its detection thread, the capture controls (keys,
-adjusting a region, repeat and delay), and the adjust step's toolbar. The
-editor, the library and the storage thread are still intended design.
+adjusting a region, repeat and delay), and the adjust step's toolbar. Of the
+editor, the editing rules are built. Its window, the library and the storage
+thread are still intended design.
 
-## Two crates
+## Three crates
 
 | Crate | Holds | Must not hold |
 | --- | --- | --- |
-| `capta-core` | Rules: rectangles, selection levels, capture states, the editable image and its annotations, scroll stitching | Windows calls, `unsafe`, threads, clocks |
-| `capta` | Windows: tray, hotkeys, overlay, mouse hook, UI Automation, screen copy, clipboard, preview, library storage, editor window | Rules that could be tested without a desktop |
+| `capta-core` | Rules: rectangles, selection levels, capture states, the editable image and its annotations, scroll stitching | Windows calls, `unsafe`, threads, clocks, drawing of marks |
+| `capta-editor` | The editor: drawing an edited image, its window, and the library's files | Windows calls, `unsafe`, rules that need no fonts or window |
+| `capta` | Windows: tray, hotkeys, overlay, mouse hook, UI Automation, screen copy, clipboard, preview, file dialogs, starting the editor | Rules that could be tested without a desktop |
 
-Split further only when a real need appears.
+`capta-editor` is separate because nothing in it needs Windows: it can be run,
+looked at and tested on any system. What it needs from Windows it asks for
+through one trait, `Host`, that `capta` implements.
 
 ### Where things are
 
@@ -21,6 +25,7 @@ Split further only when a real need appears.
 | --- | --- |
 | `capture` | The capture `Session`: events in, redraw, lookups, a pointer move or end out; capture keys, adjusting what a drag, click or Enter selected, the click that copies it, double-clicks, stale answers, the 250 ms fallback and the time limits. Also the rules for repeating the last region and the countdown's seconds |
 | `highlight` | Turning what was found at a point into levels, and the wheel's place in them |
+| `edit` | The edited image and what the mouse and keys do to it: pictures, marks, canvas, tools, selection, snapping and undo |
 | `toolbar` | Where the adjust step's toolbar goes, what is under a point on it, and typing a size into its fields |
 | `input` | Which mouse input and capture keys the hooks swallow, and which presses they report |
 | `geom`, `image` | Rectangles, pixel buffers, the frozen or live backdrop, the clipboard DIB |
@@ -169,9 +174,17 @@ memory while idle.
 
 ## Editing
 
-Keep the captured pixels unchanged and store annotations, crop and effects as a
-list of edits applied when drawing or exporting. This makes undo simple and
-keeps step numbers correct when one is deleted.
+Keep the captured pixels unchanged. A `Document` lists the pictures with their
+places and visible parts, and the marks over them. It is small, so undo keeps
+whole earlier copies of it, and drags work from the copy made at the press.
+Sticker numbers come from the order of the stickers, so they stay right when
+one is deleted. The canvas follows its content until it is cropped.
+
+`Editor` turns presses, drags and commands into a changed `Document`. The window
+draws the result and never changes it on its own. Text sizes are the one thing
+the rules cannot know, so the window measures and `Editor` places.
+
+The bitmap on screen is drawn by the same code as the exported one.
 
 Anything copied or saved from the editor must contain only the flattened pixels,
 never the original under a redaction. The library is the one place that keeps
