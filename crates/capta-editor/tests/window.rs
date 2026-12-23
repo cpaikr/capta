@@ -493,7 +493,8 @@ fn edits_that_cannot_be_saved_hold_the_window_open_once() {
     fs::create_dir_all(blocked.join("in the way")).expect("a folder");
     t.paste(100, 100, RED);
     assert!(!t.closes());
-    t.steps();
+    assert!(!t.closes(), "a double click on the button is no answer to a warning it has not seen");
+    t.harness.run_steps(60);
     assert!(t.harness.query_by_label_contains("Close again to leave without saving").is_some());
     assert!(t.closes(), "the user insists");
     // It is tried again by itself, and the warning goes away.
@@ -504,15 +505,41 @@ fn edits_that_cannot_be_saved_hold_the_window_open_once() {
 }
 
 #[test]
-fn an_image_that_is_nowhere_is_not_lost_without_a_word() {
-    let file = std::env::temp_dir().join(format!("capta-window-{}-nowhere", std::process::id()));
+fn a_library_that_works_again_gets_everything_from_before() {
+    let file = std::env::temp_dir().join(format!("capta-window-{}-works-again", std::process::id()));
+    let _ = fs::remove_dir_all(&file);
     let _ = fs::remove_file(&file);
     fs::write(&file, "in the way").expect("write");
-    let mut t = Test::again(file, Open::Nothing);
+    let mut t = Test::again(file.clone(), Open::Nothing);
     assert!(t.closes(), "there is nothing to lose");
     t.paste(400, 300, PAPER);
+    t.key(Key::B);
+    t.drag((-50.0, -50.0), (50.0, 50.0));
+    // Also what is no longer on screen.
+    t.ctrl(Key::N);
     assert!(!t.closes());
+    fs::remove_file(&file).expect("out of the way");
+    t.until("the news", |t| t.harness.query_by_label_contains("Everything is saved again").is_some());
     assert!(t.closes());
+    assert_eq!(read(&file)[0].doc.marks.len(), 1);
+}
+
+#[test]
+fn files_chosen_for_one_image_are_not_added_to_another() {
+    let mut t = Test::pasted("chosen");
+    let path = t.library.join("chosen.png");
+    capta_editor::files::write(&path, &plain(120, 80, PAPER)).expect("write");
+    let mut choose = |meanwhile: Option<Key>| {
+        t.ctrl(Key::O);
+        if let Some(key) = meanwhile {
+            t.ctrl(key);
+        }
+        t.desk.borrow_mut().asked.push(Ask::Images(Ok(vec![path.clone()])));
+        t.steps();
+        t.harness.query_by_label_contains("Another image was opened meanwhile").is_some()
+    };
+    assert_eq!([choose(None), choose(Some(Key::N))], [false, true]);
+    assert_eq!(t.close()[0].doc.pictures.len(), 2, "only the first time");
 }
 
 #[test]

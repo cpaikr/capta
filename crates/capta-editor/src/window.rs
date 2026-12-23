@@ -34,6 +34,8 @@ const SETTLE: f64 = 0.8;
 const NEWS: f64 = 4.0;
 /// Seconds the Copy button says that it did.
 const COPIED: f64 = 1.5;
+/// How long it takes at least to read a warning, in seconds.
+const READ: f64 = 0.7;
 /// Clicks closer together than this belong together, in seconds and points.
 const DOUBLE: (f64, f32) = (0.5, 5.0);
 
@@ -82,8 +84,6 @@ enum Place {
     /// Nowhere yet; its first picture makes a new capture.
     New,
     Library(CaptureId),
-    /// The library refused it, as the user has been told.
-    Nowhere,
 }
 
 struct News {
@@ -138,9 +138,15 @@ pub struct Window {
     unsaved: Option<String>,
     /// Until when the Copy button says that it did.
     copied: f64,
-    /// Until when another try to close is taken as meant, in spite of edits
-    /// that could not be saved.
-    warned: f64,
+    /// When the warning about edits that could not be saved was on screen
+    /// first, after which another try to close is taken as meant.
+    warned: Option<f64>,
+    /// The warning is on its way to the screen.
+    warning: bool,
+    /// The image that files are being chosen for, as a `session`.
+    adding: u32,
+    /// The last frame that `behind` ran in.
+    ran: Option<u64>,
     memory: Memory,
 }
 
@@ -181,7 +187,10 @@ impl Window {
             news: None,
             unsaved: None,
             copied: 0.0,
-            warned: 0.0,
+            warned: None,
+            warning: false,
+            adding: 0,
+            ran: None,
             memory,
         };
         if let Some(text) = broken {
@@ -217,6 +226,14 @@ impl Window {
 
     /// What goes on whether the window can be seen or not.
     fn behind(&mut self, ctx: &Context) {
+        // Both `logic` and `ui` come here in a frame that is drawn.
+        let frame = ctx.cumulative_frame_nr();
+        if self.ran.replace(frame) == Some(frame) {
+            return;
+        }
+        if std::mem::take(&mut self.warning) {
+            self.warned = Some(ctx.input(|i| i.time));
+        }
         self.listen(ctx);
         self.catch_up(ctx);
         self.autosave(ctx);
@@ -249,7 +266,13 @@ impl Window {
                     self.open(ctx, open);
                     self.storage.send(Job::Recent);
                 }
-                Ask::Images(Ok(paths)) => self.add_files(ctx, &paths),
+                Ask::Images(Ok(paths)) if paths.is_empty() || self.adding == self.session => {
+                    self.add_files(ctx, &paths);
+                }
+                Ask::Images(Ok(_)) => {
+                    let text = "Another image was opened meanwhile. Choose the file again to add it to this one.";
+                    self.tell(ctx, text, true);
+                }
                 Ask::Images(Err(text)) => self.tell(ctx, text, true),
                 Ask::Target(target) => self.save_to(ctx, target),
                 Ask::End => {
@@ -285,13 +308,12 @@ impl Window {
                     let added = image.and_then(|image| self.add(image));
                     self.told(ctx, added);
                 }
-                // The user went on to something else meanwhile.
-                Done::Loaded(..) | Done::Flattened(..) => {}
-                Done::Recent(captures) => self.strip.fill(ctx, captures),
-                Done::Failed(text) => {
-                    self.unsaved = Some(text.clone());
-                    self.tell(ctx, text, true);
-                }
+                Done::Recent(Ok(captures)) => self.strip.fill(ctx, captures),
+                Done::Recent(Err(text)) if self.unsaved.is_none() => self.tell(ctx, text, true),
+                // The user went on to something else meanwhile, or knows.
+                Done::Loaded(..) | Done::Flattened(..) | Done::Recent(Err(_)) => {}
+                // Shown for as long as it lasts, after any other message.
+                Done::Failed(text) => self.unsaved = Some(text),
                 Done::Recovered => {
                     self.unsaved = None;
                     self.tell(ctx, "Everything is saved again.", false);
@@ -350,15 +372,8 @@ impl Window {
         self.editor.paste(number, image.width(), image.height());
         self.view.fit();
         match self.place {
-            Place::New => match self.storage.add(image) {
-                Ok(id) => self.place = Place::Library(id),
-                Err(text) => {
-                    self.place = Place::Nowhere;
-                    return Err(text);
-                }
-            },
+            Place::New => self.place = Place::Library(self.storage.add(image)),
             Place::Library(id) => self.storage.send(Job::Write(id, Write::AddPicture(number, image))),
-            Place::Nowhere => {}
         }
         Ok(())
     }
@@ -437,17 +452,15 @@ impl Window {
         let flushed = self.storage.flush();
         // What it tells must not take the place of the warning below.
         self.catch_up(ctx);
-        let lost = match flushed {
-            Err(text) => text,
-            Ok(()) if self.place == Place::Nowhere => "This image is not in the library.".into(),
-            Ok(()) => return,
-        };
+        let Err(lost) = flushed else { return };
         let now = ctx.input(|i| i.time);
-        if now >= self.warned {
-            self.warned = now + 3.0 * NEWS;
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.tell(ctx, format!("{lost} Close again to leave without saving."), true);
+        // A click from before the warning could be read does not answer it.
+        if self.warned.is_some_and(|since| (READ..3.0 * NEWS).contains(&(now - since))) {
+            return;
         }
+        self.warning = true;
+        ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        self.tell(ctx, format!("{lost} Close again to leave without saving."), true);
     }
 
     /// Save everything, before the window goes away.
@@ -515,7 +528,10 @@ impl Window {
         let empty = self.editor.doc().canvas.is_empty();
         match act {
             Act::New => self.clear(),
-            Act::AddFile => self.host.choose_images(),
+            Act::AddFile => {
+                self.adding = self.session;
+                self.host.choose_images();
+            }
             Act::Paste => match self.host.paste() {
                 Ok(pasted) => self.put(ctx, pasted),
                 Err(text) => self.tell(ctx, text, true),
@@ -925,7 +941,7 @@ impl Window {
         if self.memory.recent || (empty && !self.strip.is_empty()) {
             let current = match self.place {
                 Place::Library(id) => Some(id),
-                Place::New | Place::Nowhere => None,
+                Place::New => None,
             };
             Panel::bottom("recent")
                 .exact_size(strip::HEIGHT)

@@ -86,6 +86,14 @@ fn unwritable(e: &std::io::Error) -> String {
     format!("The capture library could not be written: {e}")
 }
 
+impl CaptureId {
+    /// The number of a capture taken now, if it is still free.
+    pub fn now() -> CaptureId {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+        CaptureId(i64::try_from(now).unwrap_or(0))
+    }
+}
+
 impl Library {
     pub fn open(dir: &Path) -> Result<Library> {
         fs::create_dir_all(dir).map_err(|e| unwritable(&e))?;
@@ -117,8 +125,7 @@ impl Library {
 
     /// Set a place aside for a new capture.
     pub fn reserve(dir: &Path) -> Result<CaptureId> {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
-        let mut id = i64::try_from(now).unwrap_or(0);
+        let CaptureId(mut id) = CaptureId::now();
         loop {
             match fs::create_dir(dir.join(id.to_string())) {
                 Ok(()) => return Ok(CaptureId(id)),
@@ -140,6 +147,8 @@ impl Library {
     /// Add a capture in the place set aside for it. The picture is written
     /// before the row, so there is never a row without its picture.
     pub fn add(&self, id: CaptureId, image: &Image, source: &Source) -> Result<()> {
+        // It is missing if the place could not be set aside at the time.
+        fs::create_dir_all(self.dir.join(id.0.to_string())).map_err(|e| unwritable(&e))?;
         self.add_picture(id, ImageId(0), image)?;
         files::write(&self.thumbnail(id), &shrink(image, THUMBNAIL))?;
         let row = params![id.0, source.app, source.title, image.width(), image.height()];

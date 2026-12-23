@@ -20,6 +20,8 @@ use crate::library::{CaptureId, Library, Memory, Saved, Source};
 const RECENT: u32 = 40;
 /// How long to wait before trying again to write what failed.
 const AGAIN: Duration = Duration::from_secs(2);
+/// How long the window waits for it before it closes, or warns.
+const PATIENCE: Duration = Duration::from_secs(3);
 
 /// Something to write that must not be lost.
 pub enum Write {
@@ -45,9 +47,10 @@ pub enum Job {
 pub enum Done {
     Loaded(CaptureId, Result<Box<Saved>, String>),
     Flattened(u32, Result<Image, String>),
-    Recent(Vec<(CaptureId, Image)>),
+    Recent(Result<Vec<(CaptureId, Image)>, String>),
+    /// Something could not be written, and is tried again until it is.
     Failed(String),
-    /// What had failed is written now.
+    /// Everything is written after all.
     Recovered,
 }
 
@@ -65,16 +68,15 @@ impl Storage {
     pub fn start(dir: &Path, library: Result<Library, String>, wake: impl Fn() + Send + 'static) -> Storage {
         let (jobs, inbox) = mpsc::channel();
         let (outbox, done) = mpsc::channel();
-        let work = move || {
-            let mut worker = Worker { library, painter: None, owed: Vec::new() };
-            worker.run(&inbox, |answer| {
-                // Nobody listens any more while the editor closes.
-                let _ = outbox.send(answer);
-                wake();
-            });
+        let answer = move |answer| {
+            // Nobody listens any more while the editor closes.
+            let _ = outbox.send(answer);
+            wake();
         };
-        let thread = thread::Builder::new().name("storage".into()).spawn(work).ok();
-        Storage { dir: dir.to_owned(), jobs: Some(jobs), done, thread }
+        let dir = dir.to_owned();
+        let mut worker = Worker { dir: dir.clone(), library, painter: None, owed: Vec::new(), behind: false, answer };
+        let thread = thread::Builder::new().name("storage".into()).spawn(move || worker.run(&inbox)).ok();
+        Storage { dir, jobs: Some(jobs), done, thread }
     }
 
     pub fn send(&self, job: Job) {
@@ -88,12 +90,16 @@ impl Storage {
         self.done.try_recv().ok()
     }
 
-    /// Wait until everything sent so far is written, or has failed.
+    /// Wait until everything sent so far is written, or has failed. Another
+    /// program that holds the library must not freeze the window for long.
     pub fn flush(&self) -> Result<(), String> {
         let (answer, written) = mpsc::channel();
         self.send(Job::Flush(answer));
-        // No answer means there is no thread, and nothing left to wait for.
-        written.recv().unwrap_or(Ok(()))
+        match written.recv_timeout(PATIENCE) {
+            Ok(written) => written,
+            Err(RecvTimeoutError::Timeout) => Err("Some edits are still being saved.".into()),
+            Err(RecvTimeoutError::Disconnected) => Err("The capture library stopped.".into()),
+        }
     }
 
     /// Wait until everything sent so far is written, and take no more.
@@ -105,22 +111,28 @@ impl Storage {
     }
 
     /// Start a new capture with this picture.
-    pub fn add(&self, image: Image) -> Result<CaptureId, String> {
-        let id = Library::reserve(&self.dir)?;
+    pub fn add(&self, image: Image) -> CaptureId {
+        // Without a folder, writing makes one as soon as it can.
+        let id = Library::reserve(&self.dir).unwrap_or_else(|_| CaptureId::now());
         self.send(Job::Write(id, Write::Add(image)));
-        Ok(id)
+        id
     }
 }
 
-struct Worker {
+struct Worker<F> {
+    dir: PathBuf,
+    /// Tried again whenever it is needed, if it could not be opened.
     library: Result<Library, String>,
     painter: Option<Painter>,
     /// What could not be written yet, oldest first.
     owed: Vec<(CaptureId, Write)>,
+    /// The window was told that something could not be written.
+    behind: bool,
+    answer: F,
 }
 
-impl Worker {
-    fn run(&mut self, inbox: &Receiver<Job>, mut answer: impl FnMut(Done)) {
+impl<F: FnMut(Done)> Worker<F> {
+    fn run(&mut self, inbox: &Receiver<Job>) {
         loop {
             let job = if self.owed.is_empty() {
                 inbox.recv().map_err(|_| RecvTimeoutError::Disconnected)
@@ -128,12 +140,8 @@ impl Worker {
                 inbox.recv_timeout(AGAIN)
             };
             match job {
-                Ok(job) => self.carry_out(job, &mut answer),
-                Err(RecvTimeoutError::Timeout) => {
-                    if self.settle().is_ok() {
-                        answer(Done::Recovered);
-                    }
-                }
+                Ok(job) => self.carry_out(job),
+                Err(RecvTimeoutError::Timeout) => _ = self.settle(),
                 Err(RecvTimeoutError::Disconnected) => {
                     // The last chance.
                     let _ = self.settle();
@@ -143,37 +151,34 @@ impl Worker {
         }
     }
 
-    fn carry_out(&mut self, job: Job, answer: &mut impl FnMut(Done)) {
+    fn carry_out(&mut self, job: Job) {
         match job {
             Job::Write(id, write) => {
-                let behind = !self.owed.is_empty();
                 if matches!(write, Write::Keep(..)) {
                     self.owed.retain(|(owed, w)| *owed != id || !matches!(w, Write::Keep(..)));
                 }
                 self.owed.push((id, write));
-                match self.settle() {
-                    Ok(()) if behind => answer(Done::Recovered),
-                    Ok(()) => {}
-                    Err(text) => answer(Done::Failed(text)),
-                }
+                let _ = self.settle();
             }
-            Job::Load(id) => answer(Done::Loaded(id, self.load(id).map(Box::new))),
+            Job::Load(id) => {
+                let saved = self.load(id).map(Box::new);
+                (self.answer)(Done::Loaded(id, saved));
+            }
             Job::Flatten(id, number) => {
                 let flat = self.load(id).and_then(|s| flatten(self.painter.get_or_insert_with(Painter::new), &s));
-                answer(Done::Flattened(number, flat));
+                (self.answer)(Done::Flattened(number, flat));
             }
             Job::Recent => {
                 let small = |l: &Library| {
                     let ids = l.recent(RECENT)?;
                     Ok(ids.into_iter().filter_map(|id| Some((id, l.small(id).ok()?))).collect())
                 };
-                let library = self.library.as_ref().map_err(Clone::clone);
-                answer(library.and_then(small).map_or_else(Done::Failed, Done::Recent));
+                let recent = self.library().and_then(small);
+                (self.answer)(Done::Recent(recent));
             }
             Job::Remember(memory) => {
-                if let Err(text) = self.library.as_ref().map_err(Clone::clone).and_then(|l| l.remember(&memory)) {
-                    answer(Done::Failed(text));
-                }
+                // Not worth a word to someone who is closing the window.
+                let _ = self.library().and_then(|l| l.remember(&memory));
             }
             Job::Flush(done) => {
                 let _ = done.send(self.settle());
@@ -181,32 +186,58 @@ impl Worker {
         }
     }
 
-    /// Try to write everything that is owed. What belongs to a capture stays
-    /// in order: its edits are not written before the pictures they use.
+    fn library(&mut self) -> Result<&Library, String> {
+        if self.library.is_err() {
+            self.library = Library::open(&self.dir);
+        }
+        self.library.as_ref().map_err(Clone::clone)
+    }
+
+    /// Try to write everything that is owed, and tell the window when that
+    /// begins to fail and when it works again.
     fn settle(&mut self) -> Result<(), String> {
+        let written = self.write();
+        match &written {
+            Err(text) if !self.behind => (self.answer)(Done::Failed(text.clone())),
+            Ok(()) if self.behind => (self.answer)(Done::Recovered),
+            _ => {}
+        }
+        self.behind = written.is_err();
+        written
+    }
+
+    /// What belongs to a capture stays in order: its edits are not written
+    /// before the pictures they use.
+    fn write(&mut self) -> Result<(), String> {
         if self.owed.is_empty() {
             return Ok(());
         }
-        let library = self.library.as_ref().map_err(Clone::clone)?;
+        let mut owed = std::mem::take(&mut self.owed);
         let mut stuck = Vec::new();
-        let mut first = None;
-        self.owed.retain(|(id, write)| {
-            if stuck.contains(id) {
-                return true;
-            }
-            let written = match write {
-                Write::Add(image) => library.add(*id, image, &Source::default()),
-                Write::AddPicture(number, image) => library.add_picture(*id, *number, image),
-                Write::Keep(doc, small) => library.keep(*id, doc, small),
-            };
-            let failed = written.is_err();
-            if let Err(text) = written {
-                stuck.push(*id);
-                first.get_or_insert(text);
-            }
-            failed
-        });
-        first.map_or(Ok(()), Err)
+        let mut result = Ok(());
+        match self.library() {
+            Err(text) => result = Err(text),
+            Ok(library) => owed.retain(|(id, write)| {
+                if stuck.contains(id) {
+                    return true;
+                }
+                let written = match write {
+                    Write::Add(image) => library.add(*id, image, &Source::default()),
+                    Write::AddPicture(number, image) => library.add_picture(*id, *number, image),
+                    Write::Keep(doc, small) => library.keep(*id, doc, small),
+                };
+                let failed = written.is_err();
+                if failed {
+                    stuck.push(*id);
+                    if result.is_ok() {
+                        result = written;
+                    }
+                }
+                failed
+            }),
+        }
+        self.owed = owed;
+        result
     }
 
     fn load(&mut self, id: CaptureId) -> Result<Saved, String> {
@@ -215,7 +246,7 @@ impl Worker {
             // The library has only an older state of it.
             return Err("This capture is still being saved. Try again in a moment.".into());
         }
-        self.library.as_ref().map_err(Clone::clone)?.load(id)
+        self.library()?.load(id)
     }
 }
 
@@ -240,7 +271,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let storage = Storage::start(&dir, Library::open(&dir), || {});
         let image = |color| Image::from_pixels(20, 10, vec![color; 200]).expect("the sizes agree");
-        let id = storage.add(image(0xFF11_1111)).expect("a place");
+        let id = storage.add(image(0xFF11_1111));
         storage.flush().expect("written");
         // Something in the way of the second picture.
         let blocked = dir.join(id.0.to_string()).join("1.png");
@@ -254,11 +285,29 @@ mod tests {
         let saved = Library::open(&dir).expect("open").load(id).expect("it still opens");
         assert_eq!(saved.doc.pictures.len(), 1, "edits never refer to a picture that is not there");
         // The window can be on another capture by now.
-        let other = storage.add(image(0xFF44_4444)).expect("a place");
+        let other = storage.add(image(0xFF44_4444));
         assert!(storage.flush().is_err());
         assert!(Library::open(&dir).expect("open").load(other).is_ok(), "one that is stuck does not block others");
         fs::remove_dir_all(&blocked).expect("out of the way");
         storage.flush().expect("written after all");
+        assert!(matches!(storage.next(), Some(Done::Recovered)));
         assert_eq!(Library::open(&dir).expect("open").load(id).expect("load").doc, doc);
+    }
+
+    #[test]
+    fn a_library_that_could_not_be_opened_is_tried_again() {
+        let dir = std::env::temp_dir().join(format!("capta-storage-{}-late", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_file(&dir);
+        fs::write(&dir, "in the way").expect("a file");
+        let storage = Storage::start(&dir, Library::open(&dir), || {});
+        assert!(storage.flush().is_ok(), "nothing is lost yet");
+        let id = storage.add(Image::from_pixels(20, 10, vec![0xFF11_1111; 200]).expect("the sizes agree"));
+        assert!(storage.flush().is_err());
+        assert!(matches!(storage.next(), Some(Done::Failed(_))));
+        fs::remove_file(&dir).expect("out of the way");
+        storage.flush().expect("written");
+        assert!(matches!(storage.next(), Some(Done::Recovered)));
+        assert!(Library::open(&dir).expect("open").load(id).is_ok());
     }
 }
