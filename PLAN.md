@@ -75,8 +75,27 @@ owner's choice, saved tool styles, and pinning captures on screen.
 - **Pictures lie below all marks, and marks move with the picture they are on.**
   A black-out can then never slide off what it hides, or end up under a pasted
   picture. An arrow between two pictures keeps each end on its own picture.
-- **Cropping drops what is outside instead of hiding it,** so a picture pasted
-  there later cannot bring it back. The library still has the original.
+- **Cropping and cutting out drop pixels instead of hiding them,** so neither
+  pasting there later nor pulling out a picture's edge can bring them back.
+  Only undo does. The library still has the original. Trimming a picture by its
+  edge hides, and can be taken back at any time.
+- **What a black-out hid stays hidden.** After anything moves, capta compares
+  with the state before and adds black where something hidden would show. It may
+  cover a pixel too much, and never one too little. Only undo, or moving or
+  deleting the black-out itself, uncovers something; and in a balloon that is
+  partly blacked out, typing more or making the text larger can push words out
+  from under it, which the user sees. The price is black that is not needed: a
+  picture with a black-out that is dragged across another leaves black on the
+  other one each time it is dropped there.
+- **Edits are saved by themselves,** also while typing. What the library refuses
+  is kept and tried again every two seconds, and closing the window with
+  something unsaved warns once.
+- **Ctrl+Alt+F10 opens the editor,** and so do the tray menu, the preview and a
+  pencil button on the adjust toolbar. It shows the capture that is on the
+  clipboard with everything editable, else what a running editor shows, else the
+  image on the clipboard. The editor's own copy carries the number of its
+  capture for this, in a clipboard format only capta reads.
+- **The preview shows for 5 s,** set by `preview_seconds`; 0 turns it off.
 - **Copy always takes the whole image,** also while a mark is selected, because
   a mark stays selected after it is drawn. The copy tool takes a part, and
   Ctrl+D duplicates a mark.
@@ -196,8 +215,8 @@ owner's choice, saved tool styles, and pinning captures on screen.
   and the edges' grip scales with the monitor so it always covers them. Enter
   and a click inside are the fast way to finish, and the step stays
   optional. The toolbar is part of the overlay, so it is never in the shot.
-  Later the toolbar also gets copy, save and "open in editor" (with the
-  editor), and a scrolling button (milestone 7). No video button: recording is
+  A pencil button that opens the region in the editor came with the editor.
+  Later the toolbar gets a scrolling button (milestone 7). No video button: recording is
   out of scope. The corner preview stays until both have been used.
 - **A forgotten capture ends after 60 s without input,** and any capture after
   5 minutes, instead of 60 s from the start, so adjusting a region is not cut
@@ -269,17 +288,16 @@ Each one leaves a usable app.
 
      On 2026-12-21 a single click inside the region began to copy it. Covered by
      unit tests only, not yet checked live.
-4. **Editor.** In progress since 2026-12-24, in this order:
-   1. The rules for editing (`capta-core::edit`), the drawing, and the window
-      with a Korean text balloon.
-   2. Opening from the tray menu, a hotkey or the adjust toolbar with the
-      clipboard's image; pasting, moving, snapping, cropping, undo, copy, save.
-   3. Boxes, arrows and stickers.
-   4. Balloons.
-   5. Highlighter, black-out, copying a part, cut-out and border.
-   6. Saved captures that reopen with everything editable, and the preview.
-5. **Library.** Recent strip, grid by day, search, reopening with edits, size
-   warning, and the trash with restore and empty.
+4. **Editor.** Built on 2026-12-24, and still to be tried on Windows; see
+   "Waiting for Windows". Opening from the tray menu, the hotkey, the preview or
+   the adjust toolbar; pasting, dropping, moving, scaling, snapping and trimming
+   pictures; boxes, arrows, stickers, balloons, highlighter and black-out; crop,
+   cut-out, copying a part, border, undo, copy and save. Every capture is saved
+   and reopens with everything editable. Covered by tests that work the whole
+   window on a Mac, with Korean composed as Windows reports it, and looked at in
+   pictures rendered there.
+5. **Library.** Grid by day, search, size warning, and the trash with restore
+   and empty. The strip of recent captures and reopening came with the editor.
 6. **Finishing touches.** Resizing the finished image, shadow.
 7. **Scrolling capture.** Last, because it is the hardest.
 
@@ -294,15 +312,35 @@ Each one leaves a usable app.
 
 ## Waiting for Windows
 
-The editor is being written on a Mac, where the Windows code is compiled and
-linted but never linked or run. Check on the owner's PC:
+The editor was written on a Mac, where the Windows code is compiled and linted
+but never linked or run. Check on the owner's PC, in this order:
 
-- Typing Korean into a balloon: composing, clicking away in the middle of a
-  syllable, Backspace inside one, and the candidate window's place. If it
-  fails, compare `windows-reactor` before building further on egui.
-- That the editor starts at all where only basic OpenGL is available, such as
-  in a remote desktop session. If not, switch `eframe` to `wgpu`.
-- Startup time and memory of the editor (see Targets).
+1. `cargo test`, then `cargo run --release`.
+2. Typing Korean into a balloon: composing, clicking away in the middle of a
+   syllable, Backspace inside one, a double consonant with Shift, and the
+   candidate window's place. If it fails, compare `windows-reactor` before
+   building further on egui.
+3. That the editor starts at all where only basic OpenGL is available, such as
+   in a remote desktop session. If not, switch `eframe` to `wgpu`.
+4. That it comes to the front, each when it is closed and when it is already
+   open: from the hotkey, the preview, the pencil button and the tray menu. Also
+   that Office does not show its key tips after the hotkey.
+5. Ctrl+Alt+F10 right after a capture, after a copy from the editor, after a
+   copy in another program, during a capture, and while the editor closes.
+6. That a copy pastes into Excel, Word, Outlook and KakaoTalk, and that images
+   copied from them paste into the editor, transparent ones included. Whether
+   Win+V, the cloud clipboard or a remote desktop changes the clipboard's number,
+   after which Ctrl+Alt+F10 would open a flat image.
+7. The preview: its place at other DPIs and on a second monitor, and that it is
+   never in the next shot, frozen or live.
+8. The open and save dialogs, with the window redrawing behind them, and the
+   names under the tools in a window half a screen wide, now in Segoe UI.
+9. Shutting down or logging off just after an edit: the edit must be there next
+   time.
+10. Startup time and memory of the editor (see Targets), and what the tray uses
+    while idle. The tray may now load `opengl32.dll` and `dwrite.dll`, because
+    both processes are one program. If that shows in its memory, load them on
+    demand in the linker settings.
 
 ## Targets
 
@@ -337,4 +375,5 @@ Guesses to test against, not measurements:
 
 ## Next step
 
-Continue milestone 4 with the drawing and the window.
+Go through "Waiting for Windows" on the owner's PC, starting with Korean typing.
+Then milestone 5.

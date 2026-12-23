@@ -7,6 +7,7 @@
   changes something it describes, and keep its status line truthful.
 - `docs/ui-detection.md` before touching element detection, the overlay or the
   mouse hook.
+- `DESIGN.md` before changing how the editor looks.
 
 ## Rules
 

@@ -3,9 +3,10 @@
 **Status:** milestones 1 to 3 are built: the tray process, the capture state
 machine, the overlay, the mouse and keyboard hooks, the clipboard copy,
 highlighting with its detection thread, the capture controls (keys,
-adjusting a region, repeat and delay), and the adjust step's toolbar. Of the
-editor, the editing rules are built. Its window, the library and the storage
-thread are still intended design.
+adjusting a region, repeat and delay), and the adjust step's toolbar. Milestone 4
+is built too: the editor, saving every capture, and the preview. Its Windows part
+compiles but has not run yet (see "Waiting for Windows" in `PLAN.md`). The grid,
+search, size warning and trash of the library are still intended design.
 
 ## Three crates
 
@@ -28,9 +29,22 @@ through one trait, `Host`, that `capta` implements.
 | `edit` | The edited image and what the mouse and keys do to it: pictures, marks, canvas, tools, selection, snapping and undo |
 | `toolbar` | Where the adjust step's toolbar goes, what is under a point on it, and typing a size into its fields |
 | `input` | Which mouse input and capture keys the hooks swallow, and which presses they report |
-| `geom`, `image` | Rectangles, pixel buffers, the frozen or live backdrop, the clipboard DIB |
-| `marks` | Layout of the selection frame, handles, crosshair and loupe, and what to repaint |
+| `geom`, `image` | Rectangles, pixel buffers, the frozen or live backdrop |
+| `dib` | Bitmaps as the Windows clipboard holds them |
+| `marks` | Layout of the selection frame, handles, crosshair and loupe, what to repaint, and the program's icon |
+| `preview` | Layout of the preview in the corner |
 | `settings` | The settings file format and its defaults |
+
+| `capta-editor` module | Holds |
+| --- | --- |
+| `window` | The window: input to the rules, their result to the screen, saving, and closing |
+| `bars`, `strip`, `overlay` | The tools, their settings and the status line; recent captures; handles and guides over the image |
+| `view` | Zoom, scrolling and the textures the image is shown with |
+| `draw`, `text` | Drawing an edited image, and its fonts and line breaking |
+| `writing` | Typing into a balloon, Korean composition included |
+| `library`, `storage` | Saved captures on disk, and the editor's thread that reads and writes them |
+| `host` | What the window needs from the system: clipboard, dialogs, requests from other processes |
+| `files`, `theme`, `icons` | PNG and JPEG files, colours and fonts, icons |
 
 | `capta` module | Holds |
 | --- | --- |
@@ -41,6 +55,9 @@ through one trait, `Host`, that `capta` implements.
 | `window` | Windows under a point and visible windows, from the window manager alone |
 | `overlay` | The layered window and its painting, the toolbar included |
 | `countdown` | The small window that counts down a delayed capture |
+| `saver` | The storage thread |
+| `preview` | The small window with the last capture |
+| `editor`, `dialogs` | The editor's process: starting it, its inbox, and Windows' open and save dialogs |
 | `screen` | Monitors and their work areas, screen copies and the mouse pointer |
 | `tray`, `clipboard`, `files`, `log` | Tray icon and notifications, clipboard, settings file, log file |
 | `watchdog` | The thread that ends a stuck process |
@@ -57,16 +74,26 @@ Both run the same `capta.exe`.
 
 They share the library on disk and nothing else in memory. The tray process
 saves a capture before it opens the editor, then passes only the capture's ID.
-If an editor is already open, it shows that capture instead of starting another.
+
+There is one editor at a time, which a named mutex ensures. Its process has a
+hidden window, the inbox, on a thread of its own. If there is one, the tray posts
+the ID there, and the editor saves what it shows and opens that capture. While
+the editor closes, it has no inbox any more: a process started then waits for the
+mutex and becomes the next editor. The inbox is a top-level window, because only
+those hear that Windows shuts down. It then has the window save, and waits up to
+4 s for it. winit's window says nothing of a shutdown.
 
 The tray process never loads egui. The preview is a plain Windows window, and it
 must be hidden before a capture starts so it does not appear in the shot.
 
 ## Library
 
-Each capture is one PNG with the original pixels and one SQLite row with its
-date, size, source app, window title and list of edits. The PNG never changes
-after it is written.
+Each capture is a folder, named by the milliseconds since 1970 when it was taken,
+and one row in `library.db` with its size, source app, window title and list of
+edits. The folder holds the original pixels of each picture as `0.png`, `1.png`
+and so on, which never change after they are written, and `small.png` with the
+finished image for lists. Creating the folder is what reserves the number, so
+two processes can add at the same time.
 
 Write the PNG before the row, so a crash leaves at most an unused file and never
 a row without an image. Copying to the clipboard does not wait for either, and a
@@ -74,6 +101,11 @@ failed save must not lose the copy.
 
 A combined capture keeps its own copy of the added image, so deleting the source
 does not break it.
+
+In the editor, a thread does all of this. What it cannot write it keeps and
+tries again every 2 s, in order for each capture, so edits never name a picture
+that is not there. A library that could not be opened is tried again too. The window saves 0.8 s after the last change, before it shows another
+capture, and when it closes.
 
 The library lives in the user's local app data, outside the repository.
 
@@ -132,7 +164,7 @@ stays click-through in frozen mode too, so element lookup still reaches the app.
 | Freeze (frozen mode) | Copies the screen once at the start of a capture | Ends when the copy is done |
 | Watchdog | Ends the process when capture mode is stuck | Never logs or waits first |
 | Detection | Owns the UI Automation client | Answers only the newest cursor point |
-| Storage (milestone 4) | Encodes the PNG and writes the library | Never delays the clipboard copy |
+| Storage | Encodes the PNG and writes the library | Never delays the clipboard copy |
 
 The input hook thread holds both low-level hooks, mouse and keyboard, and
 exists only during capture, plus up to 3 s after it when a swallowed button or
@@ -174,8 +206,11 @@ memory while idle.
 
 ## Editing
 
-Keep the captured pixels unchanged. A `Document` lists the pictures with their
-places and visible parts, and the marks over them. It is small, so undo keeps
+Keep the captured pixels unchanged. A `Document` lists the pictures and the marks
+over them. A picture has a `source`, the part of its image that can still be
+shown; a `place`, where that part lies; and a `clip`, how much of it is visible.
+Crop and cut-out narrow `source`, and nothing widens it. Trimming narrows only
+`clip`. It is small, so undo keeps
 whole earlier copies of it, and drags work from the copy made at the press.
 Sticker numbers come from the order of the stickers, so they stay right when
 one is deleted. The canvas follows its content until it is cropped.
@@ -183,6 +218,10 @@ one is deleted. The canvas follows its content until it is cropped.
 `Editor` turns presses, drags and commands into a changed `Document`. The window
 draws the result and never changes it on its own. Text sizes are the one thing
 the rules cannot know, so the window measures and `Editor` places.
+
+Everything that moves pictures ends with `keep_hidden`, which compares with the
+document before and adds black where something hidden would show. A new operation
+that moves pictures must do the same.
 
 The bitmap on screen is drawn by the same code as the exported one.
 

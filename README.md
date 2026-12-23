@@ -7,12 +7,14 @@ under the cursor. Scroll the wheel to widen the selection, click to copy it,
 and mark it up in a quick editor if needed. Past captures stay in a searchable
 library on your PC.
 
-**Status:** capture works (milestones 1 to 3 of [PLAN.md](PLAN.md)):
+**Status:** milestones 1 to 4 of [PLAN.md](PLAN.md) are built. Capture works:
 Ctrl+Alt+F12 or the tray icon, then click the highlighted control, scroll to
 widen it out to the window or screen, or drag a region. The result is on the
 clipboard. Ctrl+Alt+F11 copies the last region again, and the tray menu offers
 a delayed capture. The selection can optionally be adjusted on screen first, with
-a toolbar for its size. The editor and the library are not built yet.
+a toolbar for its size. The editor is built but has not been tried on Windows
+yet. Of the library, captures are saved and can be opened again; browsing by day,
+search and the trash are still to come.
 
 ### Capture keys
 
@@ -34,6 +36,31 @@ press Tab; Enter or Tab applies, Esc leaves the field). Enter, a click inside
 the region or the toolbar's camera button copies it; the toolbar also selects
 again or cancels. To copy a highlight without adjusting it, double-click it.
 
+## Editor
+
+Ctrl+Alt+F10 opens the last capture in the editor. So do the small preview shown
+after each capture, the pencil on the adjust toolbar, and "Open editor" in the
+tray menu.
+
+| Tool | Key | |
+| --- | --- | --- |
+| Select | V | Move, scale and change what is there. Arrows move it a pixel, Shift+arrows ten |
+| Box, Arrow | B, A | Shift makes a box square and an arrow straight |
+| Text | T | Drag from what it is about to where the text goes, or click for text without a pointer |
+| Sticker | N | 1 2 3, A B C or a check mark, counting up by themselves |
+| Highlight | H | |
+| Black out | K | Solid black, or weaker: pixelate and blur |
+| Crop | C | Enter crops |
+| Cut out | X | Take rows or columns out of the middle |
+| Copy part | P | Copy only a part of the image |
+
+Paste or drop more images to arrange several as one. Copy (Ctrl+C) takes the
+finished image, and Ctrl+S saves it as PNG or JPEG. Edits are kept by themselves,
+and R shows earlier captures, which open with everything still editable.
+
+What a black-out covers is not in a copied or saved image. The original stays in
+the library on your PC, and so does the title of the window it came from.
+
 ## Why another screenshot tool
 
 Snagit does the job but feels slow. ShareX, the closest free match, finds
@@ -51,11 +78,14 @@ cargo run --release
 ```
 
 capta then sits in the notification area. Its settings file and log are in
-`%LOCALAPPDATA%\capta`; the tray menu opens the settings file.
+`%LOCALAPPDATA%\capta`, and saved captures in its `library` folder. The tray menu
+opens the settings file. `preview_seconds` there sets how long the preview stays,
+and 0 turns it off.
 
 ## Documents
 
 - [PLAN.md](PLAN.md): scope, decisions, milestones and the next step
+- [PRODUCT.md](PRODUCT.md) and [DESIGN.md](DESIGN.md): who it is for, and how the editor looks
 - [ARCHITECTURE.md](ARCHITECTURE.md): structure, built and intended
 - [docs/ui-detection.md](docs/ui-detection.md): how highlighting finds elements, and what was measured
 - [AGENTS.md](AGENTS.md): working rules for this repository
