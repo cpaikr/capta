@@ -1,0 +1,857 @@
+//! The editor's window: input goes to the rules in `capta_core::edit`, and what
+//! they make of it is drawn.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use capta_core::edit::{Document, Editor, ImageId, Item, MAX_LINE, PADDING, Pointer, Shape, Tool};
+use capta_core::geom::Point;
+use capta_core::image::Image;
+use eframe::egui::{
+    self, Context, Event, EventFilter, Frame, Id, Key, Margin, Modifiers, MouseWheelUnit, Panel, PointerButton, Pos2,
+    Sense, Ui, ViewportCommand,
+};
+
+use crate::bars::{self, Act, Bars};
+use crate::draw::Painter;
+use crate::files;
+use crate::host::{Host, Open, Pasted};
+use crate::icons::Icons;
+use crate::library::{CaptureId, Library, Memory, THUMBNAIL, shrink};
+use crate::overlay;
+use crate::storage::{Done, Job, Storage};
+use crate::strip::{self, Strip};
+use crate::text::to_f32;
+use crate::theme;
+use crate::view::{Placed, Tiles, View};
+use crate::writing::{Reply, Writing};
+
+/// How near to a line or grip a press counts, in points.
+pub const REACH: f32 = 7.0;
+/// Seconds without a change before the edits are saved.
+const SETTLE: f64 = 0.8;
+/// Seconds news stays in the status line.
+const NEWS: f64 = 4.0;
+/// Clicks closer together than this belong together, in seconds and points.
+const DOUBLE: (f64, f32) = (0.5, 5.0);
+
+pub struct Start {
+    /// The folder of the capture library.
+    pub library: PathBuf,
+    pub open: Open,
+    pub host: Box<dyn Host>,
+}
+
+/// Open the window, and return when it is closed.
+pub fn run(start: Start) -> Result<(), String> {
+    let library = Library::open(&start.library);
+    let memory = library.as_ref().map(Library::memory).unwrap_or_default();
+    let (width, height) = memory.window.unwrap_or((1240.0, 820.0));
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("capta")
+            .with_inner_size([width, height])
+            .with_min_inner_size([800.0, 420.0])
+            .with_maximized(memory.maximized),
+        persist_window: false,
+        // The window does copy, cut and paste itself: see `Host`.
+        clipboard_shortcuts: false,
+        ..Default::default()
+    };
+    let make = |cc: &eframe::CreationContext<'_>| {
+        Ok(Box::new(Window::new(&cc.egui_ctx, start, library, memory)) as Box<dyn eframe::App>)
+    };
+    eframe::run_native("capta", options, Box::new(make)).map_err(|e| format!("The editor could not be opened: {e}"))
+}
+
+/// Where the image on screen is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    /// Nowhere yet; its first picture makes a new capture.
+    New,
+    Library(CaptureId),
+    /// The library refused it, as the user has been told.
+    Nowhere,
+}
+
+struct News {
+    text: String,
+    bad: bool,
+    /// When it goes away, in the window's time.
+    until: f64,
+}
+
+/// Presses in quick succession.
+#[derive(Clone, Copy, Default)]
+struct Clicks {
+    count: u32,
+    time: f64,
+    at: Pos2,
+}
+
+pub struct Window {
+    host: Box<dyn Host>,
+    storage: Storage,
+    painter: Painter,
+    icons: Icons,
+    strip: Strip,
+    editor: Editor,
+    view: View,
+    tiles: Tiles,
+    placed: Placed,
+    /// The text being typed. The editor knows which balloon it is in.
+    writing: Option<Writing>,
+    /// The pointer is selecting text.
+    selecting: bool,
+    panning: bool,
+    clicks: Clicks,
+    /// When the caret last moved, from which it blinks.
+    typed: f64,
+    place: Place,
+    /// The number for the next picture.
+    next: u32,
+    /// The document as last seen, and since when it is that.
+    seen: (Document, f64),
+    /// The document as last given to the library.
+    kept: Document,
+    loading: Option<CaptureId>,
+    news: Option<News>,
+    memory: Memory,
+}
+
+impl Window {
+    pub fn new(ctx: &Context, start: Start, library: Result<Library, String>, memory: Memory) -> Window {
+        let mut painter = Painter::new();
+        theme::apply(ctx, &mut painter.fonts);
+        let wake = {
+            let ctx = ctx.clone();
+            move || ctx.request_repaint()
+        };
+        let broken = library.as_ref().err().cloned();
+        let mut host = start.host;
+        host.connect(Arc::new(wake.clone()));
+        let view = View::default();
+        let mut window = Window {
+            host,
+            storage: Storage::start(&start.library, library, wake),
+            painter,
+            icons: Icons::default(),
+            strip: Strip::default(),
+            editor: Editor::new(Document::new(), memory.looks),
+            placed: view.placed(),
+            view,
+            tiles: Tiles::default(),
+            writing: None,
+            selecting: false,
+            panning: false,
+            clicks: Clicks::default(),
+            typed: 0.0,
+            place: Place::New,
+            next: 0,
+            seen: (Document::new(), 0.0),
+            kept: Document::new(),
+            loading: None,
+            news: None,
+            memory,
+        };
+        if let Some(text) = broken {
+            window.tell(ctx, text, true);
+        }
+        window.storage.send(Job::Recent);
+        window.open(ctx, start.open);
+        window
+    }
+
+    pub fn frame(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        self.listen(&ctx);
+        self.drops(&ctx);
+        self.keys(&ctx);
+        self.settle_sizes();
+        let mut act = None;
+        self.bars(ui, &mut act);
+        if let Some(act) = act {
+            self.act(&ctx, act);
+            // The bars were drawn before it.
+            ctx.request_repaint();
+        }
+        self.stage(ui);
+        self.autosave(&ctx);
+    }
+
+    // ---- Opening and saving --------------------------------------------
+
+    fn tell(&mut self, ctx: &Context, text: impl Into<String>, bad: bool) {
+        let time = if bad { 3.0 * NEWS } else { NEWS };
+        self.news = Some(News { text: text.into(), bad, until: ctx.input(|i| i.time) + time });
+        ctx.request_repaint();
+    }
+
+    fn told(&mut self, ctx: &Context, result: Result<(), String>) {
+        if let Err(text) = result {
+            self.tell(ctx, text, true);
+        }
+    }
+
+    /// What other processes and the library have for the window.
+    pub fn listen(&mut self, ctx: &Context) {
+        while let Some(open) = self.host.asked() {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+            self.open(ctx, open);
+            self.storage.send(Job::Recent);
+        }
+        while let Some(done) = self.storage.next() {
+            match done {
+                Done::Loaded(id, saved) if self.loading == Some(id) => {
+                    self.loading = None;
+                    match saved {
+                        Ok(saved) => {
+                            self.keep();
+                            self.painter.clear();
+                            let mut stored = saved.images.iter().map(|(i, image)| self.painter.store(*i, image));
+                            if stored.any(|s| s.is_err()) {
+                                self.show(Document::new(), Place::New, 0);
+                                self.tell(ctx, "This capture is too large to show.", true);
+                            } else {
+                                self.show(saved.doc, Place::Library(id), saved.next.0);
+                            }
+                        }
+                        Err(text) => self.tell(ctx, text, true),
+                    }
+                }
+                Done::Loaded(..) => {}
+                Done::Flattened(image) => {
+                    let added = image.and_then(|image| self.add(image));
+                    self.told(ctx, added);
+                }
+                Done::Recent(captures) => self.strip.fill(ctx, captures),
+                Done::Failed(text) => self.tell(ctx, text, true),
+            }
+        }
+    }
+
+    fn open(&mut self, ctx: &Context, open: Open) {
+        match open {
+            Open::Nothing => {}
+            Open::Capture(id) if self.place == Place::Library(id) => {}
+            Open::Capture(id) => {
+                self.loading = Some(id);
+                self.storage.send(Job::Load(id));
+            }
+            Open::Clipboard => match self.host.paste() {
+                Ok(Pasted::Nothing) => {}
+                Ok(pasted) => {
+                    self.clear();
+                    self.put(ctx, pasted);
+                }
+                Err(text) => self.tell(ctx, text, true),
+            },
+        }
+    }
+
+    /// Show another document. The one before must have been kept.
+    fn show(&mut self, doc: Document, place: Place, next: u32) {
+        self.writing = None;
+        self.kept.clone_from(&doc);
+        self.seen.0.clone_from(&doc);
+        self.editor = Editor::new(doc, *self.editor.looks());
+        self.tiles.clear();
+        self.view.fit();
+        (self.place, self.next) = (place, next);
+    }
+
+    /// Start over with an empty image.
+    fn clear(&mut self) {
+        self.keep();
+        self.loading = None;
+        self.painter.clear();
+        self.show(Document::new(), Place::New, 0);
+    }
+
+    /// Put another picture on the image.
+    fn add(&mut self, image: Image) -> Result<(), String> {
+        self.end_writing();
+        let number = ImageId(self.next);
+        self.painter.store(number, &image).map_err(|_| "This image is too large to edit.")?;
+        self.next += 1;
+        self.editor.paste(number, image.width(), image.height());
+        self.view.fit();
+        match self.place {
+            Place::New => match self.storage.add(image) {
+                Ok(id) => self.place = Place::Library(id),
+                Err(text) => {
+                    self.place = Place::Nowhere;
+                    return Err(text);
+                }
+            },
+            Place::Library(id) => self.storage.send(Job::AddPicture(id, number, image)),
+            Place::Nowhere => {}
+        }
+        Ok(())
+    }
+
+    fn put(&mut self, ctx: &Context, pasted: Pasted) {
+        match pasted {
+            Pasted::Image(image) => {
+                let added = self.add(image);
+                self.told(ctx, added);
+            }
+            Pasted::Files(paths) => self.add_files(ctx, &paths),
+            Pasted::Nothing => self.tell(ctx, "There is no image on the clipboard.", false),
+        }
+    }
+
+    fn add_files(&mut self, ctx: &Context, paths: &[PathBuf]) {
+        for path in paths {
+            let added = files::read(path).and_then(|image| self.add(image));
+            self.told(ctx, added);
+        }
+    }
+
+    fn drops(&mut self, ctx: &Context) {
+        let paths: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
+        self.add_files(ctx, &paths);
+    }
+
+    /// Give the edits to the library, if there are new ones.
+    fn keep(&mut self) {
+        self.end_writing();
+        let doc = self.editor.doc();
+        let Place::Library(id) = self.place else { return };
+        if *doc == self.kept || doc.canvas.is_empty() {
+            return;
+        }
+        if let Some(image) = self.painter.flatten(doc, doc.canvas) {
+            self.storage.send(Job::Keep(id, doc.clone(), shrink(&image, THUMBNAIL)));
+            self.storage.send(Job::Recent);
+        }
+        self.kept.clone_from(doc);
+    }
+
+    /// Save once nothing has changed for a moment.
+    fn autosave(&mut self, ctx: &Context) {
+        let now = ctx.input(|i| i.time);
+        if *self.editor.doc() != self.seen.0 {
+            self.seen = (self.editor.doc().clone(), now);
+        }
+        if self.kept == self.seen.0 || self.editor.is_dragging() || self.editor.writing().is_some() {
+            return;
+        }
+        let left = self.seen.1 + SETTLE - now;
+        if left > 0.0 {
+            ctx.request_repaint_after_secs(left_f32(left));
+        } else {
+            self.keep();
+        }
+    }
+
+    /// Save everything, before the window goes away.
+    pub fn close(&mut self) {
+        self.editor.finish();
+        self.keep();
+        self.memory.looks = *self.editor.looks();
+        self.storage.send(Job::Remember(self.memory));
+        self.storage.finish();
+    }
+
+    fn copy(&mut self, ctx: &Context) {
+        self.end_writing();
+        let doc = self.editor.doc();
+        let part = self.editor.area().filter(|_| self.editor.tool() == Tool::Area);
+        let Some(image) = self.painter.flatten(doc, part.unwrap_or(doc.canvas)) else { return };
+        match self.host.copy(&image) {
+            Ok(()) => {
+                let what = if part.is_some() { "Copied this part" } else { "Copied" };
+                self.tell(ctx, format!("{what}, {} × {} px.", image.width(), image.height()), false);
+            }
+            Err(text) => self.tell(ctx, text, true),
+        }
+    }
+
+    fn save(&mut self, ctx: &Context) {
+        self.end_writing();
+        let doc = self.editor.doc();
+        let Some(image) = self.painter.flatten(doc, doc.canvas) else { return };
+        let saved = self.host.choose_target().and_then(|path| {
+            let Some(path) = path else { return Ok(None) };
+            files::write(&path, &image).map(|()| Some(path))
+        });
+        match saved {
+            Ok(Some(path)) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                self.tell(ctx, format!("Saved as {name}."), false);
+            }
+            Ok(None) => {}
+            Err(text) => self.tell(ctx, text, true),
+        }
+    }
+
+    // ---- Commands and keys ---------------------------------------------
+
+    fn act(&mut self, ctx: &Context, act: Act) {
+        // A syllable being composed belongs to the text before anything else
+        // happens. Changing how the text looks does not end the typing.
+        self.settle_writing(ctx);
+        let empty = self.editor.doc().canvas.is_empty();
+        match act {
+            Act::New => self.clear(),
+            Act::AddFile => match self.host.choose_images() {
+                Ok(paths) => self.add_files(ctx, &paths),
+                Err(text) => self.tell(ctx, text, true),
+            },
+            Act::Paste => match self.host.paste() {
+                Ok(pasted) => self.put(ctx, pasted),
+                Err(text) => self.tell(ctx, text, true),
+            },
+            Act::Recent => {
+                self.memory.recent = !self.memory.recent;
+                self.storage.send(Job::Recent);
+            }
+            Act::OpenCapture(id) => self.open(ctx, Open::Capture(id)),
+            Act::AddCapture(id) => self.storage.send(Job::Flatten(id)),
+            // The rest needs an image.
+            _ if empty => {}
+            Act::Tool(tool) => self.editor.set_tool(tool),
+            Act::Undo => self.editor.undo(),
+            Act::Redo => self.editor.redo(),
+            Act::Save => self.save(ctx),
+            Act::Copy => self.copy(ctx),
+            Act::Delete => self.editor.delete(),
+            Act::Duplicate => self.editor.duplicate(),
+            Act::Raise(to_top) => self.editor.raise(to_top),
+            Act::Apply => {
+                self.editor.apply_area();
+                self.view.fit();
+            }
+            Act::Color(color) => self.editor.set_color(color),
+            Act::Size(size) => self.editor.set_size(size),
+            Act::Label(label) => self.editor.set_label(label),
+            Act::FirstNumber(first) => self.editor.set_first_number(first),
+            Act::Cover(cover) => self.editor.set_cover(cover),
+            Act::Pointer(on) => self.editor.set_pointer(on),
+            Act::Axis(axis) => self.editor.set_axis(axis),
+            Act::Tear(tear) => self.editor.set_tear(tear),
+            Act::Border(border) => self.editor.set_border(border),
+            Act::Zoom(closer) => self.view.step(closer, None),
+            Act::ZoomFit => self.view.fit(),
+            Act::ZoomFull => self.view.zoom_to(1.0, None),
+        }
+        self.settle_sizes();
+    }
+
+    fn keys(&mut self, ctx: &Context) {
+        for event in ctx.input(|i| i.events.clone()) {
+            if self.writing.is_some() && self.type_text(ctx, &event) {
+                continue;
+            }
+            if let Event::Key { key, pressed: true, modifiers, repeat, .. } = event {
+                self.shortcut(ctx, key, modifiers, repeat);
+            }
+        }
+    }
+
+    /// Returns whether the event was for the text.
+    fn type_text(&mut self, ctx: &Context, event: &Event) -> bool {
+        let Some(writing) = &mut self.writing else { return false };
+        let fonts = &mut self.painter.fonts;
+        match writing.event(fonts, event) {
+            // Letters without Ctrl must not choose tools now.
+            Reply::Ignored => return matches!(event, Event::Key { modifiers, .. } if !modifiers.command),
+            Reply::Done => {}
+            Reply::Copy(text) => {
+                let copied = self.host.copy_text(&text);
+                self.told(ctx, copied);
+            }
+            Reply::Paste => {
+                if let Some(text) = self.host.paste_text() {
+                    writing.insert(fonts, &text);
+                }
+            }
+            Reply::Leave => {
+                self.end_writing();
+                return true;
+            }
+        }
+        if let Some(writing) = &self.writing {
+            self.editor.write(writing.text());
+        }
+        self.typed = ctx.input(|i| i.time);
+        true
+    }
+
+    fn shortcut(&mut self, ctx: &Context, key: Key, held: Modifiers, repeat: bool) {
+        // Keys that work the button with the focus.
+        let focused = ctx.memory(egui::Memory::focused).is_some();
+        let far = if held.shift { 10 } else { 1 };
+        let act = match (key, held.command) {
+            (Key::C, true) => Act::Copy,
+            (Key::V, true) => Act::Paste,
+            (Key::Z, true) if held.shift => Act::Redo,
+            (Key::Z, true) => Act::Undo,
+            (Key::Y, true) => Act::Redo,
+            (Key::S, true) => Act::Save,
+            (Key::O, true) => Act::AddFile,
+            (Key::N, true) => Act::New,
+            (Key::D, true) => Act::Duplicate,
+            (Key::Plus | Key::Equals, true) => Act::Zoom(true),
+            (Key::Minus, true) => Act::Zoom(false),
+            (Key::Num0, true) => Act::ZoomFit,
+            (Key::Num1, true) => Act::ZoomFull,
+            _ if held.command || held.alt => return,
+            (Key::Delete | Key::Backspace, _) => Act::Delete,
+            _ if focused => return,
+            (Key::Escape, _) => return self.editor.cancel(),
+            (Key::ArrowLeft, _) => return self.editor.nudge(-far, 0),
+            (Key::ArrowRight, _) => return self.editor.nudge(far, 0),
+            (Key::ArrowUp, _) => return self.editor.nudge(0, -far),
+            (Key::ArrowDown, _) => return self.editor.nudge(0, far),
+            (Key::Enter, _) => match self.editor.selected() {
+                _ if self.editor.tool().takes_area() => Act::Apply,
+                Some(Item::Mark(mark)) => return self.editor.start_writing(mark),
+                _ => return,
+            },
+            (Key::R, _) => Act::Recent,
+            _ => match tool_for(key) {
+                Some(tool) => Act::Tool(tool),
+                None => return,
+            },
+        };
+        // Holding a key down repeats only what is done in steps.
+        if !repeat || matches!(act, Act::Undo | Act::Redo | Act::Zoom(_)) {
+            self.act(ctx, act);
+        }
+    }
+
+    // ---- Text ----------------------------------------------------------
+
+    /// Finish the syllable being composed.
+    fn settle_writing(&mut self, ctx: &Context) {
+        if let Some(writing) = &mut self.writing {
+            writing.settle(&mut self.painter.fonts);
+            self.editor.write(writing.text());
+            ctx.memory_mut(egui::Memory::interrupt_ime);
+        }
+    }
+
+    /// Leave the balloon, keeping its text.
+    fn end_writing(&mut self) {
+        if let Some(mut writing) = self.writing.take() {
+            writing.settle(&mut self.painter.fonts);
+            self.editor.write(writing.text());
+            self.editor.stop_writing();
+        }
+        self.settle_sizes();
+    }
+
+    /// Keep the typing in step with the editor, and balloons as large as
+    /// their text. Do this after every change.
+    fn settle_sizes(&mut self) {
+        let fonts = &mut self.painter.fonts;
+        let mark = self.editor.writing().and_then(|i| Some((i, self.editor.doc().marks.get(i)?)));
+        if let Some((i, mark)) = mark
+            && let Shape::Balloon { text, line, .. } = &mark.shape
+        {
+            let line = line.unwrap_or(MAX_LINE);
+            match &mut self.writing {
+                Some(writing) if writing.mark == i => writing.follow(fonts, mark.size, line),
+                _ => self.writing = Some(Writing::new(fonts, i, text, mark.size, line)),
+            }
+        } else {
+            self.writing = None;
+        }
+        self.editor.fit_balloons(|text, size, line| fonts.measure(text, size, line));
+    }
+
+    /// The point of the balloon's text at `at` on screen.
+    fn in_text(&self, at: Pos2) -> Option<(f32, f32)> {
+        let area = self.editor.doc().marks.get(self.writing.as_ref()?.mark)?.area()?;
+        let p = self.placed.exact(at);
+        Some((p.x - to_f32(area.left + PADDING), p.y - to_f32(area.top + PADDING)))
+    }
+
+    // ---- The image -----------------------------------------------------
+
+    fn stage(&mut self, ui: &mut Ui) {
+        let rect = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(rect, 0.0, theme::STAGE);
+        if self.editor.doc().canvas.is_empty() {
+            if self.loading.is_none() {
+                let mut act = None;
+                Bars { icons: &mut self.icons, editor: &self.editor, act: &mut act }.start(ui, !self.strip.is_empty());
+                if let Some(act) = act {
+                    self.act(ui.ctx(), act);
+                    ui.ctx().request_repaint();
+                }
+            }
+            return;
+        }
+        // Only the text being typed takes the keyboard's focus.
+        let mut sense = Sense::CLICK | Sense::DRAG;
+        if self.editor.writing().is_some() {
+            sense |= Sense::FOCUSABLE;
+        }
+        let response = ui.interact(rect, Id::unique("stage"), sense);
+        self.find(ui, rect, false);
+        self.zoom(ui, &response);
+        self.find(ui, rect, false);
+        self.pointer(ui, &response);
+        self.settle_sizes();
+        self.find(ui, rect, false);
+
+        let painter = ui.painter_at(rect);
+        let shown = self.placed.rect(self.editor.doc().canvas);
+        painter.rect_stroke(shown, 0.0, egui::Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Outside);
+        self.tiles.update(self.editor.doc());
+        self.tiles.paint(&painter, &mut self.painter, self.placed);
+        let hover = response.hover_pos().filter(|_| !self.panning).map(|at| self.pointer_at(at, false));
+        overlay::paint(&painter, &self.editor, self.placed, hover);
+        self.typing(ui, &response, &painter);
+        if response.hovered() || self.editor.is_dragging() {
+            let inside = hover.filter(|_| self.writing.is_some()).is_some_and(|p| self.over_text(p.at));
+            let icon = match () {
+                () if self.panning => egui::CursorIcon::Grabbing,
+                () if inside => egui::CursorIcon::Text,
+                () => overlay::cursor(&self.editor, hover),
+            };
+            ui.ctx().set_cursor_icon(icon);
+        }
+    }
+
+    /// Work out where the image is. It stays put during a drag.
+    fn find(&mut self, ui: &Ui, rect: egui::Rect, hold: bool) {
+        let hold = hold || self.editor.is_dragging();
+        self.placed = self.view.place(self.editor.doc().canvas, rect, ui.ctx().pixels_per_point(), hold);
+    }
+
+    fn pointer_at(&self, at: Pos2, shift: bool) -> Pointer {
+        Pointer { at: self.placed.in_image(at), reach: self.placed.reach(REACH), shift }
+    }
+
+    fn over_text(&self, at: Point) -> bool {
+        self.editor.balloon_at(at).is_some_and(|i| self.editor.writing() == Some(i))
+    }
+
+    fn zoom(&mut self, ui: &Ui, response: &egui::Response) {
+        let over = response.hover_pos().filter(|_| response.contains_pointer());
+        let (events, scroll, moved) = ui.input(|i| (i.events.clone(), i.smooth_scroll_delta(), i.pointer.delta()));
+        if over.is_some() {
+            for event in events {
+                match event {
+                    Event::MouseWheel { unit: MouseWheelUnit::Point, delta, modifiers, .. } if modifiers.command => {
+                        self.view.zoom_to(self.view.zoom() * (delta.y / 200.0).exp(), over);
+                    }
+                    Event::MouseWheel { delta, modifiers, .. } if modifiers.command && delta.y != 0.0 => {
+                        self.view.step(delta.y > 0.0, over);
+                    }
+                    Event::Zoom(factor) => self.view.zoom_to(self.view.zoom() * factor, over),
+                    _ => {}
+                }
+            }
+            if scroll != egui::Vec2::ZERO && !self.view.is_fit() {
+                self.view.scroll(scroll);
+            }
+        }
+        if self.panning && !self.view.is_fit() {
+            self.view.scroll(moved);
+        }
+    }
+
+    fn pointer(&mut self, ui: &Ui, response: &egui::Response) {
+        let ctx = ui.ctx();
+        let (pressed, released, down, middle, at, held, now) = ui.input(|i| {
+            let p = &i.pointer;
+            let at = p.interact_pos();
+            let middle = (p.button_pressed(PointerButton::Middle), p.button_down(PointerButton::Middle));
+            (p.primary_pressed(), p.primary_released(), p.primary_down(), middle, at, i.modifiers, i.time)
+        });
+        let space = self.writing.is_none() && ui.input(|i| i.key_down(Key::Space));
+        let over = response.contains_pointer();
+        if over && (middle.0 || (pressed && space)) {
+            self.panning = true;
+        } else if self.panning {
+            self.panning = middle.1 || (down && space);
+        }
+        let Some(at) = at else {
+            if self.editor.is_dragging() {
+                self.editor.cancel();
+            }
+            return;
+        };
+        let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(at);
+        if pressed && over && !self.panning {
+            // Leave the button that was used last, so keys work the image.
+            if self.writing.is_none()
+                && let Some(id) = ctx.memory(egui::Memory::focused)
+            {
+                ctx.memory_mut(|m| m.surrender_focus(id));
+            }
+            let again = now - self.clicks.time < DOUBLE.0 && self.clicks.at.distance(press) < DOUBLE.1;
+            self.clicks = Clicks { count: if again { self.clicks.count + 1 } else { 1 }, time: now, at: press };
+            let point = self.pointer_at(press, held.shift);
+            self.settle_writing(ctx);
+            if self.writing.is_some() && self.over_text(point.at) && self.editor.grip_under(point).is_none() {
+                self.selecting = true;
+                self.typed = now;
+                if let (Some(p), Some(writing)) = (self.in_text(press), &mut self.writing) {
+                    writing.press(&mut self.painter.fonts, p, self.clicks.count, held.shift);
+                }
+            } else {
+                self.writing = None;
+                self.editor.press(point);
+            }
+        }
+        if self.selecting {
+            if let (true, Some(p), Some(writing)) = (at != press, self.in_text(at), &mut self.writing) {
+                writing.drag(&mut self.painter.fonts, p);
+            }
+            self.selecting = down;
+        }
+        if self.editor.is_dragging() {
+            let point = self.pointer_at(at, held.shift);
+            if released {
+                self.editor.release(point);
+                self.double_click(point);
+                ctx.request_repaint();
+            } else if down {
+                self.editor.moved(point);
+            } else {
+                // The release went to another window.
+                self.editor.cancel();
+            }
+        }
+    }
+
+    /// A second click on a balloon types into it.
+    fn double_click(&mut self, p: Pointer) {
+        if self.clicks.count >= 2
+            && self.editor.tool() == Tool::Select
+            && let Some(mark) = self.editor.balloon_at(p.at)
+            && self.editor.selected() == Some(Item::Mark(mark))
+        {
+            self.editor.start_writing(mark);
+        }
+    }
+
+    /// Show the caret and tell the system where the text is, for the window
+    /// of the input method.
+    fn typing(&mut self, ui: &Ui, response: &egui::Response, painter: &egui::Painter) {
+        let ctx = ui.ctx();
+        let Some(writing) = &self.writing else { return };
+        let Some(area) = self.editor.doc().marks.get(writing.mark).and_then(capta_core::edit::Mark::area) else {
+            return;
+        };
+        ctx.memory_mut(|m| {
+            if !m.has_focus(response.id) {
+                m.request_focus(response.id);
+            }
+            let keys = EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
+            m.set_focus_lock_filter(response.id, keys);
+        });
+        let start = Point::new(area.left + PADDING, area.top + PADDING);
+        let still = ctx.input(|i| i.focused.then_some(i.time - self.typed));
+        let caret = overlay::typing(painter, writing, self.placed, start, still);
+        ctx.request_repaint_after_secs(0.25);
+        let ime = egui::output::IMEOutput {
+            purpose: egui::IMEPurpose::Normal,
+            rect: self.placed.rect(area),
+            cursor_rect: caret,
+            should_interrupt_composition: false,
+        };
+        ui.output_mut(|o| o.ime = Some(ime));
+    }
+
+    // ---- Around it -----------------------------------------------------
+
+    fn bars(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+        let ctx = ui.ctx().clone();
+        let now = ctx.input(|i| i.time);
+        self.news.take_if(|n| n.until <= now);
+        if let Some(news) = &self.news {
+            ctx.request_repaint_after_secs(left_f32(news.until - now));
+        }
+        if let Some(size) = ctx.input(|i| i.viewport().inner_rect).map(|r| r.size()) {
+            self.memory.maximized = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
+            if !self.memory.maximized {
+                self.memory.window = Some((size.x, size.y));
+            }
+        }
+        let bar = |x, y| Frame::new().fill(theme::BAR).inner_margin(Margin::symmetric(x, y));
+        let empty = self.editor.doc().canvas.is_empty();
+        let mut bars = Bars { icons: &mut self.icons, editor: &self.editor, act };
+        Panel::top("tools")
+            .exact_size(bars::TOOLS_HEIGHT)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(bar(8, 0))
+            .show(ui, |ui| bars.tools(ui, self.memory.recent));
+        if !empty {
+            Panel::top("settings")
+                .exact_size(bars::SETTINGS_HEIGHT)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(bar(12, 0))
+                .show(ui, |ui| bars.settings(ui));
+        }
+        let news = self.news.as_ref().map(|n| (n.text.as_str(), n.bad));
+        Panel::bottom("status")
+            .exact_size(bars::STATUS_HEIGHT)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(bar(12, 0))
+            .show(ui, |ui| bars.status(ui, news, self.view.zoom(), self.view.is_fit()));
+        if self.memory.recent || (empty && !self.strip.is_empty()) {
+            let current = match self.place {
+                Place::Library(id) => Some(id),
+                Place::New | Place::Nowhere => None,
+            };
+            Panel::bottom("recent")
+                .exact_size(strip::HEIGHT)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(bar(12, 8))
+                .show(ui, |ui| self.strip.show(ui, bars.icons, current, !empty, bars.act));
+        }
+    }
+}
+
+impl eframe::App for Window {
+    /// Runs also while the window is minimised.
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.listen(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.frame(ui);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.close();
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        theme::STAGE.to_normalized_gamma_f32()
+    }
+}
+
+fn tool_for(key: Key) -> Option<Tool> {
+    Some(match key {
+        Key::V => Tool::Select,
+        Key::B => Tool::Box,
+        Key::A => Tool::Arrow,
+        Key::T => Tool::Balloon,
+        Key::N => Tool::Sticker,
+        Key::H => Tool::Highlight,
+        Key::K => Tool::Redact,
+        Key::C => Tool::Crop,
+        Key::X => Tool::CutOut,
+        Key::P => Tool::Area,
+        _ => return None,
+    })
+}
+
+/// Seconds left, for egui's timer.
+#[expect(clippy::cast_possible_truncation, reason = "a few seconds")]
+const fn left_f32(seconds: f64) -> f32 {
+    seconds as f32
+}

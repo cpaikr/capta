@@ -354,7 +354,7 @@ impl Document {
 
     /// Add a picture of `width` by `height` below what is there, on top of the
     /// other pictures. Returns its place in the list.
-    pub(super) fn add_picture(&mut self, image: ImageId, width: i32, height: i32) -> usize {
+    pub fn add_picture(&mut self, image: ImageId, width: i32, height: i32) -> usize {
         let before = self.clone();
         let at = if self.canvas.is_empty() {
             Point::default()

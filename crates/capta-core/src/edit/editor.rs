@@ -231,6 +231,8 @@ struct Gesture {
     drag: Drag,
     /// The pointer has moved far enough for this to be a drag, not a click.
     moved: bool,
+    /// The press ended the typing in a balloon.
+    left_text: bool,
 }
 
 /// An earlier state for undo. Steps with the same tag in a row, such as
@@ -346,10 +348,11 @@ impl Editor {
     // ---- Pointer -------------------------------------------------------
 
     pub fn press(&mut self, p: Pointer) {
+        let left_text = self.writing.is_some();
         self.finish();
         let before = self.doc.clone();
         let drag = if self.tool.takes_area() { self.press_area(p) } else { self.press_item(p) };
-        self.gesture = Some(Gesture { from: p.at, before, drag, moved: false });
+        self.gesture = Some(Gesture { from: p.at, before, drag, moved: false, left_text });
     }
 
     fn press_area(&self, p: Pointer) -> Drag {
@@ -365,16 +368,17 @@ impl Editor {
 
     fn press_item(&mut self, p: Pointer) -> Drag {
         if let Some(item) = self.selected
-            && let Some(grip) = grip_at(&self.grips(), p)
+            && let Some(grip) = grip_at(&self.grips(p.reach), p)
         {
             return Drag::Grip(item, grip);
         }
         let hit = self.hit(p);
         // With a drawing tool a press draws, except on the mark just drawn,
-        // which moves. Stickers never pile up on each other either.
+        // which moves. Stickers and balloons never pile up on their own kind.
         let grabs = match hit {
             Some(Item::Mark(i)) => {
-                self.selected == hit || (self.tool == Tool::Sticker && tool_of(&self.doc.marks[i]) == Tool::Sticker)
+                let same = tool_of(&self.doc.marks[i]) == self.tool;
+                self.selected == hit || (same && matches!(self.tool, Tool::Sticker | Tool::Balloon))
             }
             Some(Item::Picture(_)) | None => false,
         };
@@ -566,6 +570,8 @@ impl Editor {
         let Some(g) = self.gesture.take() else { return };
         match g.drag {
             Drag::Draw(index) => self.drawn(index, &g),
+            // The text tool on a balloon that is there: type into it.
+            Drag::Move(Item::Mark(index)) if !g.moved && self.tool == Tool::Balloon => self.start_writing(index),
             Drag::Move(Item::Mark(index)) | Drag::Grip(Item::Mark(index), _) => {
                 self.keep_cover_on_canvas(index);
                 self.remember(g.before, None);
@@ -587,6 +593,8 @@ impl Editor {
         let mark = &mut self.doc.marks[index];
         let keep = match &mut mark.shape {
             Shape::Sticker { .. } => true,
+            // Clicking away only ends the typing.
+            Shape::Balloon { .. } if g.left_text && !g.moved => false,
             Shape::Balloon { area, .. } => {
                 if !g.moved {
                     // A click makes a text box whose text starts there.
@@ -679,26 +687,24 @@ impl Editor {
     }
 
     /// The grips of the selected thing. A picture's corners scale it and its
-    /// sides trim it.
-    pub fn grips(&self) -> Vec<(Grip, Point)> {
-        let around = |r: Rect, grips: &[Grip]| grips.iter().map(|g| (*g, g.on(r))).collect::<Vec<_>>();
+    /// sides trim it. Something small, compared with the `reach` of a press,
+    /// has only corners, or there would be no room left to move it by.
+    pub fn grips(&self, reach: i32) -> Vec<(Grip, Point)> {
+        let around = |r: Rect| {
+            let sides = Grip::SIDES.into_iter().filter(|g| {
+                let along = if matches!(g, Grip::Top | Grip::Bottom) { r.width() } else { r.height() };
+                along >= 4 * reach
+            });
+            Grip::CORNERS.into_iter().chain(sides).map(|g| (g, g.on(r))).collect::<Vec<_>>()
+        };
         match self.selected {
-            Some(Item::Picture(i)) => self.doc.pictures.get(i).map_or_else(Vec::new, |p| {
-                let mut grips = around(p.clip, &Grip::CORNERS);
-                grips.extend(around(p.clip, &Grip::SIDES));
-                grips
-            }),
+            Some(Item::Picture(i)) => self.doc.pictures.get(i).map_or_else(Vec::new, |p| around(p.clip)),
             Some(Item::Mark(i)) => match self.doc.marks.get(i).map(|m| &m.shape) {
-                Some(Shape::Box { area } | Shape::Highlight { area } | Shape::Redact { area, .. }) => {
-                    let mut grips = around(*area, &Grip::CORNERS);
-                    grips.extend(around(*area, &Grip::SIDES));
-                    grips
-                }
+                Some(Shape::Box { area } | Shape::Highlight { area } | Shape::Redact { area, .. }) => around(*area),
                 Some(Shape::Arrow { from, to }) => vec![(Grip::To, *to), (Grip::From, *from)],
                 Some(Shape::Balloon { area, tip, .. }) => {
-                    let mut grips = around(*area, &[Grip::Left, Grip::Right]);
-                    grips.extend(tip.map(|t| (Grip::Tip, t)));
-                    grips
+                    let sides = [Grip::Left, Grip::Right].map(|g| (g, g.on(*area)));
+                    sides.into_iter().chain(tip.map(|t| (Grip::Tip, t))).collect()
                 }
                 Some(Shape::Sticker { .. } | Shape::Tear { .. }) | None => Vec::new(),
             },
@@ -728,7 +734,7 @@ impl Editor {
 
     /// The grip under the pointer, of the area or the selected thing.
     pub fn grip_under(&self, p: Pointer) -> Option<Grip> {
-        if self.tool.takes_area() { grip_at(&self.area_grips(), p) } else { grip_at(&self.grips(), p) }
+        if self.tool.takes_area() { grip_at(&self.area_grips(), p) } else { grip_at(&self.grips(p.reach), p) }
     }
 
     // ---- Commands ------------------------------------------------------
@@ -1376,6 +1382,24 @@ mod tests {
     }
 
     #[test]
+    fn clicking_away_ends_typing_and_clicking_a_balloon_starts_it_again() {
+        let mut e = editor();
+        e.set_tool(Tool::Balloon);
+        click(&mut e, 50, 50);
+        e.write("hello");
+        e.fit_balloons(measure);
+        // Away: no second text box.
+        click(&mut e, 300, 200);
+        assert_eq!((e.writing(), e.doc().marks.len(), e.selected()), (None, 1, None));
+        // Back on it: the same balloon, not one on top.
+        click(&mut e, 60, 60);
+        assert_eq!((e.writing(), e.doc().marks.len()), (Some(0), 1));
+        // A drag from the text to elsewhere still draws.
+        drag(&mut e, at(300, 200), at(200, 250));
+        assert_eq!((e.writing(), e.doc().marks.len()), (Some(1), 2));
+    }
+
+    #[test]
     fn a_balloons_width_can_be_set_and_its_pointer_removed() {
         let mut e = editor();
         e.set_tool(Tool::Balloon);
@@ -1388,9 +1412,20 @@ mod tests {
         e.fit_balloons(measure);
         assert_eq!(e.selected_mark().and_then(Mark::area), Some(Rect::new(40, 40, 120, 104)), "wraps to two lines");
         e.set_pointer(true);
-        assert!(e.grips().iter().any(|(g, _)| *g == Grip::Tip));
+        assert!(e.grips(6).iter().any(|(g, _)| *g == Grip::Tip));
         e.set_pointer(false);
-        assert!(e.grips().iter().all(|(g, _)| *g != Grip::Tip));
+        assert!(e.grips(6).iter().all(|(g, _)| *g != Grip::Tip));
+    }
+
+    #[test]
+    fn something_small_can_still_be_moved() {
+        let mut e = editor();
+        e.set_tool(Tool::Redact);
+        drag(&mut e, at(100, 100), at(200, 120));
+        assert_eq!(e.grips(6).len(), 6, "no grips on the short sides");
+        // Beside the middle of the left side, where a grip would be.
+        drag(&mut e, at(105, 110), at(125, 140));
+        assert_eq!(e.selected_mark().and_then(Mark::area), Some(Rect::new(120, 130, 220, 150)));
     }
 
     #[test]

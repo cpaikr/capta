@@ -1,0 +1,77 @@
+//! What the editor needs from the system it runs on.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use capta_core::image::Image;
+
+use crate::library::CaptureId;
+
+/// What the editor is asked to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Open {
+    Capture(CaptureId),
+    /// The image on the clipboard, as something new.
+    Clipboard,
+    /// Only come to the front.
+    Nothing,
+}
+
+/// What the clipboard holds that can be put on an image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pasted {
+    Image(Image),
+    Files(Vec<PathBuf>),
+    Nothing,
+}
+
+/// Errors are sentences to show to the user.
+pub trait Host {
+    /// Called once, when the window is there. `wake` makes it call
+    /// [`Host::asked`] soon, and can be called from any thread.
+    fn connect(&mut self, wake: Arc<dyn Fn() + Send + Sync>);
+
+    /// The next thing another process asked for.
+    fn asked(&mut self) -> Option<Open>;
+
+    fn paste(&mut self) -> Result<Pasted, String>;
+    fn paste_text(&mut self) -> Option<String>;
+    fn copy(&mut self, image: &Image) -> Result<(), String>;
+    fn copy_text(&mut self, text: &str) -> Result<(), String>;
+
+    /// Let the user choose images to open. Empty when they changed their mind.
+    fn choose_images(&mut self) -> Result<Vec<PathBuf>, String>;
+    /// Let the user choose where to save, as PNG or JPEG.
+    fn choose_target(&mut self) -> Result<Option<PathBuf>, String>;
+}
+
+impl Open {
+    /// One number for a command line or a window message.
+    pub const fn code(self) -> i64 {
+        match self {
+            Open::Capture(CaptureId(id)) => id,
+            Open::Nothing => 0,
+            Open::Clipboard => -1,
+        }
+    }
+
+    pub const fn from_code(code: i64) -> Open {
+        match code {
+            1.. => Open::Capture(CaptureId(code)),
+            0 => Open::Nothing,
+            _ => Open::Clipboard,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_to_open_survives_as_a_number() {
+        for open in [Open::Capture(CaptureId(1_766_000_000_000)), Open::Clipboard, Open::Nothing] {
+            assert_eq!(Open::from_code(open.code()), open);
+        }
+    }
+}

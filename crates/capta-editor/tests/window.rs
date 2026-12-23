@@ -1,0 +1,470 @@
+//! Works the whole window as a person would, with a stand-in for Windows.
+
+use std::cell::RefCell;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use capta_core::edit::{Label, Shape};
+use capta_core::image::Image;
+use capta_editor::library::{CaptureId, Library, Saved, Source};
+use capta_editor::{Host, Open, Pasted, Start, Window};
+use eframe::egui::accesskit::Role;
+use eframe::egui::{Event, ImeEvent, Key, Modifiers, Pos2, Rect, Ui, pos2, vec2};
+use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::{Harness, Node};
+
+const RED: u32 = 0xFFE5_3935;
+const PAPER: u32 = 0xFFFA_FAFA;
+const SIZE: (f32, f32) = (1240.0, 820.0);
+/// The middle of the space for the image: below the two bars and above the
+/// status line.
+const MIDDLE: Pos2 = pos2(SIZE.0 / 2.0, (98.0 + SIZE.1 - 28.0) / 2.0);
+
+#[derive(Default)]
+struct Desk {
+    clipboard: Option<Pasted>,
+    text: Option<String>,
+    copied: Option<Image>,
+    asked: Vec<Open>,
+    target: Option<PathBuf>,
+}
+
+struct Fake(Rc<RefCell<Desk>>);
+
+impl Host for Fake {
+    fn connect(&mut self, _wake: Arc<dyn Fn() + Send + Sync>) {}
+
+    fn asked(&mut self) -> Option<Open> {
+        self.0.borrow_mut().asked.pop()
+    }
+
+    fn paste(&mut self) -> Result<Pasted, String> {
+        Ok(self.0.borrow().clipboard.clone().unwrap_or(Pasted::Nothing))
+    }
+
+    fn paste_text(&mut self) -> Option<String> {
+        self.0.borrow().text.clone()
+    }
+
+    fn copy(&mut self, image: &Image) -> Result<(), String> {
+        let mut desk = self.0.borrow_mut();
+        desk.copied = Some(image.clone());
+        desk.clipboard = Some(Pasted::Image(image.clone()));
+        Ok(())
+    }
+
+    fn copy_text(&mut self, text: &str) -> Result<(), String> {
+        self.0.borrow_mut().text = Some(text.into());
+        Ok(())
+    }
+
+    fn choose_images(&mut self) -> Result<Vec<PathBuf>, String> {
+        Ok(Vec::new())
+    }
+
+    fn choose_target(&mut self) -> Result<Option<PathBuf>, String> {
+        Ok(self.0.borrow().target.clone())
+    }
+}
+
+struct Test {
+    harness: Harness<'static, Option<Window>>,
+    desk: Rc<RefCell<Desk>>,
+    library: PathBuf,
+}
+
+impl Test {
+    fn start(name: &str, open: Open) -> Test {
+        let library = std::env::temp_dir().join(format!("capta-window-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&library);
+        Test::again(library, open)
+    }
+
+    /// Open the window on a library that is there.
+    fn again(library: PathBuf, open: Open) -> Test {
+        let desk = Rc::new(RefCell::new(Desk::default()));
+        let mut start = Some(Start { library: library.clone(), open, host: Box::new(Fake(desk.clone())) });
+        let dir = library.clone();
+        let app = move |ui: &mut Ui, window: &mut Option<Window>| {
+            let window = window.get_or_insert_with(|| {
+                let library = Library::open(&dir);
+                let memory = library.as_ref().map(Library::memory).unwrap_or_default();
+                Window::new(ui.ctx(), start.take().expect("made once"), library, memory)
+            });
+            window.frame(ui);
+        };
+        let size = vec2(SIZE.0, SIZE.1);
+        // As fast as a screen, so two clicks in a row can be a double one.
+        let harness = Harness::builder()
+            .with_size(size)
+            .with_step_dt(1.0 / 60.0)
+            .allow_missing_glyphs()
+            .build_ui_state(app, None);
+        let mut test = Test { harness, desk, library };
+        test.steps();
+        test
+    }
+
+    /// A window with one plain picture of 400 x 300, pasted.
+    fn pasted(name: &str) -> Test {
+        let mut test = Test::start(name, Open::Nothing);
+        test.paste(400, 300, PAPER);
+        test
+    }
+
+    fn steps(&mut self) {
+        self.harness.run_steps(3);
+    }
+
+    /// Run until `done`, for what the library's thread has to do first.
+    fn until(&mut self, what: &str, mut done: impl FnMut(&mut Test) -> bool) {
+        for _ in 0..400 {
+            self.steps();
+            if done(self) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("waited in vain for {what}");
+    }
+
+    fn paste(&mut self, width: i32, height: i32, color: u32) {
+        self.desk.borrow_mut().clipboard = Some(Pasted::Image(plain(width, height, color)));
+        self.ctrl(Key::V);
+    }
+
+    fn key(&mut self, key: Key) {
+        self.harness.key_press(key);
+        self.steps();
+    }
+
+    fn ctrl(&mut self, key: Key) {
+        self.harness.key_press_modifiers(Modifiers::COMMAND, key);
+        self.steps();
+    }
+
+    fn button(&mut self, name: &str) {
+        self.harness.get_by_label(name).click();
+        self.steps();
+    }
+
+    /// Drag between two places counted from the middle of the image.
+    fn drag(&mut self, from: (f32, f32), to: (f32, f32)) {
+        let (from, to) = (MIDDLE + vec2(from.0, from.1), MIDDLE + vec2(to.0, to.1));
+        self.harness.hover_at(from);
+        self.harness.run_steps(1);
+        self.harness.drag_at(from);
+        self.harness.run_steps(1);
+        self.harness.hover_at(from + (to - from) / 2.0);
+        self.harness.run_steps(1);
+        self.harness.hover_at(to);
+        self.harness.run_steps(1);
+        self.harness.drop_at(to);
+        self.steps();
+    }
+
+    fn click(&mut self, x: f32, y: f32) {
+        self.drag((x, y), (x, y));
+    }
+
+    /// Every control is inside a window of this size, and none covers another.
+    fn fits(&mut self, what: &str, size: (f32, f32)) {
+        self.harness.set_size(vec2(size.0, size.1));
+        self.steps();
+        let window = Rect::from_min_size(Pos2::ZERO, vec2(size.0, size.1));
+        let name = |n: &Node<'_>| n.accesskit_node().label().unwrap_or_default();
+        let controls: Vec<_> = self
+            .harness
+            .query_all_by(|n| matches!(n.role(), Role::Button | Role::RadioButton))
+            .map(|n| (name(&n), n.rect().shrink(0.5)))
+            .collect();
+        assert!(controls.len() > 10, "{what}: {controls:?}");
+        for (i, (name, rect)) in controls.iter().enumerate() {
+            assert!(window.contains_rect(*rect), "{what} at {size:?}: {name} is outside at {rect}");
+            let covered = controls[..i].iter().find(|(_, other)| other.intersects(*rect));
+            assert!(covered.is_none(), "{what} at {size:?}: {name} is on {covered:?}");
+        }
+    }
+
+    fn compose(&mut self, steps: &[&str]) {
+        for text in steps {
+            self.harness.event(Event::Ime(ImeEvent::Preedit { text: (*text).into(), active_range_chars: None }));
+            self.steps();
+        }
+    }
+
+    /// What Copy puts on the clipboard.
+    fn copied(&mut self) -> Image {
+        self.desk.borrow_mut().copied = None;
+        self.button("Copy");
+        self.desk.borrow_mut().copied.take().expect("an image was copied")
+    }
+
+    /// Close the window, and read what the library then holds.
+    fn close(mut self) -> Vec<Saved> {
+        self.harness.state_mut().as_mut().expect("a window").close();
+        read(&self.library)
+    }
+}
+
+fn read(library: &Path) -> Vec<Saved> {
+    let library = Library::open(library).expect("the library opens");
+    let ids = library.recent(9).expect("a list");
+    ids.into_iter().map(|id| library.load(id).expect("a capture")).collect()
+}
+
+fn plain(width: i32, height: i32, color: u32) -> Image {
+    let count = usize::try_from(width * height).expect("a size");
+    Image::from_pixels(width, height, vec![color; count]).expect("the sizes agree")
+}
+
+/// The pixel at a place counted from the middle.
+fn at(image: &Image, x: i32, y: i32) -> u32 {
+    let index = (image.height() / 2 + y) * image.width() + image.width() / 2 + x;
+    image.pixels()[usize::try_from(index).expect("inside")]
+}
+
+fn count(image: &Image, color: u32) -> usize {
+    image.pixels().iter().filter(|p| **p == color).count()
+}
+
+fn texts(saved: &Saved) -> Vec<&str> {
+    saved
+        .doc
+        .marks
+        .iter()
+        .filter_map(|m| if let Shape::Balloon { text, .. } = &m.shape { Some(text.as_str()) } else { None })
+        .collect()
+}
+
+#[test]
+fn a_box_is_drawn_copied_and_saved() {
+    let mut t = Test::pasted("box");
+    t.button("Box");
+    t.drag((-100.0, -50.0), (100.0, 50.0));
+    let image = t.copied();
+    assert_eq!((image.width(), image.height()), (400, 300));
+    assert_eq!([at(&image, -100, 0), at(&image, 0, 50), at(&image, 0, 0)], [RED, RED, PAPER]);
+    let path = t.library.join("result.png");
+    t.desk.borrow_mut().target = Some(path.clone());
+    t.ctrl(Key::S);
+    assert_eq!(capta_editor::files::read(&path).expect("a file"), image);
+    // Undo takes it away again, and closing keeps that.
+    t.ctrl(Key::Z);
+    assert_eq!(count(&t.copied(), RED), 0);
+    assert!(t.close()[0].doc.marks.is_empty());
+}
+
+#[test]
+fn korean_typed_into_a_balloon_is_kept_even_when_closed_midway() {
+    let mut t = Test::pasted("korean");
+    t.key(Key::T);
+    t.drag((-150.0, -100.0), (20.0, 40.0));
+    t.compose(&["ㄱ", "그", "금", ""]);
+    t.harness.event(Event::Ime(ImeEvent::Commit("금".into())));
+    t.steps();
+    assert!(t.harness.output().platform_output.ime.is_some(), "the input method is on");
+    // These letters are text and not the keys of tools.
+    for (key, text) in [(Key::B, "b"), (Key::C, "c")] {
+        t.harness.key_down(key);
+        t.harness.event(Event::Text(text.into()));
+        t.harness.key_up(key);
+    }
+    t.compose(&["ㅇ", "애", "액"]);
+    let saved = t.close();
+    assert_eq!(texts(&saved[0]), ["금bc액"]);
+    let Shape::Balloon { tip, area, .. } = &saved[0].doc.marks[0].shape else { panic!("a balloon") };
+    assert!(tip.is_some_and(|p| (p.x, p.y) == (50, 50)), "{tip:?}");
+    assert!(area.contains(capta_core::geom::Point::new(220, 190)), "{area:?}");
+}
+
+#[test]
+fn a_click_elsewhere_keeps_the_syllable_and_a_double_click_types_again() {
+    let mut t = Test::pasted("again");
+    t.key(Key::T);
+    t.click(-100.0, 0.0);
+    t.compose(&["ㅎ", "하", "한"]);
+    t.click(100.0, 100.0);
+    assert!(t.harness.output().platform_output.ime.is_none(), "the input method is off");
+    t.compose(&[""]);
+    t.key(Key::V);
+    let inside = (-80.0, 18.0);
+    t.drag(inside, inside);
+    t.drag(inside, inside);
+    t.key(Key::End);
+    t.harness.event(Event::Text("!".into()));
+    t.steps();
+    t.key(Key::Escape);
+    assert_eq!(texts(&t.close()[0]), ["한!"]);
+}
+
+#[test]
+fn copy_while_typing_takes_the_text_and_not_the_image() {
+    let mut t = Test::pasted("text");
+    t.key(Key::T);
+    t.click(0.0, 0.0);
+    t.harness.event(Event::Text("sum".into()));
+    t.steps();
+    t.ctrl(Key::A);
+    t.ctrl(Key::C);
+    assert_eq!(t.desk.borrow().text.as_deref(), Some("sum"));
+    assert!(t.desk.borrow().copied.is_none());
+    t.key(Key::End);
+    t.ctrl(Key::V);
+    assert_eq!(texts(&t.close()[0]), ["sumsum"]);
+}
+
+#[test]
+fn blacked_out_pixels_are_not_in_the_copy_but_the_library_keeps_them() {
+    let mut t = Test::start("black", Open::Nothing);
+    let mut secret = plain(400, 300, PAPER);
+    let middle = 150 * 400 + 200;
+    secret.pixels_mut()[middle] = 0xFF12_3456;
+    t.desk.borrow_mut().clipboard = Some(Pasted::Image(secret.clone()));
+    t.ctrl(Key::V);
+    assert_eq!(count(&t.copied(), 0xFF12_3456), 1);
+    t.button("Black out");
+    t.drag((-30.0, -30.0), (30.0, 30.0));
+    let image = t.copied();
+    assert_eq!((count(&image, 0xFF12_3456), at(&image, 0, 0)), (0, 0xFF00_0000));
+    assert_eq!(t.close()[0].images[0].1, secret);
+}
+
+#[test]
+fn pasted_pictures_are_arranged_and_come_back_with_everything_editable() {
+    let mut t = Test::pasted("merge");
+    t.button("Sticker");
+    t.click(-100.0, 0.0);
+    t.click(100.0, 0.0);
+    t.paste(200, 100, 0xFF00_80FF);
+    let image = t.copied();
+    assert_eq!((image.width(), image.height()), (400, 300 + 16 + 100));
+    let library = t.library.clone();
+    let saved = t.close();
+    assert_eq!((saved.len(), saved[0].doc.pictures.len(), saved[0].images.len()), (1, 2, 2));
+    // Opened again, the stickers still move and count.
+    let id = Library::open(&library).expect("open").recent(1).expect("a list")[0];
+    let mut t = Test::again(library, Open::Capture(id));
+    t.until("the capture", |t| t.harness.query_by_label("400 × 416 px").is_some());
+    assert_eq!(t.copied(), image);
+    t.key(Key::N);
+    t.click(0.0, 0.0);
+    let saved = t.close();
+    let labels = saved[0].doc.labels();
+    assert_eq!(labels.iter().flatten().collect::<Vec<_>>(), ["1", "2", "3"]);
+    assert!(matches!(saved[0].doc.marks[2].shape, Shape::Sticker { label: Label::Number, .. }));
+}
+
+#[test]
+fn another_capture_takes_over_and_the_first_is_saved() {
+    let mut t = Test::pasted("switch");
+    t.key(Key::B);
+    t.drag((-50.0, -50.0), (50.0, 50.0));
+    let library = Library::open(&t.library).expect("open");
+    let id = Library::reserve(&t.library).expect("a place");
+    library.add(id, &plain(320, 200, PAPER), &Source::default()).expect("add");
+    t.desk.borrow_mut().asked.push(Open::Capture(id));
+    t.until("the other capture", |t| t.harness.query_by_label("320 × 200 px").is_some());
+    let saved = t.close();
+    assert_eq!(saved.iter().map(|s| s.doc.marks.len()).collect::<Vec<_>>(), [0, 1]);
+}
+
+#[test]
+fn an_earlier_capture_can_be_added_from_the_strip() {
+    let mut t = Test::pasted("strip");
+    let library = Library::open(&t.library).expect("open");
+    let id = Library::reserve(&t.library).expect("a place");
+    library.add(id, &plain(100, 60, 0xFF00_80FF), &Source::default()).expect("add");
+    t.key(Key::R);
+    t.until("the strip", |t| t.harness.query_all_by_label("Capture, Just now").count() == 2);
+    // The newest comes first, after the tile for a new image.
+    let place = t.harness.get_all_by_label("Capture, Just now").next().expect("a tile").rect();
+    t.harness.hover_at(place.center());
+    t.steps();
+    t.button("Add to this image");
+    t.until("the picture", |t| t.harness.query_by_label("400 × 376 px").is_some());
+    let saved = t.close();
+    assert_eq!(saved.iter().map(|s| s.doc.pictures.len()).collect::<Vec<_>>(), [1, 2]);
+}
+
+#[test]
+fn part_of_the_image_is_copied_and_pasted_back() {
+    let mut t = Test::pasted("part");
+    t.button("Copy part");
+    t.drag((-60.0, -40.0), (20.0, 10.0));
+    t.ctrl(Key::C);
+    let part = t.desk.borrow_mut().copied.take().expect("a part");
+    assert_eq!((part.width(), part.height()), (80, 50));
+    t.ctrl(Key::V);
+    assert_eq!(t.copied().height(), 300 + 16 + 50);
+}
+
+#[test]
+fn crop_and_cut_out_finish_with_enter() {
+    let mut t = Test::pasted("crop");
+    t.button("Crop");
+    t.drag((-100.0, -100.0), (100.0, 100.0));
+    t.key(Key::Enter);
+    assert_eq!(t.copied().width(), 200);
+    t.button("Cut out");
+    t.drag((0.0, -50.0), (0.0, 50.0));
+    t.key(Key::Enter);
+    let image = t.copied();
+    // A hundred rows are gone, and the seam takes a few.
+    assert_eq!((image.width(), image.height()), (200, 100 + capta_core::edit::TEAR));
+}
+
+#[test]
+fn what_a_tool_was_set_to_is_remembered_the_next_time() {
+    let mut t = Test::pasted("looks");
+    t.key(Key::B);
+    t.button("Blue");
+    t.button("Line width 6");
+    let library = t.library.clone();
+    t.close();
+    let mut t = Test::again(library, Open::Nothing);
+    t.paste(400, 300, PAPER);
+    t.key(Key::B);
+    t.drag((-50.0, -50.0), (50.0, 50.0));
+    let saved = t.close();
+    let mark = &saved[0].doc.marks[0];
+    assert_eq!((mark.color.0, mark.size), (0x1E_88E5, 6));
+}
+
+#[test]
+fn an_unusable_library_is_reported_and_editing_still_works() {
+    let file = std::env::temp_dir().join(format!("capta-window-{}-blocked", std::process::id()));
+    let _ = fs::remove_dir_all(&file);
+    let _ = fs::remove_file(&file);
+    fs::write(&file, "in the way").expect("write");
+    let mut t = Test::again(file, Open::Nothing);
+    t.paste(400, 300, PAPER);
+    assert!(t.harness.query_by_label_contains("capture library could not be").is_some());
+    t.paste(400, 300, PAPER);
+    assert_eq!(t.copied().height(), 616);
+}
+
+#[test]
+fn every_control_can_be_reached_in_small_windows_too() {
+    let mut t = Test::pasted("fits");
+    for tool in ["Box", "Arrow", "Text", "Sticker", "Highlight", "Black out", "Crop", "Cut out", "Copy part"] {
+        t.harness.set_size(vec2(SIZE.0, SIZE.1));
+        t.steps();
+        t.button(tool);
+        // What was drawn stays selected, which adds more to the row.
+        t.drag((-100.0, -50.0), (100.0, 50.0));
+        for size in [SIZE, (800.0, 420.0)] {
+            t.fits(tool, size);
+        }
+        t.key(Key::Escape);
+    }
+}
+
+#[test]
+fn a_capture_that_is_gone_says_so() {
+    let mut t = Test::start("gone", Open::Capture(CaptureId(5)));
+    t.until("the message", |t| t.harness.query_by_label_contains("no longer in the library").is_some());
+}

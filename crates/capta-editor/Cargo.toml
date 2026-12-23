@@ -1,0 +1,28 @@
+[package]
+name = "capta-editor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+capta-core.workspace = true
+# Without arboard's clipboard: capta reads and writes the Windows clipboard
+# itself, because Excel puts text and an image on it at once and egui would
+# then paste only the text.
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+# With SQLite built in, so nothing has to be installed.
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+# Both at the versions egui already uses.
+parley = "0.13"
+vello_cpu = { version = "0.4", default-features = false, features = ["std", "text", "u8_pipeline"] }
+
+[dev-dependencies]
+egui_kittest = "0.38.1"
+
+[lints]
+workspace = true

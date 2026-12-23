@@ -1,0 +1,772 @@
+//! Drawing an edited image. The window and the exported image both come from
+//! [`Painter::paint`], so they cannot differ.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use capta_core::edit::{Axis, Color, Cover, Document, ImageId, Label, MAX_LINE, Mark, PADDING, Picture, Shape};
+use capta_core::geom::{Point, Rect};
+use capta_core::image::Image;
+use vello_cpu::color::{AlphaColor, PremulRgba8, Srgb};
+use vello_cpu::kurbo::{self, Affine, BezPath, Cap, Circle, Join, RoundedRect, Shape as _, Stroke, Vec2};
+use vello_cpu::peniko::{BlendMode, Compose, Extend, ImageQuality, ImageSampler, Mix};
+use vello_cpu::{Glyph, ImageSource, Pixmap, RenderContext, Resources};
+
+use crate::text::{BALLOON_WEIGHT, Brush, Fonts, STICKER_WEIGHT, to_f32};
+
+type Rgba = AlphaColor<Srgb>;
+
+const WHITE: Rgba = Rgba::from_rgb8(0xFF, 0xFF, 0xFF);
+const INK: Rgba = Rgba::from_rgb8(0x20, 0x20, 0x20);
+const CREAM: Rgba = Rgba::from_rgb8(0xFF, 0xF8, 0xE1);
+const BORDER: Rgba = Rgba::from_rgb8(0x8C, 0x8C, 0x8C);
+/// Side of the squares of a pixelated area. Everything in one becomes a
+/// single colour, for the blur too.
+pub const BLOCK: i32 = 16;
+/// The largest side drawn at once; the drawing library counts in `u16`.
+const SHEET: i32 = 4096;
+/// Pixelated areas kept from one drawing to the next.
+const KEPT_BLOCKS: usize = 8;
+
+/// An image is larger than can be shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TooLarge;
+
+/// A picture's pixels, and smaller versions for showing it scaled down.
+struct Stored {
+    /// Each half the size of the one before.
+    levels: Vec<Arc<Pixmap>>,
+}
+
+/// A pixelated area, small: one pixel for each square.
+struct Blocks {
+    /// The document up to the black-out, which decides what is under it.
+    under: Document,
+    area: Rect,
+    small: Arc<Pixmap>,
+}
+
+/// Draws documents. It holds the pixels their pictures refer to.
+pub struct Painter {
+    pub fonts: Fonts,
+    resources: Resources,
+    pictures: HashMap<ImageId, Stored>,
+    blocks: Vec<Blocks>,
+}
+
+impl Default for Painter {
+    fn default() -> Painter {
+        Painter::new()
+    }
+}
+
+impl Painter {
+    pub fn new() -> Painter {
+        Painter { fonts: Fonts::new(), resources: Resources::new(), pictures: HashMap::new(), blocks: Vec::new() }
+    }
+
+    /// Keep `image` for the pictures that show `id`.
+    pub fn store(&mut self, id: ImageId, image: &Image) -> Result<(), TooLarge> {
+        let (Ok(width), Ok(height)) = (u16::try_from(image.width()), u16::try_from(image.height())) else {
+            return Err(TooLarge);
+        };
+        let mut pixels = Pixmap::new(width, height);
+        for (to, from) in pixels.data_mut().iter_mut().zip(image.pixels()) {
+            let [b, g, r, a] = from.to_le_bytes();
+            *to = PremulRgba8 { r, g, b, a };
+        }
+        pixels.recompute_may_have_transparency();
+        self.pictures.insert(id, Stored { levels: vec![Arc::new(pixels)] });
+        Ok(())
+    }
+
+    /// Forget every picture, for opening another document.
+    pub fn clear(&mut self) {
+        self.pictures.clear();
+        self.blocks.clear();
+    }
+
+    /// The finished pixels of `area`, for copying or saving.
+    pub fn flatten(&mut self, doc: &Document, area: Rect) -> Option<Image> {
+        if area.is_empty() {
+            return None;
+        }
+        let count = |v: i32| usize::try_from(v).unwrap_or(0);
+        let mut out = vec![0; count(area.width()) * count(area.height())];
+        for sheet in sheets(area, SHEET) {
+            let pixels = self.paint(doc, sheet);
+            let rows = pixels.data().chunks_exact(count(sheet.width()));
+            for (row, y) in rows.zip(count(sheet.top - area.top)..) {
+                let start = y * count(area.width()) + count(sheet.left - area.left);
+                for (to, p) in out[start..].iter_mut().zip(row) {
+                    *to = u32::from_le_bytes([p.b, p.g, p.r, 0xFF]);
+                }
+            }
+        }
+        Image::from_pixels(area.width(), area.height(), out)
+    }
+
+    /// Draw the part of the document in `area`, at most `u16` pixels wide and
+    /// high. Whatever nothing covers is white.
+    pub fn paint(&mut self, doc: &Document, area: Rect) -> Pixmap {
+        let side = |v: i32| u16::try_from(v).expect("callers draw in sheets");
+        let (width, height) = (side(area.width()), side(area.height()));
+        // What the pixelated areas show is drawn first, on its own.
+        let blocks: HashMap<usize, Arc<Pixmap>> =
+            (0..doc.marks.len()).filter_map(|i| Some((i, self.blocks_under(doc, i, area)?))).collect();
+
+        let mut ctx = RenderContext::new(width, height);
+        ctx.set_transform(Affine::translate((-f64::from(area.left), -f64::from(area.top))));
+        ctx.set_paint(WHITE);
+        ctx.fill_rect(&rect(area));
+        for picture in &doc.pictures {
+            self.picture(&mut ctx, picture, area);
+        }
+        let labels = doc.labels();
+        for (i, mark) in doc.marks.iter().enumerate() {
+            if mark.bounds().intersect(&area).is_some() {
+                self.mark(&mut ctx, mark, labels[i].as_deref(), blocks.get(&i));
+            }
+        }
+        if doc.border {
+            ctx.set_paint(BORDER);
+            for line in doc.canvas.subtract(&doc.canvas.inflate(-1)) {
+                ctx.fill_rect(&rect(line));
+            }
+        }
+        ctx.flush();
+        let mut out = Pixmap::new(width, height);
+        ctx.render(&mut out, &mut self.resources);
+        out
+    }
+
+    fn picture(&mut self, ctx: &mut RenderContext, picture: &Picture, area: Rect) {
+        let Some(seen) = picture.clip.intersect(&area) else { return };
+        let Some(stored) = self.pictures.get_mut(&picture.image) else { return };
+        let (w, h) = (f64::from(stored.levels[0].width()), f64::from(stored.levels[0].height()));
+        let place = picture.place;
+        let (sx, sy) = (f64::from(place.width()) / w, f64::from(place.height()) / h);
+        // Halve it first until what is left to do is less than another half,
+        // or thin lines and small text would fall between the pixels.
+        let mut level = 0;
+        while sx.min(sy) * f64::from(1 << (level + 1)) <= 1.0 && level < 8 {
+            level += 1;
+            if stored.levels.len() == level {
+                let half = halved(&stored.levels[level - 1]);
+                stored.levels.push(Arc::new(half));
+            }
+        }
+        let zoom = f64::from(1 << level);
+        let exact = place.width() == i32::from(stored.levels[0].width())
+            && place.height() == i32::from(stored.levels[0].height());
+        let quality = if exact { ImageQuality::Low } else { ImageQuality::Medium };
+        ctx.set_paint_transform(
+            Affine::translate((f64::from(place.left), f64::from(place.top)))
+                * Affine::scale_non_uniform(sx * zoom, sy * zoom),
+        );
+        ctx.set_paint(image_paint(stored.levels[level].clone(), quality));
+        ctx.fill_rect(&rect(seen));
+        ctx.reset_paint_transform();
+    }
+
+    fn mark(&mut self, ctx: &mut RenderContext, mark: &Mark, label: Option<&str>, blocks: Option<&Arc<Pixmap>>) {
+        let color = rgba(mark.color);
+        let size = f64::from(mark.size);
+        match &mark.shape {
+            Shape::Box { area } => {
+                ctx.set_paint(color);
+                ctx.set_stroke(Stroke::new(size));
+                ctx.stroke_path(&RoundedRect::from_rect(rect(*area), (size + 1.0).min(6.0)).to_path(0.1));
+            }
+            Shape::Arrow { from, to } => {
+                if let Some(path) = arrow(point(*from), point(*to), size) {
+                    ctx.set_paint(color);
+                    ctx.fill_path(&path);
+                }
+            }
+            Shape::Sticker { at, label: kind } => self.sticker(ctx, point(*at), size, color, *kind, label),
+            Shape::Balloon { area, tip, text, line } => {
+                self.balloon(ctx, *area, tip.map(point), color, mark.size, (text, line.unwrap_or(MAX_LINE)));
+            }
+            Shape::Highlight { area } => {
+                ctx.set_blend_mode(BlendMode::new(Mix::Multiply, Compose::SrcOver));
+                ctx.set_paint(color);
+                ctx.fill_rect(&rect(*area));
+                ctx.set_blend_mode(BlendMode::default());
+            }
+            Shape::Redact { area, cover } => {
+                // Black under the squares too: if they were ever missing,
+                // nothing may show through.
+                ctx.set_paint(Rgba::BLACK);
+                ctx.fill_rect(&rect(*area));
+                if let Some(small) = blocks {
+                    let quality = if *cover == Cover::Blur { ImageQuality::Medium } else { ImageQuality::Low };
+                    ctx.set_paint_transform(
+                        Affine::translate(point(area.top_left()).to_vec2()) * Affine::scale(f64::from(BLOCK)),
+                    );
+                    ctx.set_paint(image_paint(small.clone(), quality));
+                    ctx.fill_rect(&rect(*area));
+                    ctx.reset_paint_transform();
+                }
+            }
+            Shape::Tear { area, axis } => {
+                ctx.set_paint(WHITE);
+                ctx.fill_rect(&rect(*area));
+                ctx.set_paint(color);
+                ctx.set_stroke(Stroke::new(1.25).with_join(Join::Round));
+                ctx.push_clip_rect(&rect(*area));
+                for path in tear(*area, *axis) {
+                    ctx.stroke_path(&path);
+                }
+                ctx.pop_clip();
+            }
+        }
+    }
+
+    fn sticker(
+        &mut self,
+        ctx: &mut RenderContext,
+        at: kurbo::Point,
+        size: f64,
+        color: Rgba,
+        kind: Label,
+        text: Option<&str>,
+    ) {
+        let radius = size / 2.0;
+        let ring = radius + (size / 14.0).max(1.5);
+        let disc = |radius: f64| Circle::new(at, radius).to_path(0.1);
+        ctx.set_paint(Rgba::from_rgba8(0, 0, 0, 0x50));
+        let shadow = kurbo::Rect::from_center_size(at + Vec2::new(0.0, size / 14.0), (size, size));
+        ctx.fill_blurred_rounded_rect(&shadow, narrow(radius), narrow(size / 11.0));
+        ctx.set_paint(WHITE);
+        ctx.fill_path(&disc(ring));
+        ctx.set_paint(color);
+        ctx.fill_path(&disc(radius));
+        let ink = if is_light(color) { INK } else { WHITE };
+        if kind == Label::Check {
+            let mut tick = BezPath::new();
+            tick.move_to(at + Vec2::new(-0.21, 0.02) * size);
+            tick.line_to(at + Vec2::new(-0.06, 0.17) * size);
+            tick.line_to(at + Vec2::new(0.22, -0.15) * size);
+            ctx.set_paint(ink);
+            ctx.set_stroke(Stroke::new(size * 0.11).with_caps(Cap::Round).with_join(Join::Round));
+            ctx.stroke_path(&tick);
+        } else if let Some(text) = text {
+            // Two and three digits still fit the same circle.
+            let scale = [0.6, 0.6, 0.52, 0.4][text.len().min(3)];
+            let layout = self.fonts.lay_out(text, narrow(size * scale), STICKER_WEIGHT, None);
+            let middle = Vec2::new(f64::from(layout.width()), f64::from(layout.height())) / 2.0;
+            self.text(ctx, &layout, at - middle, ink);
+        }
+    }
+
+    fn balloon(
+        &mut self,
+        ctx: &mut RenderContext,
+        area: Rect,
+        tip: Option<kurbo::Point>,
+        color: Rgba,
+        size: i32,
+        (text, line): (&str, i32),
+    ) {
+        let body = rect(area);
+        let radius = 8.0_f64.min(body.height() / 2.0);
+        ctx.set_paint(Rgba::from_rgba8(0, 0, 0, 0x48));
+        ctx.fill_blurred_rounded_rect(&(body + Vec2::new(0.0, 3.0)), narrow(radius), 4.0);
+        let outline = outline(body, radius, tip.filter(|t| !body.contains(*t)));
+        ctx.set_paint(CREAM);
+        ctx.fill_path(&outline);
+        ctx.set_paint(color);
+        ctx.set_stroke(Stroke::new((f64::from(size) / 10.0).max(2.0)).with_join(Join::Round));
+        ctx.stroke_path(&outline);
+        let layout = self.fonts.lay_out(text, to_f32(size), BALLOON_WEIGHT, Some(to_f32(line)));
+        self.text(ctx, &layout, point(area.top_left()) + Vec2::new(f64::from(PADDING), f64::from(PADDING)), INK);
+    }
+
+    fn text(&mut self, ctx: &mut RenderContext, layout: &parley::Layout<Brush>, at: kurbo::Point, color: Rgba) {
+        let base = *ctx.transform();
+        ctx.set_transform(base * Affine::translate(at.to_vec2()));
+        ctx.set_paint(color);
+        for item in layout.lines().flat_map(|line| line.items()) {
+            let parley::PositionedLayoutItem::GlyphRun(glyphs) = item else { continue };
+            let run = glyphs.run();
+            let coords: Vec<i16> = run.normalized_coords().iter().map(|c| c.to_bits()).collect();
+            let placed = glyphs.positioned_glyphs().map(|g| Glyph { id: g.id, x: g.x, y: g.y });
+            // A glyph that cannot be drawn leaves a gap; the rest still shows.
+            let _ = ctx
+                .glyph_run(&mut self.resources, run.font())
+                .font_size(run.font_size())
+                .normalized_coords(&coords)
+                .hint(false)
+                .fill_glyphs(placed);
+        }
+        ctx.set_transform(base);
+    }
+
+    /// The squares for the pixelated or blurred black-out at `index`, if it is
+    /// one and shows in `area`.
+    fn blocks_under(&mut self, doc: &Document, index: usize, area: Rect) -> Option<Arc<Pixmap>> {
+        let Shape::Redact { area: covered, cover: Cover::Pixelate | Cover::Blur } = doc.marks[index].shape else {
+            return None;
+        };
+        covered.intersect(&area)?;
+        let under =
+            Document { canvas: Rect::default(), marks: doc.marks[..index].to_vec(), border: false, ..doc.clone() };
+        if let Some(kept) = self.blocks.iter().find(|b| b.area == covered && b.under == under) {
+            return Some(kept.small.clone());
+        }
+        let small = Arc::new(self.average(&under, covered));
+        if self.blocks.len() >= KEPT_BLOCKS {
+            self.blocks.remove(0);
+        }
+        self.blocks.push(Blocks { under, area: covered, small: small.clone() });
+        Some(small)
+    }
+
+    /// The average colour of each square of `area`.
+    fn average(&mut self, doc: &Document, area: Rect) -> Pixmap {
+        let blocks = |v: i32| u16::try_from((v + BLOCK - 1) / BLOCK).unwrap_or(u16::MAX);
+        let (columns, rows) = (blocks(area.width()), blocks(area.height()));
+        let mut small = Pixmap::new(columns, rows);
+        // A sheet holds whole squares, so none is split between two.
+        for sheet in sheets(area, SHEET / BLOCK * BLOCK) {
+            let pixels = self.paint(doc, sheet);
+            for block in sheets(Rect::at(Point::default(), sheet.width(), sheet.height()), BLOCK) {
+                let mut sum = [0_u32; 3];
+                let mut count = 0;
+                for y in block.top..block.bottom {
+                    for x in block.left..block.right {
+                        let p = pixels.sample(u16::try_from(x).unwrap_or(0), u16::try_from(y).unwrap_or(0));
+                        for (total, v) in sum.iter_mut().zip([p.r, p.g, p.b]) {
+                            *total += u32::from(v);
+                        }
+                        count += 1;
+                    }
+                }
+                let [r, g, b] = sum.map(|total| u8::try_from(total / count).unwrap_or(u8::MAX));
+                let at = |v: i32| u16::try_from(v / BLOCK).unwrap_or(0);
+                small.set_pixel(
+                    at(sheet.left - area.left + block.left),
+                    at(sheet.top - area.top + block.top),
+                    PremulRgba8 { r, g, b, a: 0xFF },
+                );
+            }
+        }
+        small.set_may_have_transparency(false);
+        small
+    }
+}
+
+/// `area` in pieces of at most `side` by `side` pixels.
+pub fn sheets(area: Rect, side: i32) -> impl Iterator<Item = Rect> {
+    let step = usize::try_from(side).unwrap_or(1).max(1);
+    (area.top..area.bottom).step_by(step).flat_map(move |top| {
+        (area.left..area.right)
+            .step_by(step)
+            .map(move |left| Rect::new(left, top, (left + side).min(area.right), (top + side).min(area.bottom)))
+    })
+}
+
+/// The areas that look different between two documents.
+pub fn changes(old: &Document, new: &Document) -> Vec<Rect> {
+    let mut changed = Vec::new();
+    let mut compare = |a: Option<Rect>, b: Option<Rect>| changed.extend(a.into_iter().chain(b));
+    for i in 0..old.pictures.len().max(new.pictures.len()) {
+        let (a, b) = (old.pictures.get(i), new.pictures.get(i));
+        if a != b {
+            compare(a.map(|p| p.clip), b.map(|p| p.clip));
+        }
+    }
+    let (old_labels, new_labels) = (old.labels(), new.labels());
+    for i in 0..old.marks.len().max(new.marks.len()) {
+        let (a, b) = (old.marks.get(i), new.marks.get(i));
+        if a != b || old_labels.get(i) != new_labels.get(i) {
+            compare(a.map(Mark::bounds), b.map(Mark::bounds));
+        }
+    }
+    if (old.border || new.border) && (old.border != new.border || old.canvas != new.canvas) {
+        for canvas in [old.canvas, new.canvas] {
+            changed.extend(canvas.subtract(&canvas.inflate(-1)));
+        }
+    }
+    // A pixelated area changes as a whole when anything under it does.
+    for mark in &new.marks {
+        if let Shape::Redact { area, cover: Cover::Pixelate | Cover::Blur } = mark.shape
+            && changed.iter().any(|c| c.intersect(&area).is_some())
+        {
+            changed.push(area);
+        }
+    }
+    changed
+}
+
+fn image_paint(pixels: Arc<Pixmap>, quality: ImageQuality) -> vello_cpu::Image {
+    vello_cpu::Image {
+        image: ImageSource::Pixmap(pixels),
+        sampler: ImageSampler { x_extend: Extend::Pad, y_extend: Extend::Pad, quality, alpha: 1.0 },
+    }
+}
+
+/// Half the size, each pixel the average of four.
+fn halved(from: &Pixmap) -> Pixmap {
+    let (w, h) = (from.width(), from.height());
+    let mut out = Pixmap::new(w.div_ceil(2), h.div_ceil(2));
+    for y in 0..out.height() {
+        for x in 0..out.width() {
+            let (x0, y0) = (x * 2, y * 2);
+            let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+            let four = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| from.sample(x, y));
+            let mean = |v: fn(&PremulRgba8) -> u8| {
+                let sum: u32 = four.iter().map(|p| u32::from(v(p))).sum();
+                u8::try_from((sum + 2) / 4).unwrap_or(u8::MAX)
+            };
+            out.set_pixel(x, y, PremulRgba8 { r: mean(|p| p.r), g: mean(|p| p.g), b: mean(|p| p.b), a: mean(|p| p.a) });
+        }
+    }
+    out.set_may_have_transparency(from.may_have_transparency());
+    out
+}
+
+fn rgba(color: Color) -> Rgba {
+    let [b, g, r, _] = color.0.to_le_bytes();
+    Rgba::from_rgb8(r, g, b)
+}
+
+/// Whether dark text reads better on it than white.
+fn is_light(color: Rgba) -> bool {
+    let [r, g, b, _] = color.components;
+    0.299 * r + 0.587 * g + 0.114 * b > 0.65
+}
+
+fn point(p: Point) -> kurbo::Point {
+    kurbo::Point::new(f64::from(p.x), f64::from(p.y))
+}
+
+fn rect(r: Rect) -> kurbo::Rect {
+    kurbo::Rect::new(f64::from(r.left), f64::from(r.top), f64::from(r.right), f64::from(r.bottom))
+}
+
+/// Sizes of marks, which `f32` holds exactly enough.
+#[expect(clippy::cast_possible_truncation, reason = "see above")]
+const fn narrow(v: f64) -> f32 {
+    v as f32
+}
+
+/// An arrow that widens towards its head. `None` when it has no length.
+fn arrow(from: kurbo::Point, to: kurbo::Point, width: f64) -> Option<BezPath> {
+    let length = (to - from).hypot();
+    if length < 1.0 {
+        return None;
+    }
+    let width = width.min(length / 4.5); // a short arrow keeps some shaft
+    let along = (to - from) / length;
+    let across = Vec2::new(-along.y, along.x);
+    let neck = to - along * width * 3.6;
+    let barb = neck - along * width * 0.4;
+    let mut path = BezPath::new();
+    path.move_to(from + across * width * 0.22);
+    path.line_to(neck + across * width * 0.5);
+    path.line_to(barb + across * width * 1.9);
+    path.line_to(to);
+    path.line_to(barb - across * width * 1.9);
+    path.line_to(neck - across * width * 0.5);
+    path.line_to(from - across * width * 0.22);
+    path.close_path();
+    Some(path)
+}
+
+/// A rounded rectangle, with a pointer to `tip` if there is one, as a single
+/// outline.
+fn outline(r: kurbo::Rect, radius: f64, tip: Option<kurbo::Point>) -> BezPath {
+    let Some(tip) = tip else { return RoundedRect::from_rect(r, radius).to_path(0.1) };
+    // The pointer leaves the side the tip is furthest beyond.
+    let beyond = [r.y0 - tip.y, tip.x - r.x1, tip.y - r.y1, r.x0 - tip.x];
+    let side = (0..4).max_by(|a, b| beyond[*a].total_cmp(&beyond[*b])).unwrap_or(0);
+    // Walk round the four sides clockwise, starting after the top-left corner.
+    let corners = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(kurbo::Point::from);
+    let directions = [Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0), Vec2::new(-1.0, 0.0), Vec2::new(0.0, -1.0)];
+    let bend = radius * 0.5523;
+    let mut path = BezPath::new();
+    path.move_to(corners[0] + directions[0] * radius);
+    for i in 0..4 {
+        let (start, along) = (corners[i], directions[i]);
+        let (end, next) = (corners[(i + 1) % 4], directions[(i + 1) % 4]);
+        if i == side {
+            let length = (end - start).hypot();
+            let room = length - 2.0 * radius;
+            let half = (room / 2.0).clamp(0.0, 11.0);
+            // From near the tip, but leaning towards the middle.
+            let wanted = (tip - start).dot(along) * 0.45 + length / 2.0 * 0.55;
+            let foot = wanted.clamp(radius + half, length - radius - half);
+            path.line_to(start + along * (foot - half));
+            path.line_to(tip);
+            path.line_to(start + along * (foot + half));
+        }
+        path.line_to(end - along * radius);
+        path.curve_to(end - along * (radius - bend), end + next * (radius - bend), end + next * radius);
+    }
+    path.close_path();
+    path
+}
+
+/// The two torn edges of a cut-out's seam.
+fn tear(area: Rect, axis: Axis) -> [BezPath; 2] {
+    const TOOTH: i32 = 7;
+    let (from, to, edges) = match axis {
+        Axis::Rows => (area.left, area.right, [area.top, area.bottom]),
+        Axis::Columns => (area.top, area.bottom, [area.left, area.right]),
+    };
+    [(edges[0], 1), (edges[1], -5)].map(|(edge, inside)| {
+        let mut path = BezPath::new();
+        let teeth = (from - TOOTH..=to + TOOTH).step_by(7).enumerate();
+        for (i, along) in teeth {
+            let out = f64::from(edge + inside) + if i % 2 == 0 { 0.5 } else { 3.5 };
+            let at = match axis {
+                Axis::Rows => kurbo::Point::new(f64::from(along), out),
+                Axis::Columns => kurbo::Point::new(out, f64::from(along)),
+            };
+            if i == 0 {
+                path.move_to(at);
+            } else {
+                path.line_to(at);
+            }
+        }
+        path
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use capta_core::edit::{Look, Looks, RED, YELLOW};
+
+    /// Every pixel different from its neighbours, so a shift would show.
+    fn noise(width: i32, height: i32) -> Image {
+        let pixel = |i: i32| 0xFF00_0000 | (i.unsigned_abs().wrapping_mul(2_654_435_761) >> 8);
+        Image::from_pixels(width, height, (0..width * height).map(pixel).collect()).expect("sizes match")
+    }
+
+    fn painter(images: &[(u32, &Image)]) -> Painter {
+        let mut painter = Painter::new();
+        for (id, image) in images {
+            painter.store(ImageId(*id), image).expect("small enough");
+        }
+        painter
+    }
+
+    fn picture(id: u32, place: Rect) -> Picture {
+        Picture { image: ImageId(id), place, clip: place }
+    }
+
+    fn document(pictures: Vec<Picture>, marks: Vec<Mark>) -> Document {
+        let canvas = pictures[0].clip;
+        Document { canvas, pictures, marks, first_number: 1, border: false }
+    }
+
+    fn mark(shape: Shape, Look { color, size }: Look) -> Mark {
+        Mark { shape, color, size }
+    }
+
+    fn pixel(image: &Image, x: i32, y: i32) -> u32 {
+        image.pixels()[usize::try_from(y * image.width() + x).expect("inside")]
+    }
+
+    #[test]
+    fn an_unmarked_capture_comes_out_exactly_as_it_was() {
+        let image = noise(300, 200);
+        let mut p = painter(&[(0, &image)]);
+        let doc = document(vec![picture(0, Rect::new(-40, -30, 260, 170))], Vec::new());
+        assert_eq!(p.flatten(&doc, doc.canvas), Some(image.clone()));
+        let part = Rect::new(-10, 5, 60, 45);
+        assert_eq!(p.flatten(&doc, part), image.crop(Point::new(-40, -30), part));
+    }
+
+    #[test]
+    fn what_nothing_covers_is_white() {
+        let image = noise(20, 20);
+        let mut p = painter(&[(0, &image)]);
+        let doc = document(vec![picture(0, Rect::new(0, 0, 20, 20))], Vec::new());
+        let out = p.flatten(&doc, Rect::new(10, 10, 40, 40)).expect("an image");
+        assert_eq!(pixel(&out, 0, 0), pixel(&image, 10, 10));
+        assert_eq!(pixel(&out, 15, 5), 0xFFFF_FFFF);
+        assert_eq!(p.flatten(&doc, Rect::new(5, 5, 5, 9)), None);
+    }
+
+    /// Replacing every pixel under a black-out must not change the output:
+    /// then the output cannot say anything about them.
+    #[test]
+    fn a_black_out_leaves_no_trace_of_what_it_hides() {
+        let area = Rect::new(37, 41, 163, 97);
+        let image = noise(200, 150);
+        let mut other = image.clone();
+        for (i, p) in (0..).zip(other.pixels_mut()) {
+            if area.contains(Point::new(i % 200, i / 200)) {
+                *p = 0xFF12_3456;
+            }
+        }
+        // Under other marks, with a picture half trimmed, and pasted again.
+        let marks = vec![
+            mark(Shape::Highlight { area: Rect::new(20, 30, 100, 60) }, Looks::default().highlight),
+            mark(Shape::Redact { area, cover: Cover::Black }, Look { color: RED, size: 0 }),
+            mark(Shape::Sticker { at: Point::new(100, 70), label: Label::Number }, Looks::default().sticker),
+        ];
+        let doc = document(vec![picture(0, Rect::new(0, 0, 200, 150))], marks);
+        let first = painter(&[(0, &image)]).flatten(&doc, doc.canvas).expect("an image");
+        let second = painter(&[(0, &other)]).flatten(&doc, doc.canvas).expect("an image");
+        assert_eq!(first, second);
+        assert_eq!(pixel(&first, 40, 90), 0xFF00_0000);
+    }
+
+    #[test]
+    fn a_pixelated_or_blurred_area_shows_only_the_average_of_each_square() {
+        let area = Rect::new(10, 10, 10 + 5 * BLOCK, 10 + 3 * BLOCK);
+        let image = noise(120, 80);
+        // Turn every square round: the same pixels, so the same averages.
+        let mut turned = image.clone();
+        for block in sheets(area, BLOCK) {
+            for y in block.top..block.bottom {
+                for x in block.left..block.right {
+                    let from = pixel(&image, block.left + block.right - 1 - x, block.top + block.bottom - 1 - y);
+                    turned.pixels_mut()[usize::try_from(y * 120 + x).expect("inside")] = from;
+                }
+            }
+        }
+        for cover in [Cover::Pixelate, Cover::Blur] {
+            let marks = vec![mark(Shape::Redact { area, cover }, Look { color: RED, size: 0 })];
+            let doc = document(vec![picture(0, Rect::new(0, 0, 120, 80))], marks);
+            let first = painter(&[(0, &image)]).flatten(&doc, area).expect("an image");
+            assert_eq!(painter(&[(0, &turned)]).flatten(&doc, area), Some(first.clone()), "{cover:?}");
+            assert_ne!(pixel(&first, 8, 8), 0xFF20_2020, "it is not simply black");
+        }
+    }
+
+    #[test]
+    fn screen_pieces_match_the_whole_image() {
+        let image = noise(260, 180);
+        let mut p = painter(&[(0, &image)]);
+        let looks = Looks::default();
+        let text = Shape::Balloon {
+            area: Rect::new(120, 90, 240, 160),
+            tip: Some(Point::new(60, 60)),
+            text: "회수 가능성 확인".into(),
+            line: Some(96),
+        };
+        let marks = vec![
+            mark(Shape::Highlight { area: Rect::new(0, 20, 260, 44) }, looks.highlight),
+            mark(Shape::Redact { area: Rect::new(30, 100, 110, 140), cover: Cover::Pixelate }, looks.highlight),
+            mark(Shape::Redact { area: Rect::new(95, 10, 165, 80), cover: Cover::Blur }, looks.highlight),
+            mark(Shape::Box { area: Rect::new(20, 20, 200, 120) }, looks.outline),
+            mark(Shape::Arrow { from: Point::new(10, 170), to: Point::new(190, 50) }, looks.arrow),
+            mark(Shape::Sticker { at: Point::new(100, 100), label: Label::Number }, looks.sticker),
+            mark(text, looks.balloon),
+        ];
+        let doc = Document { border: true, ..document(vec![picture(0, Rect::new(0, 0, 260, 180))], marks) };
+        let whole = p.flatten(&doc, doc.canvas).expect("an image");
+        for piece in sheets(doc.canvas, 100) {
+            let near = p.flatten(&doc, piece).expect("an image");
+            let same = whole.crop(Point::default(), piece).expect("an image");
+            // Curves may round differently by one step in 255.
+            let worst = near.pixels().iter().zip(same.pixels()).map(|(a, b)| difference(*a, *b)).max();
+            assert!(worst <= Some(1), "{piece:?} differs by {worst:?}");
+        }
+    }
+
+    fn difference(a: u32, b: u32) -> u8 {
+        let (a, b) = (a.to_le_bytes(), b.to_le_bytes());
+        a.iter().zip(b).map(|(a, b)| a.abs_diff(b)).max().unwrap_or(0)
+    }
+
+    /// The window repaints only `changes`, so a mark must stay inside its
+    /// bounds.
+    #[test]
+    fn marks_draw_only_inside_their_bounds() {
+        let image = Image::from_pixels(400, 400, vec![0xFFFF_FFFF; 160_000]).expect("sizes match");
+        let mut p = painter(&[(0, &image)]);
+        let plain = document(vec![picture(0, Rect::new(0, 0, 400, 400))], Vec::new());
+        let blank = p.flatten(&plain, plain.canvas).expect("an image");
+        let area = Rect::new(150, 160, 260, 230);
+        let mut shapes =
+            vec![(Shape::Highlight { area }, vec![0]), (Shape::Redact { area, cover: Cover::Blur }, vec![0])];
+        shapes.push((Shape::Box { area }, vec![2, 3, 10, 20]));
+        for to in [Point::new(250, 170), Point::new(200, 90), Point::new(155, 205)] {
+            shapes.push((Shape::Arrow { from: Point::new(150, 200), to }, vec![4, 6, 18]));
+        }
+        for label in [Label::Number, Label::Letter, Label::Check] {
+            shapes.push((Shape::Sticker { at: Point::new(200, 200), label }, vec![22, 28, 60]));
+        }
+        for tip in [None, Some(Point::new(200, 60)), Some(Point::new(330, 200)), Some(Point::new(90, 300))] {
+            shapes.push((Shape::Balloon { area, tip, text: "확인".into(), line: None }, vec![16, 36]));
+        }
+        for axis in [Axis::Rows, Axis::Columns] {
+            shapes.push((Shape::Tear { area, axis }, vec![0]));
+        }
+        for (shape, sizes) in shapes {
+            for size in sizes {
+                let doc = Document { marks: vec![Mark { shape: shape.clone(), color: RED, size }], ..plain.clone() };
+                let drawn = p.flatten(&doc, doc.canvas).expect("an image");
+                let bounds = doc.marks[0].bounds();
+                let mut inside = 0;
+                for (i, (a, b)) in (0..).zip(drawn.pixels().iter().zip(blank.pixels())) {
+                    if a != b {
+                        let at = Point::new(i % 400, i / 400);
+                        assert!(bounds.contains(at), "{shape:?} at size {size} draws at {at:?}, outside {bounds:?}");
+                        inside += 1;
+                    }
+                }
+                assert!(inside > 0 || matches!(shape, Shape::Redact { .. }), "{shape:?} draws nothing");
+            }
+        }
+    }
+
+    #[test]
+    fn changes_cover_renumbered_stickers_and_what_is_pixelated() {
+        let looks = Looks::default();
+        let sticker = |y| mark(Shape::Sticker { at: Point::new(50, y), label: Label::Number }, looks.sticker);
+        let old = document(
+            vec![picture(0, Rect::new(0, 0, 400, 400))],
+            vec![
+                sticker(50),
+                sticker(150),
+                sticker(250),
+                mark(Shape::Redact { area: Rect::new(40, 240, 90, 400), cover: Cover::Blur }, looks.highlight),
+            ],
+        );
+        assert!(changes(&old, &old).is_empty());
+        let mut new = old.clone();
+        new.marks.remove(1);
+        let changed = changes(&old, &new);
+        let covers = |p: Point| changed.iter().any(|r| r.contains(p));
+        assert!(covers(Point::new(50, 150)) && covers(Point::new(50, 250)) && covers(Point::new(80, 390)));
+        assert!(!covers(Point::new(50, 50)));
+    }
+
+    #[test]
+    fn a_picture_shown_smaller_keeps_thin_lines() {
+        // Black lines 1 px wide, 8 px apart, at a quarter of the size.
+        let lines = |i: i32| if i % 400 % 8 == 0 { 0xFF00_0000 } else { 0xFFFF_FFFF };
+        let image = Image::from_pixels(400, 80, (0..32_000).map(lines).collect()).expect("sizes match");
+        let mut p = painter(&[(0, &image)]);
+        let doc = document(vec![picture(0, Rect::new(0, 0, 100, 20))], Vec::new());
+        let out = p.flatten(&doc, doc.canvas).expect("an image");
+        let row: Vec<u32> = (0..100).map(|x| pixel(&out, x, 10) & 0xFF).collect();
+        let mean = row.iter().sum::<u32>() / 100;
+        assert!((215..=230).contains(&mean), "an eighth is black: {mean}");
+        assert!(row.chunks(2).skip(1).take(48).all(|pair| pair.iter().any(|v| *v < 235)), "every line shows: {row:?}");
+    }
+
+    #[test]
+    fn a_highlight_tints_the_paper_and_leaves_the_ink() {
+        let image = Image::from_pixels(2, 1, vec![0xFFFF_FFFF, 0xFF00_0000]).expect("sizes match");
+        let marks = vec![mark(Shape::Highlight { area: Rect::new(0, 0, 2, 1) }, Look { color: YELLOW, size: 0 })];
+        let doc = document(vec![picture(0, Rect::new(0, 0, 2, 1))], marks);
+        let out = painter(&[(0, &image)]).flatten(&doc, doc.canvas).expect("an image");
+        assert!(difference(pixel(&out, 0, 0), 0xFFFF_EB3B) <= 1, "{:x}", pixel(&out, 0, 0));
+        assert_eq!(pixel(&out, 1, 0), 0xFF00_0000);
+    }
+
+    #[test]
+    fn an_image_too_large_to_draw_is_refused() {
+        let wide = Image::from_pixels(70_000, 1, vec![0; 70_000]).expect("sizes match");
+        assert_eq!(Painter::new().store(ImageId(0), &wide), Err(TooLarge));
+    }
+}

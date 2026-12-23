@@ -3,7 +3,8 @@
 use std::thread;
 use std::time::Duration;
 
-use capta_core::image::{Image, dib_bytes};
+use capta_core::dib;
+use capta_core::image::Image;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND};
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
@@ -17,7 +18,7 @@ const OPEN_PAUSE: Duration = Duration::from_millis(20);
 /// Replace the clipboard contents with `image` as `CF_DIB`, which every
 /// program that pastes images accepts.
 pub fn copy_image(owner: HWND, image: &Image) -> Result<()> {
-    let bytes = dib_bytes(image);
+    let bytes = dib::write(image);
     // SAFETY: the global block is written within its size, and freed unless
     // SetClipboardData took ownership of it.
     unsafe {

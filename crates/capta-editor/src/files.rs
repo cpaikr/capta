@@ -1,0 +1,149 @@
+//! Images in PNG and JPEG files.
+
+use std::fs::{self, File};
+use std::io::{BufReader, BufWriter, Write};
+use std::path::Path;
+
+use capta_core::image::Image;
+use image::codecs::jpeg::JpegEncoder;
+use image::codecs::png::PngEncoder;
+use image::{DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageReader};
+
+const JPEG_QUALITY: u8 = 92;
+
+/// Read an image the right way up, whatever its name ends in.
+pub fn read(path: &Path) -> Result<Image, String> {
+    let name = name(path);
+    let unreadable = |e: image::ImageError| match e {
+        image::ImageError::Unsupported(_) => format!("{name} is not a PNG or JPEG image."),
+        image::ImageError::Limits(_) => format!("{name} is too large to open."),
+        _ => format!("{name} could not be read as an image."),
+    };
+    let missing = |e: std::io::Error| format!("{name} could not be opened: {e}");
+    let reader = ImageReader::open(path).map_err(missing)?.with_guessed_format().map_err(missing)?;
+    decode(reader).map_err(unreadable)?.ok_or_else(|| format!("{name} is empty."))
+}
+
+fn decode(reader: ImageReader<BufReader<File>>) -> Result<Option<Image>, image::ImageError> {
+    let mut decoder = reader.into_decoder()?;
+    let orientation = decoder.orientation()?;
+    let mut picture = DynamicImage::from_decoder(decoder)?;
+    picture.apply_orientation(orientation);
+    let picture = picture.into_rgba8();
+    let (width, height) = (i32::try_from(picture.width()), i32::try_from(picture.height()));
+    let px = picture.pixels().map(|p| premultiplied(p.0)).collect();
+    Ok(width.ok().zip(height.ok()).and_then(|(w, h)| Image::from_pixels(w, h, px)))
+}
+
+/// Read a PNG held in memory, such as one from the clipboard.
+pub fn from_png(bytes: &[u8]) -> Option<Image> {
+    let picture = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?.into_rgba8();
+    let px = picture.pixels().map(|p| premultiplied(p.0)).collect();
+    Image::from_pixels(i32::try_from(picture.width()).ok()?, i32::try_from(picture.height()).ok()?, px)
+}
+
+fn premultiplied([r, g, b, a]: [u8; 4]) -> u32 {
+    let a = u32::from(a);
+    let of = |c: u8| (u32::from(c) * a + 127) / 255;
+    a << 24 | of(r) << 16 | of(g) << 8 | of(b)
+}
+
+/// Write `image` as PNG, or as JPEG when the name says so. The old file, if
+/// any, stays until the new one is complete.
+pub fn write(path: &Path, image: &Image) -> Result<(), String> {
+    let jpeg = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"));
+    // Beside the target, so that taking its place is a rename.
+    let mut part = path.as_os_str().to_owned();
+    part.push(".part");
+    let part = Path::new(&part);
+    let written = encode(part, image, jpeg).and_then(|()| Ok(fs::rename(part, path)?));
+    written.map_err(|e| {
+        let _ = fs::remove_file(part);
+        format!("{} could not be saved: {e}", name(path))
+    })
+}
+
+fn encode(path: &Path, image: &Image, jpeg: bool) -> Result<(), image::ImageError> {
+    let mut out = BufWriter::new(File::create(path)?);
+    let size = (image.width().unsigned_abs(), image.height().unsigned_abs());
+    if jpeg {
+        let px: Vec<u8> = image.pixels().iter().flat_map(|p| straight(*p, true).into_iter().take(3)).collect();
+        JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY).write_image(
+            &px,
+            size.0,
+            size.1,
+            ExtendedColorType::Rgb8,
+        )?;
+    } else {
+        let opaque = image.pixels().iter().all(|p| p >> 24 == 255);
+        let (take, kind) = if opaque { (3, ExtendedColorType::Rgb8) } else { (4, ExtendedColorType::Rgba8) };
+        let px: Vec<u8> = image.pixels().iter().flat_map(|p| straight(*p, false).into_iter().take(take)).collect();
+        PngEncoder::new(&mut out).write_image(&px, size.0, size.1, kind)?;
+    }
+    out.flush()?;
+    out.get_ref().sync_all()?;
+    Ok(())
+}
+
+/// Red, green, blue and alpha of a premultiplied pixel, over white if asked.
+fn straight(pixel: u32, over_white: bool) -> [u8; 4] {
+    let [b, g, r, a] = pixel.to_le_bytes();
+    if over_white {
+        let on = |c: u8| c.saturating_add(255 - a);
+        return [on(r), on(g), on(b), 255];
+    }
+    let of = |c: u8| match a {
+        0 => 0,
+        _ => u8::try_from((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).unwrap_or(255),
+    };
+    [of(r), of(g), of(b), a]
+}
+
+/// The file's own name, for messages.
+fn name(path: &Path) -> String {
+    path.file_name().map_or_else(|| "The file".into(), |n| n.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("capta-files-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("a scratch folder");
+        dir.join(name)
+    }
+
+    fn sample() -> Image {
+        // A half-transparent red among opaque colours.
+        Image::from_pixels(2, 2, vec![0xFF12_3456, 0x8080_0000, 0xFFFF_FFFF, 0xFF00_0000]).expect("the sizes agree")
+    }
+
+    #[test]
+    fn a_png_comes_back_exactly_and_replaces_what_was_there() {
+        let path = scratch("exact.png");
+        fs::write(&path, "something else").expect("write");
+        write(&path, &sample()).expect("save");
+        assert_eq!(read(&path).expect("open"), sample());
+        assert_eq!(from_png(&fs::read(&path).expect("read")), Some(sample()));
+        assert!(!scratch("exact.png.part").exists());
+    }
+
+    #[test]
+    fn a_jpeg_is_close_and_has_white_behind_it() {
+        let path = scratch("close.JPG");
+        let half = Image::from_pixels(16, 16, vec![0x8080_0000; 256]).expect("the sizes agree");
+        write(&path, &half).expect("save");
+        assert_eq!(&fs::read(&path).expect("read")[..3], &[0xFF, 0xD8, 0xFF], "a JPEG file");
+        let [b, g, r, a] = read(&path).expect("open").pixels()[0].to_le_bytes();
+        assert!(r > 250 && (120..136).contains(&g) && (120..136).contains(&b) && a == 255, "{r} {g} {b} {a}");
+    }
+
+    #[test]
+    fn what_cannot_be_opened_is_named() {
+        let path = scratch("notes.txt");
+        fs::write(&path, "not an image").expect("write");
+        assert!(read(&path).expect_err("no image").starts_with("notes.txt "));
+        assert!(read(&scratch("missing.png")).expect_err("no file").starts_with("missing.png "));
+    }
+}

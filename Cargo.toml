@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/capta-core", "crates/capta"]
+members = ["crates/capta-core", "crates/capta-editor", "crates/capta"]
 # The feasibility prototype keeps its own lock file and lint level.
 exclude = ["reference"]
 resolver = "3"
@@ -13,6 +13,7 @@ license = "Elastic-2.0"
 
 [workspace.dependencies]
 capta-core = { path = "crates/capta-core" }
+capta-editor = { path = "crates/capta-editor" }
 # Only the parser: settings are read into a plain table and checked by hand.
 toml = { version = "1.2", default-features = false, features = ["std", "parse", "serde"] }
 # Edits are stored as JSON in the library.
@@ -36,6 +37,10 @@ missing_panics_doc = "allow"
 # with clicks swallowed.
 [profile.dev]
 panic = "abort"
+
+# Drawing without it is too slow to use the editor, or to test it.
+[profile.dev.package."*"]
+opt-level = 2
 
 [profile.release]
 panic = "abort"

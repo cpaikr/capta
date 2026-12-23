@@ -191,6 +191,18 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Copy `image` with its top-left corner at `at`, as far as it fits.
+    pub fn draw(&mut self, image: &Image, at: Point) {
+        let place = Rect::at(at, image.width, image.height);
+        let Some(shared) = place.intersect(&self.bounds()) else { return };
+        let w = to_usize(shared.width());
+        for y in shared.top..shared.bottom {
+            let src = image.index(shared.left - at.x, y - at.y);
+            let dst = to_usize(y) * to_usize(self.width) + to_usize(shared.left);
+            self.px[dst..dst + w].copy_from_slice(&image.px[src..src + w]);
+        }
+    }
+
     /// A rectangle outline `thickness` pixels wide, drawn inside `r`.
     pub fn outline(&mut self, r: Rect, thickness: i32, color: u32) {
         let t = thickness.max(1);
@@ -206,30 +218,6 @@ impl<'a> Canvas<'a> {
         let start = to_usize(y) * to_usize(self.width);
         start + to_usize(r.left)..start + to_usize(r.right)
     }
-}
-
-/// The image as a `CF_DIB` clipboard payload: a `BITMAPINFOHEADER` followed by
-/// bottom-up 32-bit rows. Alpha is forced opaque, because some programs treat
-/// zero alpha as transparent.
-pub fn dib_bytes(image: &Image) -> Vec<u8> {
-    const HEADER: u32 = 40;
-    let size = u32::try_from(image.px.len() * 4).unwrap_or(u32::MAX);
-    let mut out = Vec::with_capacity(HEADER as usize + image.px.len() * 4);
-    out.extend_from_slice(&HEADER.to_le_bytes());
-    out.extend_from_slice(&image.width.to_le_bytes());
-    // A positive height means bottom-up rows, which every reader accepts.
-    out.extend_from_slice(&image.height.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes()); // planes
-    out.extend_from_slice(&32u16.to_le_bytes()); // bits per pixel
-    out.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
-    out.extend_from_slice(&size.to_le_bytes());
-    out.extend_from_slice(&[0u8; 16]); // resolution and palette: unused
-    for row in image.px.chunks_exact(to_usize(image.width)).rev() {
-        for p in row {
-            out.extend_from_slice(&(p | OPAQUE).to_le_bytes());
-        }
-    }
-    out
 }
 
 /// Callers clip to the image first, so a negative value is a bug in this file.
@@ -344,16 +332,12 @@ mod tests {
     }
 
     #[test]
-    fn dib_is_bottom_up_with_opaque_alpha() {
-        let d = dib_bytes(&image(2, 2, &[1, 2, 3, 4]));
-        assert_eq!(d.len(), 40 + 16);
-        assert_eq!(&d[0..4], &40u32.to_le_bytes());
-        assert_eq!(&d[4..8], &2i32.to_le_bytes());
-        assert_eq!(&d[8..12], &2i32.to_le_bytes(), "positive height: bottom-up");
-        assert_eq!(&d[14..16], &32u16.to_le_bytes());
-        assert_eq!(&d[20..24], &16u32.to_le_bytes());
-        let px: Vec<u32> =
-            d[40..].chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().expect("4 bytes"))).collect();
-        assert_eq!(px, vec![0xFF00_0003, 0xFF00_0004, 0xFF00_0001, 0xFF00_0002]);
+    fn an_image_is_drawn_as_far_as_it_fits() {
+        let mut px = vec![0; 9];
+        let mut c = Canvas::new(&mut px, 3, 3).expect("sizes match");
+        c.draw(&image(2, 2, &[1, 2, 3, 4]), Point::new(2, -1));
+        c.draw(&image(2, 2, &[5, 6, 7, 8]), Point::new(0, 1));
+        c.draw(&image(2, 2, &[9; 4]), Point::new(3, 3));
+        assert_eq!(px, vec![0, 0, 3, 5, 6, 0, 7, 8, 0]);
     }
 }
