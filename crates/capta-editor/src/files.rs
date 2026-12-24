@@ -131,11 +131,12 @@ fn name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch::Scratch;
 
-    fn scratch(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("capta-files-{}", std::process::id()));
-        fs::create_dir_all(&dir).expect("a scratch folder");
-        dir.join(name)
+    fn scratch(name: &str) -> Scratch {
+        let dir = Scratch::new(&format!("files-{name}"));
+        fs::create_dir(&*dir).expect("a scratch folder");
+        dir
     }
 
     fn sample() -> Image {
@@ -145,17 +146,19 @@ mod tests {
 
     #[test]
     fn a_png_comes_back_exactly_and_replaces_what_was_there() {
-        let path = scratch("exact.png");
+        let dir = scratch("exact");
+        let path = dir.join("exact.png");
         fs::write(&path, "something else").expect("write");
         write(&path, &sample()).expect("save");
         assert_eq!(read(&path).expect("open"), sample());
         assert_eq!(from_png(&fs::read(&path).expect("read")), Some(sample()));
-        assert!(!scratch("exact.png.part").exists());
+        assert_eq!(dir.read_dir().expect("a list").count(), 1, "no part of it is left");
     }
 
     #[test]
     fn a_jpeg_is_close_and_has_white_behind_it() {
-        let path = scratch("close.JPG");
+        let dir = scratch("close");
+        let path = dir.join("close.JPG");
         let half = Image::from_pixels(16, 16, vec![0x8080_0000; 256]).expect("the sizes agree");
         write(&path, &half).expect("save");
         assert_eq!(&fs::read(&path).expect("read")[..3], &[0xFF, 0xD8, 0xFF], "a JPEG file");
@@ -174,7 +177,8 @@ mod tests {
         });
         png.extend((!sum).to_be_bytes());
         png.extend(b"\0\0\0\0IDAT\x35\xaf\x06\x1e");
-        let path = scratch("huge.png");
+        let dir = scratch("huge");
+        let path = dir.join("huge.png");
         fs::write(&path, &png).expect("write");
         assert_eq!(read(&path).expect_err("too large"), "huge.png is too large to open.");
         assert_eq!(from_png(&png), None);
@@ -182,9 +186,10 @@ mod tests {
 
     #[test]
     fn what_cannot_be_opened_is_named() {
-        let path = scratch("notes.txt");
+        let dir = scratch("named");
+        let path = dir.join("notes.txt");
         fs::write(&path, "not an image").expect("write");
         assert!(read(&path).expect_err("no image").starts_with("notes.txt "));
-        assert!(read(&scratch("missing.png")).expect_err("no file").starts_with("missing.png "));
+        assert!(read(&dir.join("missing.png")).expect_err("no file").starts_with("missing.png "));
     }
 }

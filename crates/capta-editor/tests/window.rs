@@ -18,6 +18,10 @@ use eframe::egui::{
 };
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, Node};
+use scratch::Scratch;
+
+#[path = "../src/scratch.rs"]
+mod scratch;
 
 const RED: u32 = 0xFFE5_3935;
 const PAPER: u32 = 0xFFFA_FAFA;
@@ -81,23 +85,21 @@ impl Host for Fake {
 struct Test {
     harness: Harness<'static, Option<Window>>,
     desk: Rc<RefCell<Desk>>,
-    library: PathBuf,
+    library: Rc<Scratch>,
     /// Where the middle of the image is on screen.
     middle: Pos2,
 }
 
 impl Test {
     fn start(name: &str, open: Open) -> Test {
-        let library = std::env::temp_dir().join(format!("capta-window-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&library);
-        Test::again(library, open)
+        Test::again(Rc::new(Scratch::new(name)), open)
     }
 
     /// Open the window on a library that is there.
-    fn again(library: PathBuf, open: Open) -> Test {
+    fn again(library: Rc<Scratch>, open: Open) -> Test {
         let desk = Rc::new(RefCell::new(Desk::default()));
-        let mut start = Some(Start { library: library.clone(), open, host: Box::new(Fake(desk.clone())) });
-        let dir = library.clone();
+        let dir = library.to_path_buf();
+        let mut start = Some(Start { library: dir.clone(), open, host: Box::new(Fake(desk.clone())) });
         let app = move |ui: &mut Ui, window: &mut Option<Window>| {
             let window = window.get_or_insert_with(|| {
                 let library = Library::open(&dir);
@@ -276,6 +278,17 @@ impl Test {
     fn close(mut self) -> Vec<Saved> {
         self.harness.state_mut().as_mut().expect("a window").close();
         read(&self.library)
+    }
+}
+
+impl Drop for Test {
+    fn drop(&mut self) {
+        // Nothing may be written to the folder any more when it goes.
+        if !std::thread::panicking()
+            && let Some(window) = self.harness.state_mut()
+        {
+            window.close();
+        }
     }
 }
 
@@ -504,11 +517,9 @@ fn what_a_tool_was_set_to_is_remembered_the_next_time() {
 
 #[test]
 fn an_unusable_library_is_reported_and_editing_still_works() {
-    let file = std::env::temp_dir().join(format!("capta-window-{}-blocked", std::process::id()));
-    let _ = fs::remove_dir_all(&file);
-    let _ = fs::remove_file(&file);
-    fs::write(&file, "in the way").expect("write");
-    let mut t = Test::again(file, Open::Nothing);
+    let file = Scratch::new("blocked");
+    fs::write(&*file, "in the way").expect("write");
+    let mut t = Test::again(Rc::new(file), Open::Nothing);
     t.paste(400, 300, PAPER);
     assert!(t.harness.query_by_label_contains("capture library could not be").is_some());
     t.paste(400, 300, PAPER);
@@ -599,9 +610,9 @@ fn looking_at_a_capture_is_no_edit() {
     // Nor is choosing how marks will look, while there are none.
     t.display("Red pen");
     t.harness.run_steps(120);
-    let path = t.library.join("library.db");
+    let folder = t.library.clone();
     t.close();
-    let db = rusqlite::Connection::open(path).expect("the database");
+    let db = rusqlite::Connection::open(folder.join("library.db")).expect("the database");
     let edits: Option<String> = db.query_row("SELECT edits FROM capture", [], |r| r.get(0)).expect("a capture");
     assert_eq!(edits, None);
 }
@@ -879,7 +890,7 @@ fn deleting_what_is_not_finished_leaves_nothing_behind() {
 fn edits_that_cannot_be_saved_hold_the_window_open_once() {
     let mut t = Test::pasted("stuck");
     assert!(t.closes(), "everything is saved");
-    let folder = fs::read_dir(&t.library).expect("a library").flatten().find(|e| e.path().is_dir()).expect("a capture");
+    let folder = t.library.read_dir().expect("a library").flatten().find(|e| e.path().is_dir()).expect("a capture");
     let blocked = folder.path().join("1.png");
     fs::create_dir_all(blocked.join("in the way")).expect("a folder");
     t.paste(100, 100, RED);
@@ -897,11 +908,9 @@ fn edits_that_cannot_be_saved_hold_the_window_open_once() {
 
 #[test]
 fn a_library_that_works_again_gets_everything_from_before() {
-    let file = std::env::temp_dir().join(format!("capta-window-{}-works-again", std::process::id()));
-    let _ = fs::remove_dir_all(&file);
-    let _ = fs::remove_file(&file);
-    fs::write(&file, "in the way").expect("write");
-    let mut t = Test::again(file.clone(), Open::Nothing);
+    let file = Scratch::new("works-again");
+    fs::write(&*file, "in the way").expect("write");
+    let mut t = Test::again(Rc::new(file), Open::Nothing);
     assert!(t.closes(), "there is nothing to lose");
     t.paste(400, 300, PAPER);
     t.key(Key::B);
@@ -909,10 +918,10 @@ fn a_library_that_works_again_gets_everything_from_before() {
     // Also what is no longer on screen.
     t.ctrl(Key::N);
     assert!(!t.closes());
-    fs::remove_file(&file).expect("out of the way");
+    fs::remove_file(&**t.library).expect("out of the way");
     t.until("the news", |t| t.harness.query_by_label_contains("Everything is saved again").is_some());
     assert!(t.closes());
-    assert_eq!(read(&file)[0].doc.marks.len(), 1);
+    assert_eq!(read(&t.library)[0].doc.marks.len(), 1);
 }
 
 #[test]

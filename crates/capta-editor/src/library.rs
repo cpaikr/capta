@@ -275,11 +275,10 @@ mod tests {
     use capta_core::geom::Rect;
 
     use super::*;
+    use crate::scratch::Scratch;
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("capta-library-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        dir
+    fn scratch(name: &str) -> Scratch {
+        Scratch::new(&format!("library-{name}"))
     }
 
     fn plain(width: i32, height: i32, color: u32) -> Image {
@@ -378,7 +377,8 @@ mod tests {
 
     #[test]
     fn what_the_editor_remembers_survives_and_defaults_when_missing() {
-        let library = Library::open(&scratch("memory")).expect("open");
+        let dir = scratch("memory");
+        let library = Library::open(&dir).expect("open");
         assert_eq!(library.memory(), Memory::default());
         let mut memory = Memory { window: Some((1200.0, 800.0)), ..Memory::default() };
         memory.looks.outline.size = 6;

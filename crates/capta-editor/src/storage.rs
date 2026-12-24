@@ -264,6 +264,7 @@ mod tests {
     use std::fs;
 
     use super::*;
+    use crate::scratch::Scratch;
 
     /// As `Storage::flush`, but however long it takes. On a busy computer that
     /// one gives up, which here would look like something that failed.
@@ -275,8 +276,7 @@ mod tests {
 
     #[test]
     fn what_could_not_be_written_is_written_later_and_in_order() {
-        let dir = std::env::temp_dir().join(format!("capta-storage-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = Scratch::new("storage");
         let storage = Storage::start(&dir, Library::open(&dir), || {});
         let image = |color| Image::from_pixels(20, 10, vec![color; 200]).expect("the sizes agree");
         let id = storage.add(image(0xFF11_1111));
@@ -304,16 +304,14 @@ mod tests {
 
     #[test]
     fn a_library_that_could_not_be_opened_is_tried_again() {
-        let dir = std::env::temp_dir().join(format!("capta-storage-{}-late", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let _ = fs::remove_file(&dir);
-        fs::write(&dir, "in the way").expect("a file");
+        let dir = Scratch::new("storage-late");
+        fs::write(&*dir, "in the way").expect("a file");
         let storage = Storage::start(&dir, Library::open(&dir), || {});
         assert!(flush(&storage).is_ok(), "nothing is lost yet");
         let id = storage.add(Image::from_pixels(20, 10, vec![0xFF11_1111; 200]).expect("the sizes agree"));
         assert!(flush(&storage).is_err());
         assert!(matches!(storage.next(), Some(Done::Failed(_))));
-        fs::remove_file(&dir).expect("out of the way");
+        fs::remove_file(&*dir).expect("out of the way");
         flush(&storage).expect("written");
         assert!(matches!(storage.next(), Some(Done::Recovered)));
         assert!(Library::open(&dir).expect("open").load(id).is_ok());

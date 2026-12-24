@@ -12,6 +12,8 @@ mod icons;
 pub mod library;
 mod marks;
 mod overlay;
+#[cfg(test)]
+mod scratch;
 mod storage;
 mod strip;
 mod text;
