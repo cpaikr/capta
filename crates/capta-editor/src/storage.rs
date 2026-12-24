@@ -265,6 +265,14 @@ mod tests {
 
     use super::*;
 
+    /// As `Storage::flush`, but however long it takes. On a busy computer that
+    /// one gives up, which here would look like something that failed.
+    fn flush(storage: &Storage) -> Result<(), String> {
+        let (answer, written) = mpsc::channel();
+        storage.send(Job::Flush(answer));
+        written.recv().expect("an answer")
+    }
+
     #[test]
     fn what_could_not_be_written_is_written_later_and_in_order() {
         let dir = std::env::temp_dir().join(format!("capta-storage-{}", std::process::id()));
@@ -272,7 +280,7 @@ mod tests {
         let storage = Storage::start(&dir, Library::open(&dir), || {});
         let image = |color| Image::from_pixels(20, 10, vec![color; 200]).expect("the sizes agree");
         let id = storage.add(image(0xFF11_1111));
-        storage.flush().expect("written");
+        flush(&storage).expect("written");
         // Something in the way of the second picture.
         let blocked = dir.join(id.0.to_string()).join("1.png");
         fs::create_dir_all(blocked.join("in the way")).expect("a folder");
@@ -280,16 +288,16 @@ mod tests {
         doc.add_picture(ImageId(1), 20, 10);
         storage.send(Job::Write(id, Write::AddPicture(ImageId(1), image(0xFF22_2222))));
         storage.send(Job::Write(id, Write::Keep(doc.clone(), image(0xFF33_3333))));
-        assert!(storage.flush().is_err());
+        assert!(flush(&storage).is_err());
         assert!(matches!(storage.next(), Some(Done::Failed(_))));
         let saved = Library::open(&dir).expect("open").load(id).expect("it still opens");
         assert_eq!(saved.doc.pictures.len(), 1, "edits never refer to a picture that is not there");
         // The window can be on another capture by now.
         let other = storage.add(image(0xFF44_4444));
-        assert!(storage.flush().is_err());
+        assert!(flush(&storage).is_err());
         assert!(Library::open(&dir).expect("open").load(other).is_ok(), "one that is stuck does not block others");
         fs::remove_dir_all(&blocked).expect("out of the way");
-        storage.flush().expect("written after all");
+        flush(&storage).expect("written after all");
         assert!(matches!(storage.next(), Some(Done::Recovered)));
         assert_eq!(Library::open(&dir).expect("open").load(id).expect("load").doc, doc);
     }
@@ -301,12 +309,12 @@ mod tests {
         let _ = fs::remove_file(&dir);
         fs::write(&dir, "in the way").expect("a file");
         let storage = Storage::start(&dir, Library::open(&dir), || {});
-        assert!(storage.flush().is_ok(), "nothing is lost yet");
+        assert!(flush(&storage).is_ok(), "nothing is lost yet");
         let id = storage.add(Image::from_pixels(20, 10, vec![0xFF11_1111; 200]).expect("the sizes agree"));
-        assert!(storage.flush().is_err());
+        assert!(flush(&storage).is_err());
         assert!(matches!(storage.next(), Some(Done::Failed(_))));
         fs::remove_file(&dir).expect("out of the way");
-        storage.flush().expect("written");
+        flush(&storage).expect("written");
         assert!(matches!(storage.next(), Some(Done::Recovered)));
         assert!(Library::open(&dir).expect("open").load(id).is_ok());
     }
