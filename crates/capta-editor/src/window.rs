@@ -8,22 +8,22 @@ use capta_core::edit::{Document, Editor, ImageId, Item, MAX_LINE, PADDING, Point
 use capta_core::geom::Point;
 use capta_core::image::Image;
 use eframe::egui::{
-    self, Context, Event, EventFilter, Frame, Id, Key, Margin, Modifiers, MouseWheelUnit, Panel, PointerButton, Pos2,
-    Sense, Ui, ViewportCommand,
+    self, Context, Event, EventFilter, Frame, Id, Key, Margin, Modifiers, MouseWheelUnit, Panel, PointerButton, Popup,
+    Pos2, Sense, Ui, ViewportCommand,
 };
 
-use crate::bars::{self, Act, Bars};
+use crate::bars::{self, Act, Bars, Samples};
 use crate::draw::Painter;
 use crate::files;
 use crate::host::{Ask, Host, Open, Pasted};
 use crate::icons::Icons;
-use crate::library::{CaptureId, Library, Memory, THUMBNAIL, shrink};
+use crate::library::{CaptureId, Layout, Library, Memory, THUMBNAIL, shrink};
 use crate::overlay;
 use crate::storage::{Done, Job, Storage, Write};
 use crate::strip::{self, Strip};
 use crate::text::to_f32;
 use crate::theme;
-use crate::view::{Placed, Tiles, View};
+use crate::view::{MARGIN, Placed, Tiles, View};
 use crate::writing::{Reply, Writing};
 
 /// How near to a line or grip a press counts, in points.
@@ -106,6 +106,7 @@ pub struct Window {
     storage: Storage,
     painter: Painter,
     icons: Icons,
+    samples: Samples,
     strip: Strip,
     editor: Editor,
     view: View,
@@ -162,13 +163,17 @@ impl Window {
         let mut host = start.host;
         host.connect(Arc::new(wake.clone()));
         let view = View::default();
+        let editor = Editor::new(Document::new(), memory.looks);
         let mut window = Window {
             host,
             storage: Storage::start(&start.library, library, wake),
             painter,
             icons: Icons::default(),
+            samples: Samples::default(),
             strip: Strip::default(),
-            editor: Editor::new(Document::new(), memory.looks),
+            seen: (editor.doc().clone(), 0.0),
+            kept: editor.doc().clone(),
+            editor,
             placed: view.placed(),
             view,
             tiles: Tiles::default(),
@@ -179,8 +184,6 @@ impl Window {
             typed: 0.0,
             place: Place::New,
             next: 0,
-            seen: (Document::new(), 0.0),
-            kept: Document::new(),
             session: 0,
             loading: None,
             saving: None,
@@ -214,14 +217,22 @@ impl Window {
         self.drops(&ctx);
         self.keys(&ctx);
         self.settle_sizes();
+        self.tick(&ctx);
         let mut act = None;
-        self.bars(ui, &mut act);
+        if self.memory.layout == Layout::Rows {
+            self.rows(ui, &mut act);
+        }
+        self.recent(ui, &mut act);
+        let stage = ui.available_rect_before_wrap();
+        self.stage(ui, stage, &mut act);
+        if self.memory.layout == Layout::Floating {
+            self.bars(&ctx, &mut act).floating(&ctx, stage);
+        }
         if let Some(act) = act {
             self.act(&ctx, act);
-            // The bars were drawn before it.
+            // Everything was drawn before it.
             ctx.request_repaint();
         }
-        self.stage(ui);
     }
 
     /// What goes on whether the window can be seen or not.
@@ -347,9 +358,11 @@ impl Window {
     fn show(&mut self, doc: Document, place: Place, next: u32) {
         self.writing = None;
         self.session += 1;
-        self.kept.clone_from(&doc);
-        self.seen.0.clone_from(&doc);
         self.editor = Editor::new(doc, *self.editor.looks());
+        // As the editor has it: an image without marks takes on the style that
+        // is set, which is no edit.
+        self.kept.clone_from(self.editor.doc());
+        self.seen.0.clone_from(self.editor.doc());
         self.tiles.clear();
         self.view.fit();
         (self.place, self.next) = (place, next);
@@ -542,6 +555,14 @@ impl Window {
             }
             Act::OpenCapture(id) => self.open(ctx, Open::Capture(id)),
             Act::AddCapture(id) => self.storage.send(Job::Flatten(id, self.session)),
+            Act::Layout(layout) => self.memory.layout = layout,
+            Act::Style(style) => {
+                self.editor.set_style(style);
+                // Without marks it changes nothing that would be worth saving.
+                if self.kept.marks.is_empty() {
+                    self.kept.style = style;
+                }
+            }
             // The rest needs an image.
             _ if empty => {}
             Act::Tool(tool) => self.editor.set_tool(tool),
@@ -573,7 +594,12 @@ impl Window {
     }
 
     fn keys(&mut self, ctx: &Context) {
+        let menu = Popup::is_any_open(ctx);
         for event in ctx.input(|i| i.events.clone()) {
+            if menu && matches!(event, Event::Key { key: Key::Escape, .. }) {
+                // It closes the menu, and nothing else.
+                continue;
+            }
             if self.writing.is_some() && self.type_text(ctx, &event) {
                 continue;
             }
@@ -704,43 +730,42 @@ impl Window {
 
     // ---- The image -----------------------------------------------------
 
-    fn stage(&mut self, ui: &mut Ui) {
-        let rect = ui.available_rect_before_wrap();
+    fn stage(&mut self, ui: &mut Ui, rect: egui::Rect, act: &mut Option<Act>) {
         ui.painter().rect_filled(rect, 0.0, theme::STAGE);
         if self.editor.doc().canvas.is_empty() {
             if self.loading.is_none() {
-                let mut act = None;
-                Bars { icons: &mut self.icons, editor: &self.editor, copied: false, act: &mut act }
-                    .start(ui, !self.strip.is_empty());
-                if let Some(act) = act {
-                    self.act(ui.ctx(), act);
-                    ui.ctx().request_repaint();
-                }
+                let earlier = !self.strip.is_empty();
+                self.bars(ui.ctx(), act).start(ui, earlier);
             }
             return;
         }
+        let room = match self.memory.layout {
+            Layout::Rows => rect,
+            Layout::Floating => self.between_bars(rect, ui.pixels_per_point()),
+        };
         // Only the text being typed takes the keyboard's focus.
         let mut sense = Sense::CLICK | Sense::DRAG;
         if self.editor.writing().is_some() {
             sense |= Sense::FOCUSABLE;
         }
         let response = ui.interact(rect, Id::unique("stage"), sense);
-        self.find(ui, rect, false);
+        self.find(ui, room);
         self.zoom(ui, &response);
-        self.find(ui, rect, false);
+        self.find(ui, room);
         self.pointer(ui, &response);
         self.settle_sizes();
-        self.find(ui, rect, false);
+        self.find(ui, room);
 
         let painter = ui.painter_at(rect);
         let shown = self.placed.rect(self.editor.doc().canvas);
         painter.rect_stroke(shown, 0.0, egui::Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Outside);
         self.tiles.update(self.editor.doc());
         self.tiles.paint(&painter, &mut self.painter, self.placed);
-        let hover = response.hover_pos().filter(|_| !self.panning).map(|at| self.pointer_at(at, false));
+        let over = pointer_on(ui, &response);
+        let hover = over.filter(|_| !self.panning).map(|at| self.pointer_at(at, false));
         overlay::paint(&painter, &self.editor, self.placed, hover);
         self.typing(ui, &response, &painter);
-        if response.hovered() || self.editor.is_dragging() {
+        if over.is_some() || self.editor.is_dragging() {
             let inside = hover.filter(|_| self.writing.is_some()).is_some_and(|p| self.over_text(p.at));
             let icon = match () {
                 () if self.panning => egui::CursorIcon::Grabbing,
@@ -751,10 +776,23 @@ impl Window {
         }
     }
 
-    /// Work out where the image is. It stays put during a drag.
-    fn find(&mut self, ui: &Ui, rect: egui::Rect, hold: bool) {
-        let hold = hold || self.editor.is_dragging();
-        self.placed = self.view.place(self.editor.doc().canvas, rect, ui.ctx().pixels_per_point(), hold);
+    /// The part of the stage that no bar floats over.
+    fn between_bars(&self, stage: egui::Rect, pixels_per_point: f32) -> egui::Rect {
+        let (most, less) = (bars::clear(stage, false), bars::clear(stage, true));
+        if self.editor.tool() == Tool::Select {
+            return most;
+        }
+        // The settings of the tool are over the lower edge now. The image
+        // makes way for them only if it would reach under them.
+        let shown = self.view.preview(self.editor.doc().canvas, most, pixels_per_point);
+        if shown.bottom() > less.bottom() - MARGIN { less } else { most }
+    }
+
+    /// Work out where the image is, in or around `room`. It stays put during a
+    /// drag.
+    fn find(&mut self, ui: &Ui, room: egui::Rect) {
+        let canvas = self.editor.doc().canvas;
+        self.placed = self.view.place(canvas, room, ui.ctx().pixels_per_point(), self.editor.is_dragging());
     }
 
     fn pointer_at(&self, at: Pos2, shift: bool) -> Pointer {
@@ -766,7 +804,7 @@ impl Window {
     }
 
     fn zoom(&mut self, ui: &Ui, response: &egui::Response) {
-        let over = response.hover_pos().filter(|_| response.contains_pointer());
+        let over = pointer_on(ui, response);
         let (events, scroll, moved) = ui.input(|i| (i.events.clone(), i.smooth_scroll_delta(), i.pointer.delta()));
         if over.is_some() {
             for event in events {
@@ -799,7 +837,7 @@ impl Window {
             (p.primary_pressed(), p.primary_released(), p.primary_down(), middle, at, i.modifiers, i.time)
         });
         let space = self.writing.is_none() && ui.input(|i| i.key_down(Key::Space));
-        let over = response.contains_pointer();
+        let over = ui.rect_contains_pointer(response.rect);
         if over && (middle.0 || (pressed && space)) {
             self.panning = true;
         } else if self.panning {
@@ -812,7 +850,10 @@ impl Window {
             return;
         };
         let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(at);
-        if pressed && over && !self.panning {
+        if pressed && over && Popup::is_any_open(ctx) {
+            // It only closes the menu.
+            Popup::close_all(ctx);
+        } else if pressed && over && !self.panning {
             // Leave the button that was used last, so keys work the image.
             if self.writing.is_none()
                 && let Some(id) = ctx.memory(egui::Memory::focused)
@@ -896,12 +937,15 @@ impl Window {
 
     // ---- Around it -----------------------------------------------------
 
-    fn bars(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
-        let ctx = ui.ctx().clone();
+    /// What changes by itself, and what to remember of the window.
+    fn tick(&mut self, ctx: &Context) {
         let now = ctx.input(|i| i.time);
         self.news.take_if(|n| n.until <= now);
         if let Some(news) = &self.news {
             ctx.request_repaint_after_secs(left_f32(news.until - now));
+        }
+        if self.copied > now {
+            ctx.request_repaint_after_secs(left_f32(self.copied - now));
         }
         if let Some(size) = ctx.input(|i| i.viewport().inner_rect).map(|r| r.size()) {
             self.memory.maximized = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
@@ -909,47 +953,49 @@ impl Window {
                 self.memory.window = Some((size.x, size.y));
             }
         }
-        let bar = |x, y| Frame::new().fill(theme::BAR).inner_margin(Margin::symmetric(x, y));
-        let empty = self.editor.doc().canvas.is_empty();
-        let copied = self.copied > now;
-        if copied {
-            ctx.request_repaint_after_secs(left_f32(self.copied - now));
-        }
-        let mut bars = Bars { icons: &mut self.icons, editor: &self.editor, copied, act };
-        Panel::top("tools")
-            .exact_size(bars::TOOLS_HEIGHT)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(bar(8, 0))
-            .show(ui, |ui| bars.tools(ui, self.memory.recent));
-        if !empty {
-            Panel::top("settings")
-                .exact_size(bars::SETTINGS_HEIGHT)
-                .resizable(false)
-                .show_separator_line(false)
-                .frame(bar(12, 0))
-                .show(ui, |ui| bars.settings(ui));
-        }
+    }
+
+    fn bars<'a>(&'a mut self, ctx: &Context, act: &'a mut Option<Act>) -> Bars<'a> {
         let lasting = self.unsaved.as_ref().map(|text| (text.as_str(), true));
-        let news = self.news.as_ref().map(|n| (n.text.as_str(), n.bad)).or(lasting);
-        Panel::bottom("status")
-            .exact_size(bars::STATUS_HEIGHT)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(bar(12, 0))
-            .show(ui, |ui| bars.status(ui, news, self.view.zoom(), self.view.is_fit()));
-        if self.memory.recent || (empty && !self.strip.is_empty()) {
-            let current = match self.place {
-                Place::Library(id) => Some(id),
-                Place::New => None,
-            };
-            Panel::bottom("recent")
-                .exact_size(strip::HEIGHT)
-                .resizable(false)
-                .show_separator_line(false)
-                .frame(bar(12, 8))
-                .show(ui, |ui| self.strip.show(ui, bars.icons, current, !empty, bars.act));
+        Bars {
+            icons: &mut self.icons,
+            editor: &self.editor,
+            view: &self.view,
+            layout: self.memory.layout,
+            recent: self.memory.recent,
+            copied: self.copied > ctx.input(|i| i.time),
+            news: self.news.as_ref().map(|n| (n.text.as_str(), n.bad)).or(lasting),
+            painter: &mut self.painter,
+            samples: &mut self.samples,
+            act,
         }
+    }
+
+    /// The bars along the edges of the window.
+    fn rows(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+        let ctx = ui.ctx().clone();
+        let empty = self.editor.doc().canvas.is_empty();
+        let mut bars = self.bars(&ctx, act);
+        docked(Panel::top("tools"), bars::TOOLS_HEIGHT, (8, 0)).show(ui, |ui| bars.tools(ui));
+        if !empty {
+            docked(Panel::top("settings"), bars::SETTINGS_HEIGHT, (12, 0)).show(ui, |ui| bars.settings(ui));
+        }
+        docked(Panel::bottom("status"), bars::STATUS_HEIGHT, (12, 0)).show(ui, |ui| bars.status(ui));
+    }
+
+    /// The strip of earlier captures, if it is open or there is nothing else
+    /// to show.
+    fn recent(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+        let empty = self.editor.doc().canvas.is_empty();
+        if !self.memory.recent && (!empty || self.strip.is_empty()) {
+            return;
+        }
+        let current = match self.place {
+            Place::Library(id) => Some(id),
+            Place::New => None,
+        };
+        docked(Panel::bottom("recent"), strip::HEIGHT, (12, 8))
+            .show(ui, |ui| self.strip.show(ui, &mut self.icons, current, !empty, act));
     }
 }
 
@@ -970,6 +1016,18 @@ impl eframe::App for Window {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         theme::STAGE.to_normalized_gamma_f32()
     }
+}
+
+/// Where the pointer is on the image. egui also says that it is there on the
+/// rim of a bar that floats over it.
+fn pointer_on(ui: &Ui, response: &egui::Response) -> Option<Pos2> {
+    response.hover_pos().filter(|_| ui.rect_contains_pointer(response.rect))
+}
+
+/// A bar along an edge of the window.
+fn docked(panel: Panel, height: f32, (x, y): (i8, i8)) -> Panel {
+    let frame = Frame::new().fill(theme::BAR).inner_margin(Margin::symmetric(x, y));
+    panel.exact_size(height).resizable(false).show_separator_line(false).frame(frame)
 }
 
 fn tool_for(key: Key) -> Option<Tool> {

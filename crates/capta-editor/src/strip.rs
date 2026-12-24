@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use capta_core::image::Image;
 use eframe::egui::{
     self, Align2, Color32, ColorImage, Context, Pos2, Rect, Role, Sense, Stroke, StrokeKind, TextureHandle,
-    TextureOptions, Ui, WidgetInfo, pos2, vec2,
+    TextureOptions, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use crate::bars::Act;
@@ -14,7 +14,7 @@ use crate::library::CaptureId;
 use crate::theme::{self, ACCENT, BAR, EDGE, HOVER, QUIET, RADIUS, TEXT};
 
 pub const HEIGHT: f32 = 118.0;
-const TILE: egui::Vec2 = vec2(128.0, 80.0);
+const TILE: Vec2 = vec2(128.0, 80.0);
 
 #[derive(Default)]
 pub struct Strip {
@@ -58,7 +58,7 @@ impl Strip {
 }
 
 fn new(ui: &mut Ui, icons: &mut Icons) -> bool {
-    let (rect, response) = tile(ui, "New image", false);
+    let (rect, response) = tile(ui, TILE, "New image", false);
     icons.paint(ui.painter(), Icon::New, rect.center(), 22.0, TEXT);
     caption(ui, rect, "New image", TEXT);
     response.on_hover_text("Start with an empty image (Ctrl+N)").clicked()
@@ -73,8 +73,8 @@ fn capture(
     act: &mut Option<Act>,
 ) {
     let age = age(id, SystemTime::now());
-    let (rect, response) = tile(ui, &format!("Capture, {age}"), current);
-    let room = rect.shrink(3.0);
+    let (rect, response) = tile(ui, TILE, &format!("Capture, {age}"), current);
+    let room = rect.shrink(4.0);
     let size = picture.resolution_vec2();
     let size = size * (room.width() / size.x).min(room.height() / size.y).min(1.0);
     let all = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
@@ -99,21 +99,23 @@ fn capture(
     }
 }
 
-fn tile(ui: &mut Ui, name: &str, current: bool) -> (Rect, egui::Response) {
-    let (all, response) = ui.allocate_exact_size(vec2(TILE.x, TILE.y + 18.0), Sense::click());
-    let rect = Rect::from_min_size(all.min, TILE);
+/// A picture to choose, `size` large, with room for a caption below it. The
+/// outer 4 points of the picture are for its rings.
+pub fn tile(ui: &mut Ui, size: Vec2, name: &str, current: bool) -> (Rect, egui::Response) {
+    let (all, response) = ui.allocate_exact_size(size + vec2(0.0, 18.0), Sense::click());
+    let rect = Rect::from_min_size(all.min, size);
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, current, name));
     ui.painter().rect_filled(rect, RADIUS, if response.hovered() { HOVER } else { theme::STAGE });
-    let line = match (current, response.has_focus()) {
-        (true, _) => Stroke::new(2.0, ACCENT),
-        (_, true) => Stroke::new(2.0, TEXT),
-        _ => Stroke::new(1.0, EDGE),
-    };
+    let line = if current { Stroke::new(2.0, ACCENT) } else { Stroke::new(1.0, EDGE) };
     ui.painter().rect_stroke(rect, RADIUS, line, StrokeKind::Inside);
+    if response.has_focus() {
+        let inner = if current { rect.shrink(2.0) } else { rect };
+        ui.painter().rect_stroke(inner, RADIUS, Stroke::new(2.0, TEXT), StrokeKind::Inside);
+    }
     (rect, response)
 }
 
-fn caption(ui: &Ui, rect: Rect, text: &str, color: Color32) {
+pub fn caption(ui: &Ui, rect: Rect, text: &str, color: Color32) {
     let at = pos2(rect.center().x, rect.bottom() + 10.0);
     ui.painter().text(at, Align2::CENTER_CENTER, text, theme::font(11.0), color);
 }

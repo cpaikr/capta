@@ -56,11 +56,22 @@ pub struct Saved {
     pub next: ImageId,
 }
 
+/// How the tools are arranged around the image.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Layout {
+    /// Bars above and below it.
+    #[default]
+    Rows,
+    /// Small bars that lie over it.
+    Floating,
+}
+
 /// What the editor remembers from one time to the next.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Memory {
     pub looks: Looks,
+    pub layout: Layout,
     /// The window's size in points.
     pub window: Option<(f32, f32)>,
     pub maximized: bool,

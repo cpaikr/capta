@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use capta_core::edit::Color;
 use eframe::egui::{
-    self, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, FontTweak, Stroke, Theme,
+    Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, FontTweak, Shadow, Stroke, Theme,
 };
 
 use crate::text::Fonts;
@@ -34,6 +34,10 @@ pub const ERROR: Color32 = Color32::from_rgb(0xFF, 0x9C, 0x8F);
 /// Over what a crop or cut-out takes away.
 pub const DIM: Color32 = Color32::from_black_alpha(150);
 pub const RADIUS: CornerRadius = CornerRadius::same(4);
+/// Of a bar that lies over the image.
+pub const BAR_RADIUS: CornerRadius = CornerRadius::same(10);
+/// Under everything that lies over something else.
+pub const SHADOW: Shadow = Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(110) };
 
 pub const INK: [Color; 8] = [
     Color(0xE5_3935),
@@ -72,7 +76,7 @@ pub fn apply(ctx: &Context, fonts: &mut Fonts) {
         v.window_fill = Color32::from_rgb(0x2B, 0x2B, 0x2B);
         v.window_stroke = Stroke::new(1.0, EDGE);
         v.menu_corner_radius = RADIUS;
-        v.popup_shadow = egui::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(110) };
+        v.popup_shadow = SHADOW;
         v.override_text_color = Some(TEXT);
         v.selection.bg_fill = CHOSEN;
         v.selection.stroke = Stroke::new(1.0, ACCENT);

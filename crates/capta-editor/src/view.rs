@@ -17,7 +17,7 @@ use crate::draw::{Painter, changes};
 use crate::text::to_f32;
 
 /// Space kept free around the image, in points.
-const MARGIN: f32 = 28.0;
+pub const MARGIN: f32 = 28.0;
 const TILE: i32 = 1024;
 const ZOOMS: [f32; 13] = [0.1, 0.17, 0.25, 0.33, 0.5, 0.67, 0.8, 1.0, 1.5, 2.0, 3.0, 5.0, 8.0];
 
@@ -110,6 +110,22 @@ impl View {
         if hold || canvas.is_empty() {
             return self.placed;
         }
+        let (placed, middle) = self.arrange(canvas, viewport, pixels_per_point);
+        if let Zoom::Set { middle: kept, .. } = &mut self.zoom {
+            *kept = middle;
+        }
+        self.placed = placed;
+        placed
+    }
+
+    /// Where `canvas` would be on screen, without moving it there.
+    pub fn preview(&self, canvas: Rect, viewport: egui::Rect, pixels_per_point: f32) -> egui::Rect {
+        self.arrange(canvas, viewport, pixels_per_point).0.rect(canvas)
+    }
+
+    /// Where `canvas` goes in `viewport`, and which point of it is in the
+    /// middle.
+    fn arrange(&self, canvas: Rect, viewport: egui::Rect, pixels_per_point: f32) -> (Placed, Vec2) {
         let size = vec2(to_f32(canvas.width()), to_f32(canvas.height()));
         let corner = vec2(to_f32(canvas.left), to_f32(canvas.top));
         let center = corner + size / 2.0;
@@ -125,14 +141,10 @@ impl View {
         // its edge.
         let slack = (size - (viewport.size() - Vec2::splat(2.0 * MARGIN)) / scale).max(Vec2::ZERO) / 2.0;
         let middle = middle.clamp(center - slack, center + slack);
-        if let Zoom::Set { middle: kept, .. } = &mut self.zoom {
-            *kept = middle;
-        }
         // On whole screen pixels, so that at 100 % nothing is blurred.
         let origin = viewport.center() - middle * scale;
         let snap = |v: f32| (v * pixels_per_point).round() / pixels_per_point;
-        self.placed = Placed { origin: pos2(snap(origin.x), snap(origin.y)), scale };
-        self.placed
+        (Placed { origin: pos2(snap(origin.x), snap(origin.y)), scale }, middle)
     }
 
     pub const fn placed(&self) -> Placed {
@@ -280,7 +292,9 @@ mod tests {
     fn a_large_image_is_made_to_fit() {
         let mut view = View::default();
         let canvas = Rect::new(0, 0, 3840, 1080);
+        let preview = view.preview(canvas, VIEWPORT, 1.0);
         let shown = view.place(canvas, VIEWPORT, 1.0, false).rect(canvas);
+        assert_eq!(preview, shown);
         assert!((shown.width() - (800.0 - 2.0 * MARGIN)).abs() < 1.0, "{shown:?}");
         assert!(VIEWPORT.contains_rect(shown));
     }

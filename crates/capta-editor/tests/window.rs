@@ -7,13 +7,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use capta_core::edit::{Label, Shape};
+use capta_core::edit::{Label, Shape, Style};
 use capta_core::image::Image;
-use capta_editor::library::{CaptureId, Library, Saved, Source};
+use capta_editor::library::{CaptureId, Layout, Library, Saved, Source};
 use capta_editor::{Ask, Host, Open, Pasted, Start, Window};
 use eframe::egui::accesskit::Role;
 use eframe::egui::{
-    Event, ImeEvent, Key, Modifiers, Pos2, Rect, Ui, ViewportCommand, ViewportEvent, ViewportId, pos2, vec2,
+    Event, ImeEvent, Key, Modifiers, PointerButton, Pos2, Rect, Ui, ViewportCommand, ViewportEvent, ViewportId, pos2,
+    vec2,
 };
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, Node};
@@ -24,6 +25,8 @@ const SIZE: (f32, f32) = (1240.0, 820.0);
 /// The middle of the space for the image: below the two bars and above the
 /// status line.
 const MIDDLE: Pos2 = pos2(SIZE.0 / 2.0, (98.0 + SIZE.1 - 28.0) / 2.0);
+/// The same between the floating bars, which reserve a little more below.
+const FLOATING_MIDDLE: Pos2 = pos2(SIZE.0 / 2.0, (40.0 + SIZE.1 - 46.0) / 2.0);
 
 #[derive(Default)]
 struct Desk {
@@ -79,6 +82,8 @@ struct Test {
     harness: Harness<'static, Option<Window>>,
     desk: Rc<RefCell<Desk>>,
     library: PathBuf,
+    /// Where the middle of the image is on screen.
+    middle: Pos2,
 }
 
 impl Test {
@@ -108,9 +113,25 @@ impl Test {
             .with_step_dt(1.0 / 60.0)
             .allow_missing_glyphs()
             .build_ui_state(app, None);
-        let mut test = Test { harness, desk, library };
+        let mut test = Test { harness, desk, library, middle: MIDDLE };
         test.steps();
         test
+    }
+
+    /// As `pasted`, with the tools floating over the picture.
+    fn floating(name: &str) -> Test {
+        let mut test = Test::pasted(name);
+        test.display("Floating tools");
+        test.middle = FLOATING_MIDDLE;
+        test
+    }
+
+    /// Choose something in the display menu.
+    fn display(&mut self, choice: &str) {
+        self.button("Display");
+        self.button(choice);
+        self.key(Key::Escape);
+        assert!(self.harness.query_by_label(choice).is_none(), "the menu is closed");
     }
 
     /// A window with one plain picture of 400 x 300, pasted.
@@ -156,9 +177,17 @@ impl Test {
         self.steps();
     }
 
+    /// Where a control is.
+    fn place(&self, name: &str) -> Rect {
+        self.harness.get_by_label(name).rect()
+    }
+
     /// Drag between two places counted from the middle of the image.
     fn drag(&mut self, from: (f32, f32), to: (f32, f32)) {
-        let (from, to) = (MIDDLE + vec2(from.0, from.1), MIDDLE + vec2(to.0, to.1));
+        self.drag_on_screen(self.middle + vec2(from.0, from.1), self.middle + vec2(to.0, to.1));
+    }
+
+    fn drag_on_screen(&mut self, from: Pos2, to: Pos2) {
         self.harness.hover_at(from);
         self.harness.run_steps(1);
         self.harness.drag_at(from);
@@ -173,6 +202,17 @@ impl Test {
 
     fn click(&mut self, x: f32, y: f32) {
         self.drag((x, y), (x, y));
+    }
+
+    /// Click there and leave the pointer, which `drop_at` takes away.
+    fn press(&mut self, pos: Pos2) {
+        self.harness.hover_at(pos);
+        self.harness.run_steps(1);
+        for pressed in [true, false] {
+            let (button, modifiers) = (PointerButton::Primary, Modifiers::NONE);
+            self.harness.event(Event::PointerButton { pos, button, pressed, modifiers });
+            self.steps();
+        }
     }
 
     /// Every control is inside a window of this size, and none covers another.
@@ -477,17 +517,361 @@ fn an_unusable_library_is_reported_and_editing_still_works() {
 
 #[test]
 fn every_control_can_be_reached_in_small_windows_too() {
-    let mut t = Test::pasted("fits");
-    for tool in ["Box", "Arrow", "Text", "Sticker", "Highlight", "Black out", "Crop", "Cut out", "Copy part"] {
-        t.harness.set_size(vec2(SIZE.0, SIZE.1));
-        t.steps();
-        t.button(tool);
-        // What was drawn stays selected, which adds more to the row.
-        t.drag((-100.0, -50.0), (100.0, 50.0));
-        for size in [SIZE, (820.0, 420.0)] {
-            t.fits(tool, size);
+    for mut t in [Test::pasted("fits"), Test::floating("fits-floating")] {
+        for tool in ["Box", "Arrow", "Text", "Sticker", "Highlight", "Black out", "Crop", "Cut out", "Copy part"] {
+            t.harness.set_size(vec2(SIZE.0, SIZE.1));
+            t.steps();
+            t.button(tool);
+            for size in [SIZE, (820.0, 420.0)] {
+                t.fits(tool, size);
+            }
+            t.harness.set_size(vec2(SIZE.0, SIZE.1));
+            t.steps();
+            // What was drawn stays selected, which adds more settings.
+            t.drag((-100.0, -50.0), (100.0, 50.0));
+            for size in [SIZE, (820.0, 420.0)] {
+                t.fits(tool, size);
+            }
+            t.key(Key::Escape);
         }
+    }
+}
+
+#[test]
+fn switching_the_style_changes_the_open_image_and_is_remembered() {
+    let mut t = Test::pasted("style");
+    t.key(Key::B);
+    t.drag((-100.0, -50.0), (100.0, 50.0));
+    let pen = t.copied();
+    t.display("Solid");
+    let solid = t.copied();
+    assert_ne!(pen, solid);
+    // Exact, unlike the pen.
+    assert_eq!([at(&solid, -100, 0), at(&solid, 0, 50)], [RED, RED]);
+    // Back to where it was, and not with undo, which takes away the box.
+    t.display("Red pen");
+    assert_eq!(t.copied(), pen);
+    t.display("Solid");
+    t.ctrl(Key::Z);
+    assert_eq!(count(&t.copied(), RED), 0);
+    let library = t.library.clone();
+    t.close();
+    let mut t = Test::again(library, Open::Nothing);
+    t.paste(400, 300, PAPER);
+    t.key(Key::B);
+    t.drag((-100.0, -50.0), (100.0, 50.0));
+    assert_eq!(t.copied(), solid);
+}
+
+#[test]
+fn an_earlier_capture_keeps_the_style_it_was_made_with() {
+    let mut t = Test::pasted("kept-style");
+    t.key(Key::B);
+    t.drag((-100.0, -50.0), (100.0, 50.0));
+    let pen = t.copied();
+    t.ctrl(Key::N);
+    let library = Library::open(&t.library).expect("open");
+    t.until("the box in the library", |t| read(&t.library).first().is_some_and(|s| !s.doc.marks.is_empty()));
+    let id = library.recent(1).expect("a list")[0];
+    t.display("Solid");
+    t.paste(400, 300, PAPER);
+    t.key(Key::B);
+    t.drag((-100.0, -50.0), (100.0, 50.0));
+    t.desk.borrow_mut().asked.push(Ask::Open(Open::Capture(id)));
+    // It opens with nothing selected, and so with nothing to delete.
+    t.until("the first one", |t| t.harness.query_by_label("Delete (Del)").is_none());
+    assert_eq!(t.copied(), pen);
+    let styles: Vec<Style> = t.close().iter().map(|s| s.doc.style).collect();
+    assert_eq!(styles, [Style::Solid, Style::Pen]);
+}
+
+#[test]
+fn looking_at_a_capture_is_no_edit() {
+    let mut t = Test::start("looking", Open::Nothing);
+    t.display("Solid");
+    let library = Library::open(&t.library).expect("open");
+    let id = Library::reserve(&t.library).expect("a place");
+    library.add(id, &plain(320, 200, PAPER), &Source::default()).expect("add");
+    t.desk.borrow_mut().asked.push(Ask::Open(Open::Capture(id)));
+    t.until("the capture", |t| t.harness.query_by_label("320 × 200 px").is_some());
+    // Longer than it takes to save by itself.
+    t.harness.run_steps(120);
+    // Nor is choosing how marks will look, while there are none.
+    t.display("Red pen");
+    t.harness.run_steps(120);
+    let path = t.library.join("library.db");
+    t.close();
+    let db = rusqlite::Connection::open(path).expect("the database");
+    let edits: Option<String> = db.query_row("SELECT edits FROM capture", [], |r| r.get(0)).expect("a capture");
+    assert_eq!(edits, None);
+}
+
+#[test]
+fn a_menu_closes_without_doing_anything_to_the_image() {
+    for mut t in [Test::pasted("menu"), Test::floating("menu-floating")] {
+        t.key(Key::B);
+        t.drag((-100.0, -50.0), (100.0, 50.0));
+        t.button("Display");
         t.key(Key::Escape);
+        assert!(t.harness.query_by_label("Solid").is_none());
+        assert!(t.harness.query_by_label("Delete (Del)").is_some(), "the box is still selected");
+        t.button("Display");
+        // The box tool would draw another one here.
+        t.drag((-150.0, -100.0), (-120.0, -80.0));
+        assert!(t.harness.query_by_label("Solid").is_none());
+        t.key(Key::T);
+        t.click(0.0, 100.0);
+        t.button("Display");
+        t.key(Key::Escape);
+        assert!(t.harness.query_by_label("Solid").is_none());
+        t.harness.event(Event::Text("still typing".into()));
+        t.steps();
+        let saved = t.close();
+        assert_eq!((saved[0].doc.marks.len(), texts(&saved[0])), (2, vec!["still typing"]));
+    }
+}
+
+#[test]
+fn floating_bars_are_remembered_and_take_no_part_in_drawing() {
+    let mut t = Test::pasted("floating");
+    t.display("Floating tools");
+    let library = t.library.clone();
+    t.close();
+    assert_eq!(Library::open(&library).expect("open").memory().layout, Layout::Floating);
+    let mut t = Test::again(library, Open::Nothing);
+    t.middle = FLOATING_MIDDLE;
+    // Large enough to lie under every bar.
+    t.paste(2400, 1600, PAPER);
+    t.ctrl(Key::Num1);
+    t.key(Key::B);
+    let (undo, line) = (t.place("Undo"), t.place("Line width 6"));
+    for bar in [undo, line, t.place("Display"), t.place("Crop").translate(vec2(-24.0, 0.0))] {
+        t.drag_on_screen(bar.center(), t.middle);
+    }
+    // From the image on it goes on under them.
+    t.drag_on_screen(t.middle, undo.center());
+    let saved = t.close();
+    let [mark] = saved[0].doc.marks.as_slice() else { panic!("one box: {:?}", saved[0].doc.marks) };
+    let area = mark.area().expect("a box");
+    assert!(area.width() > 300 && area.height() > 300, "{area:?}");
+}
+
+#[test]
+fn floating_buttons_stay_where_they_are_when_one_is_pressed() {
+    let mut t = Test::floating("steady");
+    for (tool, choices) in [
+        ("Sticker", ["1 2 3", "A B C", "Check"].as_slice()),
+        ("Black out", &["Black", "Pixelate", "Blur"]),
+        ("Cut out", &["Rows", "Columns"]),
+    ] {
+        t.button(tool);
+        // Before anything is drawn, and then with it selected.
+        for _ in 0..2 {
+            let before: Vec<Rect> = choices.iter().map(|name| t.place(name)).collect();
+            for choice in choices {
+                t.button(choice);
+                let after: Vec<Rect> = choices.iter().map(|name| t.place(name)).collect();
+                assert_eq!(before, after, "{tool}: {choice}");
+            }
+            t.drag((-60.0, -30.0), (60.0, 30.0));
+        }
+    }
+}
+
+#[test]
+fn a_tall_image_makes_way_for_the_settings_of_a_tool() {
+    let mut t = Test::floating("tall");
+    t.ctrl(Key::N);
+    t.paste(400, 2000, PAPER);
+    t.key(Key::B);
+    let settings = t.place("Colour").union(t.place("Line width 10"));
+    // The image ends just above them, so its last rows can be marked.
+    t.drag_on_screen(t.middle, pos2(t.middle.x + 40.0, settings.top() - 16.0));
+    let saved = t.close();
+    let bottom = saved[0].doc.marks[0].area().expect("a box").bottom;
+    assert!((1960..=2000).contains(&bottom), "{bottom}");
+}
+
+#[test]
+fn floating_settings_are_by_the_selected_mark_and_the_news_on_top() {
+    let mut t = Test::floating("beside");
+    t.key(Key::B);
+    let waiting = t.place("Line width 3").center().y;
+    t.drag((-100.0, -100.0), (100.0, -50.0));
+    let settings = |t: &Test| t.place("Line width 3").union(t.place("Delete (Del)"));
+    assert!(settings(&t).y_range().contains(waiting), "the next box may go under this one");
+    t.key(Key::V);
+    let by = settings(&t);
+    assert!(by.top() > t.middle.y - 50.0 && by.bottom() < waiting - 100.0, "{by:?}");
+    // One swatch opens the others, and the menu closes with the choice.
+    assert!(t.harness.query_by_label("Blue").is_none());
+    t.button("Colour");
+    t.button("Blue");
+    assert!(t.harness.query_by_label("Blue").is_none());
+    let image = t.copied();
+    assert!(t.harness.query_by_label("Copied, 400 × 300 px.").is_some());
+    assert!(count(&image, 0xFF1E_88E5) > 0 && count(&image, RED) == 0);
+}
+
+#[test]
+fn numbers_go_down_a_list_whatever_floats_there() {
+    for step in [24.0, 44.0, 80.0] {
+        let mut t = Test::floating("list");
+        t.ctrl(Key::N);
+        t.paste(900, 600, PAPER);
+        t.key(Key::N);
+        for i in [0.0, 1.0, 2.0, 3.0] {
+            t.click(-50.0, -200.0 + step * i);
+        }
+        assert_eq!(t.close()[0].doc.marks.len(), 4, "{step} apart");
+    }
+}
+
+#[test]
+fn a_press_on_the_rim_of_a_bar_is_not_for_the_image() {
+    let above = |t: &Test, name: &str| t.place(name).center_top() - vec2(0.0, 3.0);
+    let mut t = Test::floating("rim");
+    t.key(Key::B);
+    t.drag((-100.0, -50.0), (100.0, 50.0));
+    t.key(Key::V);
+    let rim = above(&t, "Line width 3");
+    t.drag_on_screen(rim, rim);
+    assert!(t.harness.query_by_label("Delete (Del)").is_some(), "the box is still selected");
+    t.key(Key::T);
+    t.click(-60.0, -60.0);
+    t.harness.event(Event::Text("ab".into()));
+    t.steps();
+    let rim = above(&t, "Text size 26");
+    t.drag_on_screen(rim, rim);
+    t.harness.event(Event::Text("c".into()));
+    t.steps();
+    t.key(Key::Escape);
+    // Larger than the window, so that it lies under all of them.
+    t.paste(2400, 1600, PAPER);
+    t.ctrl(Key::Num1);
+    t.key(Key::N);
+    let rim = above(&t, "Undo");
+    t.drag_on_screen(rim, rim);
+    let saved = t.close();
+    assert_eq!((saved[0].doc.marks.len(), texts(&saved[0])), (2, vec!["abc"]));
+}
+
+#[test]
+fn floating_settings_stay_under_the_pointer_that_uses_them() {
+    let mut t = Test::floating("held");
+    t.key(Key::T);
+    t.drag((-100.0, 100.0), (0.0, -50.0));
+    t.harness.event(Event::Text("a note of some length".into()));
+    t.steps();
+    t.key(Key::Escape);
+    t.key(Key::V);
+    let place = |t: &Test| t.place("Pointer");
+    // It points down, so they are over it. Without that they go under it, but
+    // only once the pointer has left them.
+    let over = place(&t);
+    for _ in 0..3 {
+        t.press(over.center());
+        assert_eq!(place(&t), over);
+    }
+    // Nor do the colours run away, on the way to them.
+    t.button("Colour");
+    t.harness.hover_at(t.place("Blue").center());
+    t.steps();
+    assert_eq!(place(&t), over);
+    t.button("Blue");
+    t.harness.hover_at(t.middle + vec2(300.0, 200.0));
+    t.steps();
+    assert!(place(&t).top() > over.bottom(), "{:?}", place(&t));
+}
+
+#[test]
+fn floating_settings_stay_at_the_right_edge_too() {
+    // They are put on whole pixels, and where those are depends on the scale.
+    for scale in [1.0, 1.25, 1.5, 1.75] {
+        let mut t = Test::floating("edge");
+        t.harness.set_pixels_per_point(scale);
+        t.steps();
+        t.harness.set_size(vec2(SIZE.0, SIZE.1));
+        t.ctrl(Key::N);
+        t.paste(2200, 100, PAPER);
+        t.ctrl(Key::Num1);
+        for (tool, name) in [(Key::T, "Text size 36"), (Key::N, "Size 60"), (Key::B, "Line width 10")] {
+            t.key(tool);
+            let to = if tool == Key::B { vec2(60.0, 20.0) } else { vec2(0.0, 0.0) };
+            let from = pos2(1120.0, FLOATING_MIDDLE.y - 10.0);
+            t.drag_on_screen(from, from + to);
+            t.harness.event(Event::Text("ok".into()));
+            t.key(Key::Escape);
+            t.key(Key::V);
+            let at = t.place(name);
+            for _ in 0..2 {
+                t.press(at.center());
+                assert_eq!(t.place(name), at, "at {scale}");
+            }
+            t.key(Key::Delete);
+        }
+    }
+}
+
+#[test]
+fn a_second_click_on_delete_does_not_go_to_the_image() {
+    let mut t = Test::floating("twice");
+    t.key(Key::N);
+    t.click(0.0, 0.0);
+    let (delete, sizes) = (t.place("Delete (Del)").center(), t.place("Size 28"));
+    for _ in 0..2 {
+        t.press(delete);
+        assert!(t.harness.query_by_label("Delete (Del)").is_none());
+        assert_eq!(t.place("Size 28"), sizes);
+    }
+    // Without the pointer on it the bar is as wide as it needs to be again.
+    t.harness.hover_at(t.middle);
+    t.steps();
+    assert!(t.place("Size 28").left() > sizes.left());
+    assert_eq!(t.close()[0].doc.marks, []);
+}
+
+#[test]
+fn floating_settings_leave_the_lower_grips_of_a_tall_box_free() {
+    let mut t = Test::floating("grips");
+    t.ctrl(Key::N);
+    t.paste(1600, 1200, PAPER);
+    // Shown at half its size, it leaves no room over or under this box.
+    t.ctrl(Key::Minus);
+    t.key(Key::B);
+    // It is a little higher while the settings of the tool are below it.
+    let middle = t.middle - vec2(0.0, 25.0);
+    t.drag_on_screen(middle - vec2(200.0, 290.0), middle + vec2(200.0, 290.0));
+    t.key(Key::V);
+    let settings = t.place("Line width 3").union(t.place("Delete (Del)"));
+    let grip = t.middle + vec2(0.0, 290.0);
+    assert!(settings.x_range().contains(grip.x) && settings.bottom() < grip.y - 10.0, "{settings:?}");
+    t.drag_on_screen(grip, grip - vec2(0.0, 100.0));
+    let area = t.close()[0].doc.marks[0].area().expect("a box");
+    assert_eq!((area.top, area.bottom), (20, 980));
+}
+
+#[test]
+fn deleting_what_is_not_finished_leaves_nothing_behind() {
+    for mut t in [Test::pasted("unfinished"), Test::floating("unfinished-floating")] {
+        // A text box without text yet.
+        t.key(Key::T);
+        t.click(0.0, 0.0);
+        t.button("Delete (Del)");
+        // A box, with the button still held.
+        t.key(Key::B);
+        for key in [Key::Delete, Key::ArrowLeft] {
+            t.harness.hover_at(t.middle);
+            t.harness.run_steps(1);
+            t.harness.drag_at(t.middle);
+            t.harness.run_steps(1);
+            t.harness.hover_at(t.middle + vec2(60.0, 40.0));
+            t.harness.run_steps(1);
+            t.key(key);
+            t.harness.drop_at(t.middle + vec2(60.0, 40.0));
+            t.steps();
+        }
+        assert_eq!(t.close()[0].doc.marks, []);
     }
 }
 
