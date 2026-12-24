@@ -58,6 +58,10 @@ Paste or drop more images to arrange several as one. Copy (Ctrl+C) takes the
 finished image, and Ctrl+S saves it as PNG or JPEG. Edits are kept by themselves,
 and R shows earlier captures, which open with everything still editable.
 
+"Display" at the bottom right chooses how marks look, as from a red pen or solid,
+and whether the tools are in rows or float over the image. An image keeps the
+style it was made with until you change it while that image is open.
+
 What a black-out covers is not in a copied or saved image. The original stays in
 the library on your PC, and so does the title of the window it came from.
 

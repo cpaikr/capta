@@ -31,6 +31,8 @@ start from the tray menu or a key pressed during capture.
 - Crop, cut-out with a torn edge, resize, border and shadow.
 - Paste, drop or open more images and arrange them as one.
 - Copy part of the image, which can be pasted back as an image of its own.
+- Marks as from a red pen, or solid ones. Tools in two rows, or in small bars that
+  float over the image. The user switches both in the editor.
 
 **Output**
 
@@ -68,9 +70,19 @@ owner's choice, saved tool styles, and pinning captures on screen.
   too much to build by hand. Microsoft's `windows-reactor` (WinUI) looks more
   native but was still a preview with open crash bugs on 2026-12-17.
 - **The editor's tools, look and order of work** were agreed with the owner on
-  2026-12-24. Tools come before storage. New marks are red with 3 px lines,
-  balloons are cream, and stickers are red circles with a white ring. Left out:
-  a stamp library, a freehand pen and templates.
+  2026-12-24. Tools come before storage, and new marks are red. Left out: a stamp
+  library, a freehand pen and templates.
+- **Two styles of marks and two layouts,** kept by the owner on 2026-12-24 out of
+  the five sets and three layouts shown. The default is marks as from a red pen,
+  with tools in two rows. The others are solid marks with text on white cards, and
+  tools that float over the image. The Display menu at the bottom right of the
+  editor switches both, and capta remembers them.
+- **An image keeps the style it was made with,** so an earlier capture looks the
+  same when it is opened again. Choosing the other style changes the open image at
+  once, and new ones start with it. It is a setting and not a step, so undo leaves
+  it alone.
+- **The window is dark in both layouts.** The owner also saw a light one and did
+  not ask for it. It could become one more choice in the same menu.
 - **Each tool keeps its last colour and size.** Named, saved styles stay out.
 - **Pictures lie below all marks, and marks move with the picture they are on.**
   A black-out can then never slide off what it hides, or end up under a pasted
@@ -293,8 +305,9 @@ Each one leaves a usable app.
    the adjust toolbar; pasting, dropping, moving, scaling, snapping and trimming
    pictures; boxes, arrows, stickers, balloons, highlighter and black-out; crop,
    cut-out, copying a part, border, undo, copy and save. Every capture is saved
-   and reopens with everything editable. Covered by tests that work the whole
-   window on a Mac, with Korean composed as Windows reports it, and looked at in
+   and reopens with everything editable. Two styles of marks and two layouts, to
+   choose in the Display menu. Covered by tests that work the whole window in both
+   layouts on a Mac, with Korean composed as Windows reports it, and looked at in
    pictures rendered there.
 5. **Library.** Grid by day, search, size warning, and the trash with restore
    and empty. The strip of recent captures and reopening came with the editor.
@@ -333,8 +346,10 @@ but never linked or run. Check on the owner's PC, in this order:
    after which Ctrl+Alt+F10 would open a flat image.
 7. The preview: its place at other DPIs and on a second monitor, and that it is
    never in the next shot, frozen or live.
-8. The open and save dialogs, with the window redrawing behind them, and the
-   names under the tools in a window half a screen wide, now in Segoe UI.
+8. The open and save dialogs, with the window redrawing behind them. The look in
+   Segoe UI and at 150 %: the names under the tools in a window half a screen wide,
+   both styles of marks with Korean text, the Display menu, and the floating tools,
+   whose settings must not jump when a button is clicked.
 9. Shutting down or logging off just after an edit: the edit must be there next
    time.
 10. Startup time and memory of the editor (see Targets), and what the tray uses

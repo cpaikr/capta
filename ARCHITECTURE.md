@@ -26,7 +26,7 @@ through one trait, `Host`, that `capta` implements.
 | --- | --- |
 | `capture` | The capture `Session`: events in, redraw, lookups, a pointer move or end out; capture keys, adjusting what a drag, click or Enter selected, the click that copies it, double-clicks, stale answers, the 250 ms fallback and the time limits. Also the rules for repeating the last region and the countdown's seconds |
 | `highlight` | Turning what was found at a point into levels, and the wheel's place in them |
-| `edit` | The edited image and what the mouse and keys do to it: pictures, marks, canvas, tools, selection, snapping and undo |
+| `edit` | The edited image and what the mouse and keys do to it: pictures, marks and the course of their lines, canvas, tools, selection, snapping and undo |
 | `toolbar` | Where the adjust step's toolbar goes, what is under a point on it, and typing a size into its fields |
 | `input` | Which mouse input and capture keys the hooks swallow, and which presses they report |
 | `geom`, `image` | Rectangles, pixel buffers, the frozen or live backdrop |
@@ -38,9 +38,10 @@ through one trait, `Host`, that `capta` implements.
 | `capta-editor` module | Holds |
 | --- | --- |
 | `window` | The window: input to the rules, their result to the screen, saving, and closing |
-| `bars`, `strip`, `overlay` | The tools, their settings and the status line; recent captures; handles and guides over the image |
+| `bars` | The tools, their settings and the status line. `floating` puts the same controls into small bars over the image, and `display` is the menu to choose the layout and the style of marks |
+| `strip`, `overlay` | Recent captures; handles and guides over the image |
 | `view` | Zoom, scrolling and the textures the image is shown with |
-| `draw`, `text` | Drawing an edited image, and its fonts and line breaking |
+| `draw`, `marks`, `text` | Drawing an edited image, how its marks look in each style, and its fonts and line breaking |
 | `writing` | Typing into a balloon, Korean composition included |
 | `library`, `storage` | Saved captures on disk, and the editor's thread that reads and writes them |
 | `host` | What the window needs from the system: clipboard, dialogs, requests from other processes |
@@ -219,11 +220,21 @@ one is deleted. The canvas follows its content until it is cropped.
 draws the result and never changes it on its own. Text sizes are the one thing
 the rules cannot know, so the window measures and `Editor` places.
 
+A `Document` has one `Style` for its boxes, arrows, stickers and balloons. The
+marks store the same in every style: `Mark::line` says where an arrow runs and
+`Mark::extent` how much room a mark takes, for drawing, for finding what is under
+the pointer and for the canvas. The style is a setting and not a step, so
+`Editor::set_style` also gives it to the copies that undo keeps. An image without
+marks takes the style that is set. The canvas follows the new style, unless a crop
+or cut-out left it with more or less than its content, such as half a mark
+(`cropped`). Changing the style there and back leads to the same document.
+
 Everything that moves pictures ends with `keep_hidden`, which compares with the
 document before and adds black where something hidden would show. A new operation
 that moves pictures must do the same.
 
-The bitmap on screen is drawn by the same code as the exported one.
+The bitmap on screen is drawn by the same code as the exported one, and so are the
+samples in the display menu.
 
 Anything copied or saved from the editor must contain only the flattened pixels,
 never the original under a redaction. The library is the one place that keeps
