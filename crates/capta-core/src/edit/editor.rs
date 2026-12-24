@@ -1046,6 +1046,11 @@ impl Editor {
     pub fn start_writing(&mut self, mark: usize) {
         self.finish();
         if matches!(self.doc.marks.get(mark), Some(Mark { shape: Shape::Balloon { .. }, .. })) {
+            // Nothing is selected while an area is chosen, or a crop could take
+            // the selected mark away.
+            if self.tool.takes_area() {
+                self.set_tool(Tool::Select);
+            }
             self.selected = Some(Item::Mark(mark));
             self.writing = Some(Writing { mark, before: self.doc.clone() });
         }
@@ -1607,6 +1612,21 @@ mod tests {
         e.apply_area();
         assert_eq!(e.doc().canvas, Rect::new(0, 0, 320, 300));
         assert!(e.doc().marks.is_empty());
+    }
+
+    #[test]
+    fn typing_ends_the_choice_of_an_area() {
+        let mut e = editor();
+        e.set_tool(Tool::Balloon);
+        click(&mut e, 300, 200);
+        e.write("a");
+        e.set_tool(Tool::Crop);
+        drag(&mut e, at(50, 50), at(90, 90));
+        let doc = e.doc().clone();
+        e.start_writing(0);
+        assert_eq!((e.tool(), e.area(), e.writing()), (Tool::Select, None, Some(0)));
+        e.apply_area();
+        assert_eq!(*e.doc(), doc);
     }
 
     /// Text 8 px a character and 20 px a line, wrapped anywhere.
