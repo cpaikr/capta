@@ -759,7 +759,8 @@ impl Editor {
 
     // ---- Commands ------------------------------------------------------
 
-    /// End a drag or typing, keeping the result.
+    /// End typing, keeping the text, or a drag, leaving everything as it was
+    /// before the press.
     pub fn finish(&mut self) {
         if let Some(g) = self.gesture.take() {
             self.guides.clear();
@@ -818,6 +819,13 @@ impl Editor {
         self.area = self.whole();
     }
 
+    /// What is selected once a drag or typing has ended. A mark that was not
+    /// finished is gone then, so look only after that.
+    fn settled(&mut self) -> Option<Item> {
+        self.finish();
+        self.selected
+    }
+
     /// Paste an image below what is there, ready to be moved.
     pub fn paste(&mut self, image: ImageId, width: i32, height: i32) {
         let mut added = 0;
@@ -826,8 +834,18 @@ impl Editor {
         self.selected = Some(Item::Picture(added));
     }
 
+    /// Whether something is selected that can be taken away. The only picture
+    /// cannot, or nothing would be left to edit.
+    pub fn can_delete(&self) -> bool {
+        match self.selected {
+            Some(Item::Mark(_)) => true,
+            Some(Item::Picture(_)) => self.doc.pictures.len() > 1,
+            None => false,
+        }
+    }
+
     pub fn delete(&mut self) {
-        let Some(item) = self.selected else { return };
+        let Some(item) = self.settled().filter(|_| self.can_delete()) else { return };
         self.change(None, |doc| {
             let before = doc.clone();
             match item {
@@ -841,6 +859,7 @@ impl Editor {
 
     /// Copy the selected mark next to itself.
     pub fn duplicate(&mut self) {
+        self.finish();
         let Some(mut copy) = self.selected_mark().cloned() else { return };
         copy.shift(GAP, GAP);
         self.change(None, |doc| {
@@ -854,8 +873,7 @@ impl Editor {
     /// Move the selected thing with the arrow keys. Presses in a row are
     /// worked out together, from where it was before the first.
     pub fn nudge(&mut self, dx: i32, dy: i32) {
-        let Some(item) = self.selected else { return };
-        self.finish();
+        let Some(item) = self.settled() else { return };
         let last = self.nudged.take().filter(|n| n.item == item && n.after == self.doc);
         let (start, by) = last.map_or((self.doc.clone(), Point::default()), |n| (n.start, n.by));
         let by = Point::new(by.x + dx, by.y + dy);
@@ -876,7 +894,7 @@ impl Editor {
 
     /// Put the selected picture on top of the others, or below them.
     pub fn raise(&mut self, to_top: bool) {
-        let Some(Item::Picture(i)) = self.selected else { return };
+        let Some(Item::Picture(i)) = self.settled() else { return };
         let to = if to_top { self.doc.pictures.len() - 1 } else { 0 };
         self.change(None, |doc| {
             let picture = doc.pictures.remove(i);
@@ -907,12 +925,10 @@ impl Editor {
 
     /// Change the selected mark, and what the tool draws next.
     fn restyle(&mut self, edit: impl Fn(&mut Mark)) {
-        let writing = self.writing.is_some();
-        let Some(Item::Mark(i)) = self.selected else { return };
-        if writing {
+        if let Some(i) = self.writing() {
             // Part of the same step as the typing.
             edit(&mut self.doc.marks[i]);
-        } else {
+        } else if let Some(Item::Mark(i)) = self.settled() {
             self.change(None, |doc| {
                 let before = doc.clone();
                 edit(&mut doc.marks[i]);
@@ -1693,6 +1709,73 @@ mod tests {
         e.cancel();
         assert_eq!((e.doc(), e.selected(), e.is_dragging()), (&before, None, false));
         assert!(!e.can_undo());
+    }
+
+    #[test]
+    fn a_command_in_the_middle_of_drawing_or_typing_does_no_harm() {
+        type Command = fn(&mut Editor);
+        let commands: [(&str, Command); 9] = [
+            ("delete", Editor::delete),
+            ("nudge", |e| e.nudge(1, 0)),
+            ("duplicate", Editor::duplicate),
+            ("raise", |e| e.raise(true)),
+            ("colour", |e| e.set_color(YELLOW)),
+            ("size", |e| e.set_size(6)),
+            ("style", |e| e.set_style(Style::Solid)),
+            ("undo", Editor::undo),
+            ("crop", |e| e.set_tool(Tool::Crop)),
+        ];
+        for tool in [Tool::Box, Tool::Arrow, Tool::Balloon, Tool::Sticker, Tool::Highlight, Tool::Redact] {
+            for (name, command) in commands {
+                // The button is still held.
+                let mut e = editor();
+                e.set_tool(tool);
+                e.press(at(50, 50));
+                e.moved(at(150, 120));
+                command(&mut e);
+                e.moved(at(160, 130));
+                e.release(at(160, 130));
+                // A black-out has no colour or size, so there the drawing goes on.
+                let goes_on = tool == Tool::Redact && matches!(name, "colour" | "size");
+                assert_eq!((e.doc().marks.len(), e.can_undo()), (usize::from(goes_on), goes_on), "{tool:?}, {name}");
+                assert_eq!(e.selected().is_some(), goes_on, "{tool:?}, {name}");
+            }
+        }
+        for (name, command) in commands {
+            // Nothing has been typed yet.
+            let mut e = editor();
+            e.set_tool(Tool::Balloon);
+            click(&mut e, 50, 50);
+            command(&mut e);
+            e.stop_writing();
+            assert!(e.doc().marks.is_empty() && !e.can_undo() && e.selected().is_none(), "{name} of an empty text");
+        }
+        // One that was there before goes where the command says.
+        let mut e = editor();
+        e.set_tool(Tool::Sticker);
+        click(&mut e, 100, 100);
+        e.press(at(100, 100));
+        e.moved(at(200, 200));
+        e.nudge(1, 0);
+        assert_eq!(*last(&e), Shape::Sticker { at: Point::new(101, 100), label: Label::Number });
+        e.press(at(101, 100));
+        e.moved(at(200, 200));
+        e.delete();
+        assert!(e.doc().marks.is_empty());
+    }
+
+    #[test]
+    fn the_only_picture_cannot_be_deleted() {
+        let mut e = editor();
+        let whole = e.doc().clone();
+        click(&mut e, 100, 100);
+        assert_eq!((e.selected(), e.can_delete()), (Some(Item::Picture(0)), false));
+        e.delete();
+        assert_eq!((e.doc(), e.can_undo()), (&whole, false));
+        e.paste(ImageId(1), 50, 50);
+        assert!(e.can_delete());
+        e.delete();
+        assert_eq!((e.doc().pictures.len(), e.can_delete()), (1, false));
     }
 
     #[test]
