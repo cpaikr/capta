@@ -3,10 +3,13 @@
 
 mod document;
 mod editor;
+mod line;
 mod snap;
 
 pub use document::{
-    Axis, Color, Cover, Document, GAP, ImageId, Item, Label, MAX_LINE, Mark, PADDING, Picture, Shape, TEAR, round, span,
+    Axis, Color, Cover, Document, GAP, ImageId, Item, Label, MAX_LINE, Mark, PADDING, Picture, Shape, Style, TEAR,
+    round, span,
 };
 pub use editor::{Editor, Grip, Look, Looks, Pointer, RED, Tool, YELLOW};
+pub use line::{Bend, Line};
 pub use snap::Guide;

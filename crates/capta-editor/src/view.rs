@@ -43,6 +43,12 @@ impl Placed {
         self.origin + vec2(to_f32(p.x), to_f32(p.y)) * self.scale
     }
 
+    /// As `on_screen`, for a point between the lines.
+    #[expect(clippy::cast_possible_truncation, reason = "positions in an image")]
+    pub fn exactly(&self, (x, y): (f64, f64)) -> Pos2 {
+        self.origin + vec2(x as f32, y as f32) * self.scale
+    }
+
     pub fn rect(&self, r: Rect) -> egui::Rect {
         egui::Rect::from_min_max(self.on_screen(r.top_left()), self.on_screen(Point::new(r.right, r.bottom)))
     }

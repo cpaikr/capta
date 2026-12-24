@@ -10,6 +10,7 @@ pub mod files;
 mod host;
 mod icons;
 pub mod library;
+mod marks;
 mod overlay;
 mod storage;
 mod strip;

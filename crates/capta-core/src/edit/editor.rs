@@ -4,8 +4,10 @@
 use serde::{Deserialize, Serialize};
 
 use super::document::{
-    Axis, Color, Cover, Document, GAP, ImageId, Item, Label, MIN_LINE, Mark, PADDING, Picture, Shape, round, span,
+    Axis, Color, Cover, Document, GAP, ImageId, Item, Label, MIN_LINE, Mark, PADDING, Picture, Shape, Style, round,
+    span,
 };
+use super::line::Bend;
 use super::snap::{Guide, Snap};
 use crate::geom::{Point, Rect};
 
@@ -59,6 +61,8 @@ pub struct Look {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Looks {
+    /// For images without marks. The others keep the style they have.
+    pub style: Style,
     pub outline: Look,
     pub arrow: Look,
     pub balloon: Look,
@@ -78,6 +82,7 @@ impl Default for Looks {
     fn default() -> Looks {
         let red = |size| Look { color: RED, size };
         Looks {
+            style: Style::Pen,
             outline: red(3),
             arrow: red(6),
             balloon: red(16),
@@ -283,7 +288,10 @@ pub struct Editor {
 }
 
 impl Editor {
-    pub fn new(doc: Document, looks: Looks) -> Editor {
+    pub fn new(mut doc: Document, looks: Looks) -> Editor {
+        if doc.marks.is_empty() {
+            doc.style = looks.style;
+        }
         Editor {
             doc,
             undo: Vec::new(),
@@ -353,8 +361,12 @@ impl Editor {
         if tool != Tool::Select {
             self.selected = None;
         }
-        // Cropping starts from the whole image, so its edges can be pulled in.
-        self.area = (tool == Tool::Crop && !self.doc.canvas.is_empty()).then_some(self.doc.canvas);
+        self.area = self.whole();
+    }
+
+    /// Cropping starts from the whole image, so its edges can be pulled in.
+    fn whole(&self) -> Option<Rect> {
+        (self.tool == Tool::Crop && !self.doc.canvas.is_empty()).then_some(self.doc.canvas)
     }
 
     // ---- Pointer -------------------------------------------------------
@@ -411,7 +423,7 @@ impl Editor {
         let area = Rect::at(at, 0, 0);
         let shape = match self.tool {
             Tool::Box => Shape::Box { area },
-            Tool::Arrow => Shape::Arrow { from: at, to: at },
+            Tool::Arrow => Shape::Arrow { from: at, to: at, bend: Bend::Straight },
             Tool::Balloon => Shape::Balloon { area, tip: None, text: String::new(), line: None },
             Tool::Sticker => Shape::Sticker { at, label: self.looks.label },
             Tool::Highlight => Shape::Highlight { area },
@@ -464,6 +476,7 @@ impl Editor {
                     }
                     Shape::Tear { .. } => {}
                 }
+                self.reshaped(index, &g.before, p);
                 self.snap_sticker(index, p);
                 self.doc.settle(&g.before, &[Item::Mark(index)]);
             }
@@ -488,7 +501,10 @@ impl Editor {
             Drag::Grip(item, grip) => {
                 self.doc = g.before.clone();
                 match item {
-                    Item::Mark(index) => drag_mark_grip(&mut self.doc.marks[index], grip, p),
+                    Item::Mark(index) => {
+                        drag_mark_grip(&mut self.doc.marks[index], grip, p);
+                        self.reshaped(index, &g.before, p);
+                    }
                     Item::Picture(index) => self.drag_picture_grip(&g.before, index, grip, p),
                 }
                 self.doc.settle(&g.before, &[item]);
@@ -514,6 +530,18 @@ impl Editor {
             _ => area,
         };
         area.intersect(&canvas)
+    }
+
+    /// A mark got its shape from the pointer at `p`. With Shift it keeps
+    /// exactly that, and an arrow is straight.
+    fn reshaped(&mut self, index: usize, before: &Document, p: Pointer) {
+        let mark = &mut self.doc.marks[index];
+        if !p.shift {
+            mark.keep_on(before.canvas, p.reach, before.marks.get(index).and_then(Mark::area));
+            mark.bend_on(before.canvas);
+        } else if let Shape::Arrow { bend, .. } = &mut mark.shape {
+            *bend = Bend::Straight;
+        }
     }
 
     /// Line a sticker up with the other stickers.
@@ -611,7 +639,7 @@ impl Editor {
                 self.writing = Some(Writing { mark: index, before: g.before.clone() });
                 return;
             }
-            Shape::Arrow { from, to } => span(*from, *to).width().max(span(*from, *to).height()) >= SMALLEST,
+            Shape::Arrow { from, to, .. } => span(*from, *to).width().max(span(*from, *to).height()) >= SMALLEST,
             Shape::Box { area } | Shape::Highlight { area } | Shape::Redact { area, .. } | Shape::Tear { area, .. } => {
                 area.width() >= SMALLEST && area.height() >= SMALLEST
             }
@@ -660,17 +688,13 @@ impl Editor {
     /// The topmost thing under the pointer. A box counts only along its line,
     /// so what it frames can be reached.
     pub fn hit(&self, p: Pointer) -> Option<Item> {
-        let near = |a: Point, b: Point, width: i32| distance(p.at, a, b) <= f64::from(width / 2 + p.reach);
+        let near = |far: f64, width: i32| far <= f64::from(width / 2 + p.reach);
+        let line = |m: &Mark, width: i32| m.line(self.doc.style).is_some_and(|l| near(l.distance(p.at), width));
         let on = |m: &Mark| match &m.shape {
-            Shape::Box { area } => {
-                let r = m.size / 2 + p.reach;
-                area.inflate(r).contains(p.at) && !area.inflate(-r).contains(p.at)
-            }
-            Shape::Arrow { from, to } => near(*from, *to, m.size * 2),
-            Shape::Sticker { at, .. } => near(*at, *at, m.size),
-            Shape::Balloon { area, tip, .. } => {
-                area.contains(p.at) || tip.is_some_and(|t| near(area.center(), t, PADDING))
-            }
+            Shape::Box { area } => m.is_on_line(*area, self.doc.style, p.at, p.reach),
+            Shape::Arrow { .. } => line(m, m.size * 2),
+            Shape::Sticker { at, .. } => near(f64::from(p.at.x - at.x).hypot(f64::from(p.at.y - at.y)), m.size),
+            Shape::Balloon { area, .. } => area.contains(p.at) || line(m, PADDING),
             Shape::Highlight { area } | Shape::Redact { area, .. } | Shape::Tear { area, .. } => area.contains(p.at),
         };
         let mark = self.doc.marks.iter().rposition(on).map(Item::Mark);
@@ -697,7 +721,7 @@ impl Editor {
             Some(Item::Picture(i)) => self.doc.pictures.get(i).map_or_else(Vec::new, |p| around(p.clip)),
             Some(Item::Mark(i)) => match self.doc.marks.get(i).map(|m| &m.shape) {
                 Some(Shape::Box { area } | Shape::Highlight { area } | Shape::Redact { area, .. }) => around(*area),
-                Some(Shape::Arrow { from, to }) => vec![(Grip::To, *to), (Grip::From, *from)],
+                Some(Shape::Arrow { from, to, .. }) => vec![(Grip::To, *to), (Grip::From, *from)],
                 Some(Shape::Balloon { area, tip, .. }) => {
                     let sides = [Grip::Left, Grip::Right].map(|g| (g, g.on(*area)));
                     sides.into_iter().chain(tip.map(|t| (Grip::Tip, t))).collect()
@@ -791,7 +815,7 @@ impl Editor {
 
     fn after_time_travel(&mut self) {
         self.selected = None;
-        self.area = (self.tool == Tool::Crop && !self.doc.canvas.is_empty()).then_some(self.doc.canvas);
+        self.area = self.whole();
     }
 
     /// Paste an image below what is there, ready to be moved.
@@ -909,7 +933,11 @@ impl Editor {
         let subject = self.subject();
         if let Some(look) = self.looks.of_mut(subject) {
             look.size = size;
-            self.restyle(|m| m.size = size);
+            let canvas = self.doc.canvas;
+            self.restyle(|m| {
+                m.size = size;
+                m.keep_on(canvas, 0, None);
+            });
         }
     }
 
@@ -956,6 +984,25 @@ impl Editor {
 
     pub fn set_border(&mut self, border: bool) {
         self.change(None, |doc| doc.border = border);
+    }
+
+    /// Draw the marks in another style, also those of the next images. This is
+    /// a setting and not a step: undo leaves it as it is.
+    pub fn set_style(&mut self, style: Style) {
+        self.finish();
+        self.looks.style = style;
+        let canvas = self.doc.canvas;
+        let steps = self.undo.iter_mut().map(|s| &mut s.before);
+        for doc in steps.chain(&mut self.redo).chain([&mut self.doc]) {
+            doc.set_style(style);
+        }
+        // What was chosen stays, as far as it is still on the canvas.
+        self.area = match self.area {
+            Some(area) if area == canvas => Some(self.doc.canvas),
+            Some(area) => self.chosen(area).or_else(|| self.whole()),
+            None => None,
+        };
+        self.nudged = None;
     }
 
     // ---- Text ----------------------------------------------------------
@@ -1040,7 +1087,7 @@ fn drag_mark_grip(mark: &mut Mark, grip: Grip, p: Pointer) {
             let new = grip.drag(*area, p.at, p.shift);
             *area = Rect::new(new.left, new.top, new.right.max(new.left + 1), new.bottom.max(new.top + 1));
         }
-        Shape::Arrow { from, to } => {
+        Shape::Arrow { from, to, .. } => {
             let (end, other) = if grip == Grip::To { (to, *from) } else { (from, *to) };
             *end = if p.shift { straightened(other, p.at) } else { p.at };
         }
@@ -1066,15 +1113,6 @@ fn grip_at(grips: &[(Grip, Point)], p: Pointer) -> Option<Grip> {
     let far = |at: Point| (at.x - p.at.x).abs().max((at.y - p.at.y).abs());
     let nearest = grips.iter().min_by_key(|(_, at)| far(*at))?;
     (far(nearest.1) <= p.reach).then_some(nearest.0)
-}
-
-/// From `p` to the nearest point of the line from `a` to `b`.
-fn distance(p: Point, a: Point, b: Point) -> f64 {
-    let from_a = |p: Point| (f64::from(p.x - a.x), f64::from(p.y - a.y));
-    let ((px, py), (dx, dy)) = (from_a(p), from_a(b));
-    let length = dx * dx + dy * dy;
-    let along = if length > 0.0 { ((px * dx + py * dy) / length).clamp(0.0, 1.0) } else { 0.0 };
-    (px - along * dx).hypot(py - along * dy)
 }
 
 #[cfg(test)]
@@ -1129,7 +1167,9 @@ mod tests {
                 Shape::Box { area } | Shape::Highlight { area } | Shape::Redact { area, .. } => {
                     assert_eq!(*area, Rect::new(100, 80, 300, 200), "{tool:?}, dragged up and to the left");
                 }
-                Shape::Arrow { from, to } => assert_eq!((*from, *to), (Point::new(300, 200), Point::new(100, 80))),
+                Shape::Arrow { from, to, .. } => {
+                    assert_eq!((*from, *to), (Point::new(300, 200), Point::new(100, 80)));
+                }
                 Shape::Sticker { at, .. } => assert_eq!(*at, Point::new(100, 80)),
                 other => panic!("{other:?}"),
             }
@@ -1173,9 +1213,124 @@ mod tests {
         assert_eq!(*last(&e), Shape::Box { area: Rect::new(50, 50, 150, 150) });
         e.set_tool(Tool::Arrow);
         drag(&mut e, at(50, 50), shift(150, 70));
-        assert_eq!(*last(&e), Shape::Arrow { from: Point::new(50, 50), to: Point::new(150, 50) });
+        let straight = |from, to| Shape::Arrow { from, to, bend: Bend::Straight };
+        assert_eq!(*last(&e), straight(Point::new(50, 50), Point::new(150, 50)));
         drag(&mut e, at(200, 200), shift(260, 130));
-        assert_eq!(*last(&e), Shape::Arrow { from: Point::new(200, 200), to: Point::new(270, 130) });
+        assert_eq!(*last(&e), straight(Point::new(200, 200), Point::new(270, 130)));
+    }
+
+    #[test]
+    fn an_arrow_bends_and_is_taken_hold_of_where_it_is_drawn() {
+        let mut e = editor();
+        e.set_tool(Tool::Arrow);
+        drag(&mut e, at(50, 200), at(350, 200));
+        assert!(matches!(last(&e), Shape::Arrow { bend: Bend::Left, .. }));
+        e.set_tool(Tool::Select);
+        let (bow, middle) = (at(200, 170), at(200, 200));
+        assert_eq!([e.hit(bow), e.hit(middle)], [Some(Item::Mark(0)), Some(Item::Picture(0))]);
+        e.set_style(Style::Solid);
+        assert_eq!([e.hit(bow), e.hit(middle)], [Some(Item::Picture(0)), Some(Item::Mark(0))]);
+        // Along the upper edge it bends down, so the canvas stays as it is.
+        let canvas = e.doc().canvas;
+        e.set_style(Style::Pen);
+        e.set_tool(Tool::Arrow);
+        drag(&mut e, at(50, 10), at(350, 10));
+        assert!(matches!(last(&e), Shape::Arrow { bend: Bend::Right, .. }));
+        assert_eq!(e.doc().canvas, canvas);
+        // Its end is dragged with Shift, and then without.
+        drag(&mut e, at(350, 10), shift(350, 14));
+        assert!(matches!(last(&e), Shape::Arrow { bend: Bend::Straight, .. }));
+        drag(&mut e, at(350, 10), at(300, 150));
+        assert!(matches!(last(&e), Shape::Arrow { bend: Bend::Left, .. }));
+    }
+
+    #[test]
+    fn a_box_drawn_or_pulled_to_the_edge_does_not_widen_the_image() {
+        let mut e = editor();
+        let canvas = e.doc().canvas;
+        e.set_tool(Tool::Box);
+        drag(&mut e, at(-4, 100), at(405, 140));
+        assert_eq!(*last(&e), Shape::Box { area: Rect::new(5, 100, 395, 140) });
+        drag(&mut e, at(200, 140), at(200, 302));
+        assert_eq!((last(&e), e.doc().canvas), (&Shape::Box { area: Rect::new(5, 100, 395, 295) }, canvas));
+        drag(&mut e, at(200, 295), shift(200, 299));
+        assert_eq!(*last(&e), Shape::Box { area: Rect::new(5, 100, 395, 299) }, "exactly there, with Shift");
+        // A wider line, in either style, finds its room inside as well.
+        for (size, area) in [(10, Rect::new(16, 100, 384, 284)), (2, Rect::new(16, 100, 384, 284))] {
+            e.set_size(size);
+            assert_eq!((last(&e), e.doc().canvas), (&Shape::Box { area }, canvas), "{size} wide");
+            e.set_style(Style::Solid);
+            assert_eq!(e.doc().canvas, canvas);
+            e.set_style(Style::Pen);
+        }
+        // Around something at the very top, there is room for it on the sides.
+        e.set_size(10);
+        drag(&mut e, at(0, 0), at(400, 25));
+        assert_eq!(*last(&e), Shape::Box { area: Rect::new(16, 0, 384, 25) });
+        assert_eq!(e.doc().canvas, Rect { top: -24, ..canvas });
+    }
+
+    #[test]
+    fn a_style_is_a_setting_that_undo_leaves_alone() {
+        let mut e = editor();
+        for (tool, y) in [(Tool::Box, 50), (Tool::Arrow, 150), (Tool::Highlight, 250)] {
+            e.set_tool(tool);
+            drag(&mut e, at(50, y), at(300, y + 30));
+        }
+        e.undo();
+        e.set_style(Style::Solid);
+        assert_eq!((e.doc().style, e.doc().marks.len(), e.can_redo()), (Style::Solid, 2, true));
+        for step in [Editor::undo, Editor::undo, Editor::redo, Editor::redo, Editor::redo] {
+            step(&mut e);
+            assert_eq!(e.doc().style, Style::Solid);
+        }
+        assert_eq!(e.doc().marks.len(), 3);
+        // The next image starts out like it, and a finished one stays as it is.
+        let looks = *e.looks();
+        assert_eq!(Editor::new(editor().doc().clone(), looks).doc().style, Style::Solid);
+        e.set_style(Style::Pen);
+        assert_eq!(Editor::new(e.doc().clone(), looks).doc().style, Style::Pen);
+    }
+
+    #[test]
+    fn what_is_chosen_stays_on_the_canvas_when_the_style_changes_it() {
+        // Moved up there, the bow of an arrow makes room above the picture
+        // that a straight one does not need.
+        for tool in [Tool::Crop, Tool::Area] {
+            let mut e = editor();
+            e.set_tool(Tool::Arrow);
+            drag(&mut e, at(50, 200), at(350, 200));
+            drag(&mut e, at(200, 170), at(200, -20));
+            let tall = e.doc().canvas;
+            assert!(tall.top < -20, "{tall:?}");
+            e.set_tool(tool);
+            drag(&mut e, at(50, 90), at(90, tall.top));
+            e.set_style(Style::Solid);
+            assert_eq!(e.doc().canvas, Rect::new(0, 0, 400, 300));
+            assert_eq!(e.area(), Some(Rect::new(50, 0, 90, 90)), "{tool:?}");
+            // All of it is still all of it.
+            e.set_style(Style::Pen);
+            drag(&mut e, at(0, 300), at(400, tall.top));
+            assert_eq!(e.area(), Some(tall));
+            e.set_style(Style::Solid);
+            assert_eq!(e.area(), Some(e.doc().canvas));
+            // It can still be moved, which needs an area that fits.
+            drag(&mut e, at(50, 90), at(90, 50));
+            drag(&mut e, at(70, 70), at(70, 900));
+            assert_eq!(e.area(), Some(Rect::new(50, 260, 90, 300)));
+        }
+    }
+
+    #[test]
+    fn choosing_a_style_ends_the_typing_and_keeps_the_text() {
+        let mut e = editor();
+        e.set_tool(Tool::Balloon);
+        drag(&mut e, at(50, 50), at(200, 150));
+        e.write("text");
+        e.set_style(Style::Solid);
+        assert_eq!((e.writing(), e.doc().marks.len(), e.doc().style), (None, 1, Style::Solid));
+        e.undo();
+        assert_eq!((e.doc().marks.len(), e.doc().style), (0, Style::Solid));
     }
 
     #[test]
@@ -1208,6 +1363,14 @@ mod tests {
         assert_eq!(e.hit(at(50, 120)), Some(Item::Mark(0)));
         assert_eq!(e.hit(at(150, 120)), Some(Item::Picture(0)));
         assert_eq!(e.hit(at(500, 500)), None);
+        // A pen goes round further out than the box, more so if it is wide.
+        click(&mut e, 50, 120);
+        e.set_size(10);
+        let out = e.selected_mark().and_then(|m| m.extent(Style::Pen)).expect("a line");
+        assert_eq!(e.hit(at(out.left - 5, 120)), Some(Item::Mark(0)));
+        assert_eq!(e.hit(at(out.left - 7, 120)), Some(Item::Picture(0)));
+        assert_eq!(e.hit(at(50 + 5 + 6, 120)), Some(Item::Mark(0)));
+        assert_eq!(e.hit(at(50 + 5 + 9, 120)), Some(Item::Picture(0)));
     }
 
     #[test]
@@ -1236,7 +1399,8 @@ mod tests {
         e.set_tool(Tool::Arrow);
         drag(&mut e, at(100, 200), at(200, 200));
         drag(&mut e, at(200, 200), at(250, 260));
-        assert_eq!(*last(&e), Shape::Arrow { from: Point::new(100, 200), to: Point::new(250, 260) });
+        let (from, to) = (Point::new(100, 200), Point::new(250, 260));
+        assert_eq!(*last(&e), Shape::Arrow { from, to, bend: Bend::Left });
         assert_eq!(e.doc().marks.len(), 2, "with the drawing tool still chosen");
     }
 
@@ -1439,6 +1603,22 @@ mod tests {
         e.cancel();
         assert_eq!(*e.doc(), empty);
         assert!(!e.can_undo());
+        // Nor above an image that was cropped just over an arrow, whose bow the
+        // canvas holds again while the text box is there.
+        e.set_tool(Tool::Arrow);
+        drag(&mut e, at(50, 200), at(350, 200));
+        e.set_tool(Tool::Crop);
+        drag(&mut e, at(0, 190), at(400, 300));
+        e.apply_area();
+        let cropped = e.doc().clone();
+        e.set_tool(Tool::Balloon);
+        click(&mut e, 200, 120);
+        e.fit_balloons(measure);
+        assert_eq!((cropped.cropped, e.doc().cropped), (true, false));
+        e.cancel();
+        assert_eq!(*e.doc(), cropped);
+        e.undo();
+        assert_ne!(*e.doc(), cropped, "the crop itself, at once");
     }
 
     #[test]

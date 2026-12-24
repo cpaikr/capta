@@ -13,7 +13,6 @@ pub type Brush = ();
 /// systems without those two.
 const FAMILIES: &str = "'Segoe UI', 'Malgun Gothic', 'Helvetica Neue', 'Apple SD Gothic Neo', sans-serif";
 pub const BALLOON_WEIGHT: f32 = 500.0;
-pub const STICKER_WEIGHT: f32 = 700.0;
 const LINE_HEIGHT: f32 = 1.35;
 
 /// Lays out text. Making one looks up the system's fonts, which takes about

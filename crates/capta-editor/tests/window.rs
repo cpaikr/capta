@@ -256,6 +256,12 @@ fn at(image: &Image, x: i32, y: i32) -> u32 {
     image.pixels()[usize::try_from(index).expect("inside")]
 }
 
+/// Whether a line of this colour passes close to a place counted from the
+/// middle. A pen is not exact.
+fn passes(image: &Image, (x, y): (i32, i32), color: u32) -> bool {
+    (-5..=5).any(|dx| (-5..=5).any(|dy| at(image, x + dx, y + dy) == color))
+}
+
 fn count(image: &Image, color: u32) -> usize {
     image.pixels().iter().filter(|p| **p == color).count()
 }
@@ -276,7 +282,8 @@ fn a_box_is_drawn_copied_and_saved() {
     t.drag((-100.0, -50.0), (100.0, 50.0));
     let image = t.copied();
     assert_eq!((image.width(), image.height()), (400, 300));
-    assert_eq!([at(&image, -100, 0), at(&image, 0, 50), at(&image, 0, 0)], [RED, RED, PAPER]);
+    assert!([(-100, 0), (100, 0), (0, -50), (0, 50)].into_iter().all(|side| passes(&image, side, RED)));
+    assert_eq!(at(&image, 0, 0), PAPER);
     let path = t.library.join("result.png");
     t.desk.borrow_mut().target = Some(path.clone());
     t.ctrl(Key::S);

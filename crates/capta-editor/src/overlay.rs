@@ -66,22 +66,25 @@ fn outline(painter: &Painter, editor: &Editor, placed: Placed, item: Item, line:
                 around(picture.clip, 0.0);
             }
         }
-        Item::Mark(i) => match doc.marks.get(i).map(|m| (&m.shape, m.size)) {
-            Some((Shape::Sticker { at, .. }, size)) => {
-                let radius = placed.scale() * crate::text::to_f32(size) / 2.0;
-                painter.circle_stroke(placed.on_screen(*at), radius + 3.0, line);
+        Item::Mark(i) => {
+            let Some(mark) = doc.marks.get(i) else { return };
+            match &mark.shape {
+                Shape::Sticker { at, .. } => {
+                    let radius = placed.scale() * crate::text::to_f32(mark.size) / 2.0;
+                    painter.circle_stroke(placed.on_screen(*at), radius + 3.0, line);
+                }
+                Shape::Arrow { .. } => {
+                    let points = mark.line(doc.style).map(|l| l.points().map(|p| placed.exactly(p)).collect());
+                    painter.line(points.unwrap_or_default(), line);
+                }
+                // Around the line, not on it, or its colour could not be judged.
+                Shape::Box { area } => around(mark.extent(doc.style).unwrap_or(*area), 1.0),
+                Shape::Balloon { area, .. } => around(*area, 1.0),
+                Shape::Highlight { area } | Shape::Redact { area, .. } | Shape::Tear { area, .. } => {
+                    around(*area, 0.0);
+                }
             }
-            Some((Shape::Arrow { from, to }, _)) => {
-                painter.line_segment([placed.on_screen(*from), placed.on_screen(*to)], line);
-            }
-            // Around the line, not on it, or its colour could not be judged.
-            Some((Shape::Box { area }, size)) => around(area.inflate((size + 1) / 2), 1.0),
-            Some((Shape::Balloon { area, .. }, _)) => around(*area, 1.0),
-            Some((Shape::Highlight { area } | Shape::Redact { area, .. } | Shape::Tear { area, .. }, _)) => {
-                around(*area, 0.0);
-            }
-            None => {}
-        },
+        }
     }
 }
 

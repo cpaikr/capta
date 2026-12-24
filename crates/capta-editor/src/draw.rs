@@ -4,21 +4,23 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use capta_core::edit::{Axis, Color, Cover, Document, ImageId, Label, MAX_LINE, Mark, PADDING, Picture, Shape};
+use capta_core::edit::{Axis, Color, Cover, Document, ImageId, Label, MAX_LINE, Mark, PADDING, Picture, Shape, Style};
 use capta_core::geom::{Point, Rect};
 use capta_core::image::Image;
+use parley::Layout;
 use vello_cpu::color::{AlphaColor, PremulRgba8, Srgb};
-use vello_cpu::kurbo::{self, Affine, BezPath, Cap, Circle, Join, RoundedRect, Shape as _, Stroke, Vec2};
+use vello_cpu::kurbo::{self, Affine, BezPath, Cap, Join, Stroke, Vec2};
 use vello_cpu::peniko::{BlendMode, Compose, Extend, ImageQuality, ImageSampler, Mix};
 use vello_cpu::{Glyph, ImageSource, Pixmap, RenderContext, Resources};
 
-use crate::text::{BALLOON_WEIGHT, Brush, Fonts, STICKER_WEIGHT, to_f32};
+use crate::marks;
+use crate::text::{BALLOON_WEIGHT, Brush, Fonts, to_f32};
 
-type Rgba = AlphaColor<Srgb>;
+pub type Rgba = AlphaColor<Srgb>;
 
-const WHITE: Rgba = Rgba::from_rgb8(0xFF, 0xFF, 0xFF);
-const INK: Rgba = Rgba::from_rgb8(0x20, 0x20, 0x20);
-const CREAM: Rgba = Rgba::from_rgb8(0xFF, 0xF8, 0xE1);
+pub const WHITE: Rgba = Rgba::from_rgb8(0xFF, 0xFF, 0xFF);
+/// Text on white or on a light colour.
+pub const INK: Rgba = Rgba::from_rgb8(0x20, 0x20, 0x20);
 const BORDER: Rgba = Rgba::from_rgb8(0x8C, 0x8C, 0x8C);
 /// Side of the squares of a pixelated area, in pixels of the picture under it.
 /// Everything in one becomes a single colour, for the blur too.
@@ -143,7 +145,7 @@ impl Painter {
         let labels = doc.labels();
         for (i, mark) in doc.marks.iter().enumerate() {
             if mark.bounds().intersect(&area).is_some() {
-                self.mark(&mut ctx, mark, labels[i].as_deref(), blocks.get(&i));
+                self.mark(&mut ctx, doc.style, mark, labels[i].as_deref(), blocks.get(&i));
             }
         }
         if doc.border {
@@ -212,24 +214,43 @@ impl Painter {
         self.parts.last_mut().map(|(.., stored)| stored)
     }
 
-    fn mark(&mut self, ctx: &mut RenderContext, mark: &Mark, label: Option<&str>, blocks: Option<&Squares>) {
+    fn mark(
+        &mut self,
+        ctx: &mut RenderContext,
+        style: Style,
+        mark: &Mark,
+        label: Option<&str>,
+        blocks: Option<&Squares>,
+    ) {
         let color = rgba(mark.color);
         let size = f64::from(mark.size);
         match &mark.shape {
-            Shape::Box { area } => {
-                ctx.set_paint(color);
-                ctx.set_stroke(Stroke::new(size));
-                ctx.stroke_path(&RoundedRect::from_rect(rect(*area), (size + 1.0).min(6.0)).to_path(0.1));
-            }
-            Shape::Arrow { from, to } => {
-                if let Some(path) = arrow(point(*from), point(*to), size) {
-                    ctx.set_paint(color);
-                    ctx.fill_path(&path);
+            Shape::Box { area } => marks::frame(ctx, style, rect(*area), size, color),
+            Shape::Arrow { .. } => {
+                if let Some(line) = mark.line(style) {
+                    marks::arrow(ctx, style, line, size, color);
                 }
             }
-            Shape::Sticker { at, label: kind } => self.sticker(ctx, point(*at), size, color, *kind, label),
-            Shape::Balloon { area, tip, text, line } => {
-                self.balloon(ctx, *area, tip.map(point), color, mark.size, (text, line.unwrap_or(MAX_LINE)));
+            Shape::Sticker { at, label: kind } => {
+                let at = point(*at);
+                let ink = marks::sticker(ctx, style, at, size, color, *kind == Label::Check);
+                if let Some(text) = label {
+                    // Two and three digits still fit the same circle.
+                    let scale = [0.58, 0.58, 0.5, 0.39][text.len().min(3)];
+                    let weight = if style == Style::Pen { 600.0 } else { 700.0 };
+                    let layout = self.fonts.lay_out(text, narrow(size * scale), weight, None);
+                    let middle = Vec2::new(f64::from(layout.width()), f64::from(layout.height())) / 2.0;
+                    self.text(ctx, &layout, at - middle, ink, 0.0);
+                }
+            }
+            Shape::Balloon { area, text, line, .. } => {
+                let ink = marks::balloon(ctx, style, rect(*area), mark.line(style), size, color);
+                let line = to_f32(line.unwrap_or(MAX_LINE));
+                let layout = self.fonts.lay_out(text, to_f32(mark.size), BALLOON_WEIGHT, Some(line));
+                let start = point(area.top_left()) + Vec2::new(f64::from(PADDING), f64::from(PADDING));
+                // White round the words, where the pen leaves out the box.
+                let halo = if style == Style::Pen { (size / 4.0).min(6.0) } else { 0.0 };
+                self.text(ctx, &layout, start, ink, halo);
             }
             Shape::Highlight { area } => {
                 ctx.set_blend_mode(BlendMode::new(Mix::Multiply, Compose::SrcOver));
@@ -266,84 +287,35 @@ impl Painter {
         }
     }
 
-    fn sticker(
-        &mut self,
-        ctx: &mut RenderContext,
-        at: kurbo::Point,
-        size: f64,
-        color: Rgba,
-        kind: Label,
-        text: Option<&str>,
-    ) {
-        let radius = size / 2.0;
-        let ring = radius + (size / 14.0).max(1.5);
-        let disc = |radius: f64| Circle::new(at, radius).to_path(0.1);
-        ctx.set_paint(Rgba::from_rgba8(0, 0, 0, 0x50));
-        let shadow = kurbo::Rect::from_center_size(at + Vec2::new(0.0, size / 14.0), (size, size));
-        ctx.fill_blurred_rounded_rect(&shadow, narrow(radius), narrow(size / 11.0));
-        ctx.set_paint(WHITE);
-        ctx.fill_path(&disc(ring));
-        ctx.set_paint(color);
-        ctx.fill_path(&disc(radius));
-        let ink = if is_light(color) { INK } else { WHITE };
-        if kind == Label::Check {
-            let mut tick = BezPath::new();
-            tick.move_to(at + Vec2::new(-0.21, 0.02) * size);
-            tick.line_to(at + Vec2::new(-0.06, 0.17) * size);
-            tick.line_to(at + Vec2::new(0.22, -0.15) * size);
-            ctx.set_paint(ink);
-            ctx.set_stroke(Stroke::new(size * 0.11).with_caps(Cap::Round).with_join(Join::Round));
-            ctx.stroke_path(&tick);
-        } else if let Some(text) = text {
-            // Two and three digits still fit the same circle.
-            let scale = [0.6, 0.6, 0.52, 0.4][text.len().min(3)];
-            let layout = self.fonts.lay_out(text, narrow(size * scale), STICKER_WEIGHT, None);
-            let middle = Vec2::new(f64::from(layout.width()), f64::from(layout.height())) / 2.0;
-            self.text(ctx, &layout, at - middle, ink);
-        }
-    }
-
-    fn balloon(
-        &mut self,
-        ctx: &mut RenderContext,
-        area: Rect,
-        tip: Option<kurbo::Point>,
-        color: Rgba,
-        size: i32,
-        (text, line): (&str, i32),
-    ) {
-        let body = rect(area);
-        let radius = 8.0_f64.min(body.height() / 2.0);
-        ctx.set_paint(Rgba::from_rgba8(0, 0, 0, 0x48));
-        ctx.fill_blurred_rounded_rect(&(body + Vec2::new(0.0, 3.0)), narrow(radius), 4.0);
-        let outline = outline(body, radius, tip.filter(|t| !body.contains(*t)));
-        ctx.set_paint(CREAM);
-        ctx.fill_path(&outline);
-        ctx.set_paint(color);
-        ctx.set_stroke(Stroke::new((f64::from(size) / 10.0).max(2.0)).with_join(Join::Round));
-        ctx.stroke_path(&outline);
-        let layout = self.fonts.lay_out(text, to_f32(size), BALLOON_WEIGHT, Some(to_f32(line)));
-        self.text(ctx, &layout, point(area.top_left()) + Vec2::new(f64::from(PADDING), f64::from(PADDING)), INK);
-    }
-
-    fn text(&mut self, ctx: &mut RenderContext, layout: &parley::Layout<Brush>, at: kurbo::Point, color: Rgba) {
+    /// Draw a text, with a white line of width `halo` round every letter.
+    fn text(&mut self, ctx: &mut RenderContext, layout: &Layout<Brush>, at: kurbo::Point, color: Rgba, halo: f64) {
         let base = *ctx.transform();
         ctx.set_transform(base * Affine::translate(at.to_vec2()));
+        if halo > 0.0 {
+            // All of it first, so that it covers no letter beside it.
+            ctx.set_paint(WHITE);
+            ctx.set_stroke(Stroke::new(halo).with_caps(Cap::Round).with_join(Join::Round));
+            self.glyphs(ctx, layout, true);
+        }
         ctx.set_paint(color);
+        self.glyphs(ctx, layout, false);
+        ctx.set_transform(base);
+    }
+
+    fn glyphs(&mut self, ctx: &mut RenderContext, layout: &Layout<Brush>, outlined: bool) {
         for item in layout.lines().flat_map(|line| line.items()) {
             let parley::PositionedLayoutItem::GlyphRun(glyphs) = item else { continue };
             let run = glyphs.run();
             let coords: Vec<i16> = run.normalized_coords().iter().map(|c| c.to_bits()).collect();
             let placed = glyphs.positioned_glyphs().map(|g| Glyph { id: g.id, x: g.x, y: g.y });
-            // A glyph that cannot be drawn leaves a gap; the rest still shows.
-            let _ = ctx
+            let letters = ctx
                 .glyph_run(&mut self.resources, run.font())
                 .font_size(run.font_size())
                 .normalized_coords(&coords)
-                .hint(false)
-                .fill_glyphs(placed);
+                .hint(false);
+            // A glyph that cannot be drawn leaves a gap; the rest still shows.
+            let _ = if outlined { letters.stroke_glyphs(placed) } else { letters.fill_glyphs(placed) };
         }
-        ctx.set_transform(base);
     }
 
     /// The squares for the pixelated or blurred black-out at `index`, if it is
@@ -438,7 +410,7 @@ pub fn changes(old: &Document, new: &Document) -> Vec<Rect> {
     let (old_labels, new_labels) = (old.labels(), new.labels());
     for i in 0..old.marks.len().max(new.marks.len()) {
         let (a, b) = (old.marks.get(i), new.marks.get(i));
-        if a != b || old_labels.get(i) != new_labels.get(i) {
+        if a != b || old_labels.get(i) != new_labels.get(i) || old.style != new.style {
             compare(a.map(Mark::bounds), b.map(Mark::bounds));
         }
     }
@@ -485,18 +457,12 @@ fn halved(from: &Pixmap) -> Pixmap {
     out
 }
 
-fn rgba(color: Color) -> Rgba {
+pub fn rgba(color: Color) -> Rgba {
     let [b, g, r, _] = color.0.to_le_bytes();
     Rgba::from_rgb8(r, g, b)
 }
 
-/// Whether dark text reads better on it than white.
-fn is_light(color: Rgba) -> bool {
-    let [r, g, b, _] = color.components;
-    0.299 * r + 0.587 * g + 0.114 * b > 0.65
-}
-
-fn point(p: Point) -> kurbo::Point {
+pub fn point(p: Point) -> kurbo::Point {
     kurbo::Point::new(f64::from(p.x), f64::from(p.y))
 }
 
@@ -508,63 +474,6 @@ fn rect(r: Rect) -> kurbo::Rect {
 #[expect(clippy::cast_possible_truncation, reason = "see above")]
 const fn narrow(v: f64) -> f32 {
     v as f32
-}
-
-/// An arrow that widens towards its head. `None` when it has no length.
-fn arrow(from: kurbo::Point, to: kurbo::Point, width: f64) -> Option<BezPath> {
-    let length = (to - from).hypot();
-    if length < 1.0 {
-        return None;
-    }
-    let width = width.min(length / 4.5); // a short arrow keeps some shaft
-    let along = (to - from) / length;
-    let across = Vec2::new(-along.y, along.x);
-    let neck = to - along * width * 3.6;
-    let barb = neck - along * width * 0.4;
-    let mut path = BezPath::new();
-    path.move_to(from + across * width * 0.22);
-    path.line_to(neck + across * width * 0.5);
-    path.line_to(barb + across * width * 1.9);
-    path.line_to(to);
-    path.line_to(barb - across * width * 1.9);
-    path.line_to(neck - across * width * 0.5);
-    path.line_to(from - across * width * 0.22);
-    path.close_path();
-    Some(path)
-}
-
-/// A rounded rectangle, with a pointer to `tip` if there is one, as a single
-/// outline.
-fn outline(r: kurbo::Rect, radius: f64, tip: Option<kurbo::Point>) -> BezPath {
-    let Some(tip) = tip else { return RoundedRect::from_rect(r, radius).to_path(0.1) };
-    // The pointer leaves the side the tip is furthest beyond.
-    let beyond = [r.y0 - tip.y, tip.x - r.x1, tip.y - r.y1, r.x0 - tip.x];
-    let side = (0..4).max_by(|a, b| beyond[*a].total_cmp(&beyond[*b])).unwrap_or(0);
-    // Walk round the four sides clockwise, starting after the top-left corner.
-    let corners = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(kurbo::Point::from);
-    let directions = [Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0), Vec2::new(-1.0, 0.0), Vec2::new(0.0, -1.0)];
-    let bend = radius * 0.5523;
-    let mut path = BezPath::new();
-    path.move_to(corners[0] + directions[0] * radius);
-    for i in 0..4 {
-        let (start, along) = (corners[i], directions[i]);
-        let (end, next) = (corners[(i + 1) % 4], directions[(i + 1) % 4]);
-        if i == side {
-            let length = (end - start).hypot();
-            let room = length - 2.0 * radius;
-            let half = (room / 2.0).clamp(0.0, 11.0);
-            // From near the tip, but leaning towards the middle.
-            let wanted = (tip - start).dot(along) * 0.45 + length / 2.0 * 0.55;
-            let foot = wanted.clamp(radius + half, length - radius - half);
-            path.line_to(start + along * (foot - half));
-            path.line_to(tip);
-            path.line_to(start + along * (foot + half));
-        }
-        path.line_to(end - along * radius);
-        path.curve_to(end - along * (radius - bend), end + next * (radius - bend), end + next * radius);
-    }
-    path.close_path();
-    path
 }
 
 /// The two torn edges of a cut-out's seam.
@@ -596,7 +505,9 @@ fn tear(area: Rect, axis: Axis) -> [BezPath; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use capta_core::edit::{Editor, Look, Looks, Pointer, RED, YELLOW};
+    use capta_core::edit::{Bend, Editor, Item, Look, Looks, Pointer, RED, YELLOW};
+
+    const STYLES: [Style; 2] = [Style::Pen, Style::Solid];
 
     /// Every pixel different from its neighbours, so a shift would show.
     fn noise(width: i32, height: i32) -> Image {
@@ -623,7 +534,7 @@ mod tests {
 
     fn document(pictures: Vec<Picture>, marks: Vec<Mark>) -> Document {
         let canvas = pictures[0].clip;
-        Document { canvas, pictures, marks, first_number: 1, border: false }
+        Document { canvas, pictures, marks, ..Document::new() }
     }
 
     fn mark(shape: Shape, Look { color, size }: Look) -> Mark {
@@ -667,17 +578,27 @@ mod tests {
                 *p = 0xFF12_3456;
             }
         }
-        // Under other marks, with a picture half trimmed, and pasted again.
+        // Among other marks, some of which let through what is under them.
+        let looks = Looks::default();
+        let note = Shape::Balloon {
+            area: Rect::new(60, 50, 150, 90),
+            tip: Some(Point::new(45, 130)),
+            text: "확인".into(),
+            line: None,
+        };
         let marks = vec![
-            mark(Shape::Highlight { area: Rect::new(20, 30, 100, 60) }, Looks::default().highlight),
+            mark(Shape::Highlight { area: Rect::new(20, 30, 100, 60) }, looks.highlight),
             mark(Shape::Redact { area, cover: Cover::Black }, Look { color: RED, size: 0 }),
-            mark(Shape::Sticker { at: Point::new(100, 70), label: Label::Number }, Looks::default().sticker),
+            mark(Shape::Sticker { at: Point::new(100, 70), label: Label::Number }, looks.sticker),
+            mark(note, looks.balloon),
         ];
-        let doc = document(vec![picture(0, Rect::new(0, 0, 200, 150))], marks);
-        let first = painter(&[(0, &image)]).flatten(&doc, doc.canvas).expect("an image");
-        let second = painter(&[(0, &other)]).flatten(&doc, doc.canvas).expect("an image");
-        assert_eq!(first, second);
-        assert_eq!(pixel(&first, 40, 90), 0xFF00_0000);
+        for style in STYLES {
+            let doc = Document { style, ..document(vec![picture(0, Rect::new(0, 0, 200, 150))], marks.clone()) };
+            let first = painter(&[(0, &image)]).flatten(&doc, doc.canvas).expect("an image");
+            let second = painter(&[(0, &other)]).flatten(&doc, doc.canvas).expect("an image");
+            assert_eq!(first, second, "{style:?}");
+            assert_eq!(pixel(&first, 155, 45), 0xFF00_0000);
+        }
     }
 
     #[test]
@@ -719,18 +640,21 @@ mod tests {
             mark(Shape::Redact { area: Rect::new(30, 100, 110, 140), cover: Cover::Pixelate }, looks.highlight),
             mark(Shape::Redact { area: Rect::new(95, 10, 165, 80), cover: Cover::Blur }, looks.highlight),
             mark(Shape::Box { area: Rect::new(20, 20, 200, 120) }, looks.outline),
-            mark(Shape::Arrow { from: Point::new(10, 170), to: Point::new(190, 50) }, looks.arrow),
+            mark(Shape::Arrow { from: Point::new(10, 170), to: Point::new(190, 50), bend: Bend::Left }, looks.arrow),
             mark(Shape::Sticker { at: Point::new(100, 100), label: Label::Number }, looks.sticker),
             mark(text, looks.balloon),
         ];
         let doc = Document { border: true, ..document(vec![picture(0, Rect::new(0, 0, 260, 180))], marks) };
-        let whole = p.flatten(&doc, doc.canvas).expect("an image");
-        for piece in sheets(doc.canvas, 100) {
-            let near = p.flatten(&doc, piece).expect("an image");
-            let same = whole.crop(Point::default(), piece).expect("an image");
-            // Curves may round differently by one step in 255.
-            let worst = near.pixels().iter().zip(same.pixels()).map(|(a, b)| difference(*a, *b)).max();
-            assert!(worst <= Some(1), "{piece:?} differs by {worst:?}");
+        for style in STYLES {
+            let doc = Document { style, ..doc.clone() };
+            let whole = p.flatten(&doc, doc.canvas).expect("an image");
+            for piece in sheets(doc.canvas, 100) {
+                let near = p.flatten(&doc, piece).expect("an image");
+                let same = whole.crop(Point::default(), piece).expect("an image");
+                // Curves may round differently by one step in 255.
+                let worst = near.pixels().iter().zip(same.pixels()).map(|(a, b)| difference(*a, *b)).max();
+                assert!(worst <= Some(1), "{style:?}: {piece:?} differs by {worst:?}");
+            }
         }
     }
 
@@ -743,7 +667,8 @@ mod tests {
     /// bounds.
     #[test]
     fn marks_draw_only_inside_their_bounds() {
-        let image = Image::from_pixels(400, 400, vec![0xFFFF_FFFF; 160_000]).expect("sizes match");
+        // Grey, or their white edges would not show.
+        let image = Image::from_pixels(400, 400, vec![0xFF80_8080; 160_000]).expect("sizes match");
         let mut p = painter(&[(0, &image)]);
         let plain = document(vec![picture(0, Rect::new(0, 0, 400, 400))], Vec::new());
         let blank = p.flatten(&plain, plain.canvas).expect("an image");
@@ -752,7 +677,9 @@ mod tests {
             vec![(Shape::Highlight { area }, vec![0]), (Shape::Redact { area, cover: Cover::Blur }, vec![0])];
         shapes.push((Shape::Box { area }, vec![2, 3, 10, 20]));
         for to in [Point::new(250, 170), Point::new(200, 90), Point::new(155, 205)] {
-            shapes.push((Shape::Arrow { from: Point::new(150, 200), to }, vec![4, 6, 18]));
+            for bend in [Bend::Left, Bend::Right] {
+                shapes.push((Shape::Arrow { from: Point::new(150, 200), to, bend }, vec![4, 6, 18]));
+            }
         }
         for label in [Label::Number, Label::Letter, Label::Check] {
             shapes.push((Shape::Sticker { at: Point::new(200, 200), label }, vec![22, 28, 60]));
@@ -763,21 +690,27 @@ mod tests {
         for axis in [Axis::Rows, Axis::Columns] {
             shapes.push((Shape::Tear { area, axis }, vec![0]));
         }
-        for (shape, sizes) in shapes {
-            for size in sizes {
-                let doc = Document { marks: vec![Mark { shape: shape.clone(), color: RED, size }], ..plain.clone() };
-                let drawn = p.flatten(&doc, doc.canvas).expect("an image");
-                let bounds = doc.marks[0].bounds();
-                let mut inside = 0;
-                for (i, (a, b)) in (0..).zip(drawn.pixels().iter().zip(blank.pixels())) {
-                    if a != b {
-                        let at = Point::new(i % 400, i / 400);
-                        assert!(bounds.contains(at), "{shape:?} at size {size} draws at {at:?}, outside {bounds:?}");
-                        inside += 1;
-                    }
+        let all = shapes.iter().flat_map(|(shape, sizes)| sizes.iter().map(move |size| (shape, *size)));
+        for ((shape, size), style) in all.flat_map(|one| STYLES.map(|style| (one, style))) {
+            let marks = vec![Mark { shape: shape.clone(), color: RED, size }];
+            let doc = Document { marks, style, ..plain.clone() };
+            let drawn = p.flatten(&doc, doc.canvas).expect("an image");
+            let bounds = doc.marks[0].bounds();
+            let line = if matches!(shape, Shape::Box { .. }) { doc.marks[0].extent(style) } else { None };
+            let mut inside = 0;
+            for (i, (a, b)) in (0..).zip(drawn.pixels().iter().zip(blank.pixels())) {
+                if a != b {
+                    let at = Point::new(i % 400, i / 400);
+                    assert!(
+                        bounds.contains(at),
+                        "{style:?} {shape:?} of size {size} draws at {at:?}, not in {bounds:?}"
+                    );
+                    let red = (a >> 16 & 0xFF) > (a & 0xFF) + 8;
+                    assert!(!red || line.is_none_or(|l| l.contains(at)), "{style:?}, {size}: {at:?} not in {line:?}");
+                    inside += 1;
                 }
-                assert!(inside > 0 || matches!(shape, Shape::Redact { .. }), "{shape:?} draws nothing");
             }
+            assert!(inside > 0 || matches!(shape, Shape::Redact { .. }), "{shape:?} draws nothing");
         }
     }
 
@@ -801,6 +734,8 @@ mod tests {
         let covers = |p: Point| changed.iter().any(|r| r.contains(p));
         assert!(covers(Point::new(50, 150)) && covers(Point::new(50, 250)) && covers(Point::new(80, 390)));
         assert!(!covers(Point::new(50, 50)));
+        let changed = changes(&old, &Document { style: Style::Solid, ..old.clone() });
+        assert!(old.marks.iter().all(|m| changed.contains(&m.bounds())), "another style changes all of them");
     }
 
     #[test]
@@ -882,6 +817,26 @@ mod tests {
         let out = painter(&[(0, &image)]).flatten(&doc, doc.canvas).expect("an image");
         assert!(difference(pixel(&out, 0, 0), 0xFFFF_EB3B) <= 1, "{:x}", pixel(&out, 0, 0));
         assert_eq!(pixel(&out, 1, 0), 0xFF00_0000);
+    }
+
+    #[test]
+    fn a_box_can_be_taken_hold_of_wherever_its_line_shows_and_not_inside() {
+        let paper = Image::from_pixels(300, 200, vec![0xFFFF_FFFF; 60_000]).expect("sizes match");
+        let whole = Rect::new(0, 0, 300, 200);
+        for (style, size) in STYLES.into_iter().flat_map(|style| [2, 3, 6, 10].map(|size| (style, size))) {
+            let line = mark(Shape::Box { area: Rect::new(60, 50, 240, 150) }, Look { color: RED, size });
+            let doc = Document { style, ..document(vec![picture(0, whole)], vec![line]) };
+            let drawn = painter(&[(0, &paper)]).flatten(&doc, whole).expect("an image");
+            let editor = Editor::new(doc, Looks::default());
+            let places = (0..200).flat_map(|y| (0..300).map(move |x| Point::new(x, y)));
+            for at in places.filter(|at| difference(pixel(&drawn, at.x, at.y), 0xFFFF_FFFF) > 100) {
+                // One pixel is as near as a press has to be at eight times the size.
+                let hit = editor.hit(Pointer { at, reach: 1, shift: false });
+                assert_eq!(hit, Some(Item::Mark(0)), "{style:?}, {size} wide, at {at:?}");
+            }
+            let hit = editor.hit(Pointer { at: Point::new(60 + size + 4, 50 + size + 4), reach: 1, shift: false });
+            assert_eq!(hit, Some(Item::Picture(0)), "{style:?}, {size} wide");
+        }
     }
 
     #[test]

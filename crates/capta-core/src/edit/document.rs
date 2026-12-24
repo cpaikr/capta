@@ -10,6 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::line::{Bend, Line};
 use crate::geom::{Point, Rect};
 
 /// Space left between a pasted picture and what is already there.
@@ -69,6 +70,9 @@ pub enum Shape {
     Arrow {
         from: Point,
         to: Point,
+        /// Which way a pen bends it.
+        #[serde(default)]
+        bend: Bend,
     },
     Sticker {
         at: Point,
@@ -120,6 +124,27 @@ pub enum Axis {
     Columns,
 }
 
+/// How boxes, arrows, stickers and balloons are drawn. The other marks look the
+/// same in every style.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Style {
+    /// Lines as from a pen, and text without a box around it.
+    #[default]
+    Pen,
+    /// Filled shapes with a white edge, and text on white cards.
+    Solid,
+}
+
+impl Style {
+    /// How round the corners of a box are, if it is large enough for that.
+    pub const fn corner(self) -> f64 {
+        match self {
+            Style::Pen => 12.0,
+            Style::Solid => 6.0,
+        }
+    }
+}
+
 /// Something that can be selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
@@ -141,6 +166,12 @@ pub struct Document {
     pub first_number: i32,
     /// A thin line around the canvas.
     pub border: bool,
+    #[serde(default)]
+    pub style: Style,
+    /// A crop or cut-out left the canvas with more or less than its content,
+    /// such as half a mark. Another style must not make it follow again.
+    #[serde(default)]
+    pub cropped: bool,
 }
 
 impl Picture {
@@ -232,12 +263,46 @@ impl Mark {
         }
     }
 
-    /// Every pixel the mark may draw on, shadows included.
+    /// The line of an arrow, or from a balloon to what it points at.
+    pub fn line(&self, style: Style) -> Option<Line> {
+        match self.shape {
+            Shape::Arrow { from, to, bend } => {
+                Some(Line::arrow(from, to, if style == Style::Pen { bend } else { Bend::Straight }))
+            }
+            Shape::Balloon { area, tip, .. } => Line::leader(area, tip?, style),
+            _ => None,
+        }
+    }
+
+    /// How far the line of a box reaches past its area.
+    const fn rim(&self, style: Style) -> i32 {
+        match style {
+            // It goes round a little further out each time it turns.
+            Style::Pen => (self.size * 8 + 4) / 5,
+            Style::Solid => (self.size + 1) / 2,
+        }
+    }
+
+    /// Whether `at` is on the line of a box around `area`, or within `reach`
+    /// of it.
+    pub(super) fn is_on_line(&self, area: Rect, style: Style, at: Point, reach: i32) -> bool {
+        let corner = style.corner().min(f64::from(area.width().min(area.height())) / 2.0);
+        // How far out it is from where the round corners begin.
+        let out = |low: i32, high: i32, v: i32| {
+            (f64::from(v) - f64::from(low).midpoint(f64::from(high))).abs() - f64::from(high - low) / 2.0 + corner
+        };
+        let (x, y) = (out(area.left, area.right, at.x), out(area.top, area.bottom, at.y));
+        // And from the middle of the line, less than nothing on the inside.
+        let past = x.max(0.0).hypot(y.max(0.0)) + x.max(y).min(0.0) - corner;
+        (-f64::from(self.size / 2 + 1 + reach)..=f64::from(self.rim(style) + reach)).contains(&past)
+    }
+
+    /// Every pixel the mark may draw on in any style, shadows included.
     pub fn bounds(&self) -> Rect {
         match &self.shape {
-            Shape::Box { area } => area.inflate(self.size / 2 + 2),
-            Shape::Arrow { from, to } => span(*from, *to).inflate(self.size * 2 + 2),
-            Shape::Sticker { at, .. } => Rect::new(at.x, at.y, at.x, at.y).inflate(self.size * 3 / 4 + 8),
+            Shape::Box { area } => area.inflate(self.size * 2 + 3),
+            Shape::Arrow { from, to, bend } => Line::arrow(*from, *to, *bend).bounds().inflate(self.size * 2 + 2),
+            Shape::Sticker { at, .. } => span(*at, *at).inflate(self.size * 3 / 4 + 8),
             Shape::Balloon { area, tip, .. } => tip.map_or(*area, |t| area.union(&span(t, t))).inflate(18),
             Shape::Highlight { area } | Shape::Redact { area, .. } | Shape::Tear { area, .. } => *area,
         }
@@ -245,13 +310,50 @@ impl Mark {
 
     /// What must stay on the canvas for the mark to be readable, or `None`
     /// for marks that only colour what is under them.
-    fn extent(&self) -> Option<Rect> {
+    pub fn extent(&self, style: Style) -> Option<Rect> {
         match &self.shape {
-            Shape::Box { area } => Some(area.inflate(self.size / 2)),
-            Shape::Arrow { from, to } => Some(span(*from, *to).inflate(self.size)),
-            Shape::Sticker { at, .. } => Some(Rect::new(at.x, at.y, at.x, at.y).inflate(self.size / 2 + 2)),
+            Shape::Box { area } => Some(area.inflate(self.rim(style))),
+            Shape::Arrow { .. } => self.line(style).map(|line| line.bounds().inflate(self.size)),
+            Shape::Sticker { at, .. } => Some(span(*at, *at).inflate(self.size / 2 + 2)),
             Shape::Balloon { area, tip, .. } => Some(tip.map_or(*area, |t| area.union(&span(t, t))).inflate(1)),
             Shape::Highlight { .. } | Shape::Redact { .. } | Shape::Tear { .. } => None,
+        }
+    }
+
+    /// Move a side of a box that is at the edge of `canvas`, or up to `reach`
+    /// past it, in until its line shows. The canvas would grow for the line
+    /// otherwise. There is room for either style then, so changing it moves
+    /// nothing. A side that is still where it was `before` stays there.
+    pub(super) fn keep_on(&mut self, canvas: Rect, reach: i32, before: Option<Rect>) {
+        let rim = self.rim(Style::Pen).max(self.rim(Style::Solid));
+        let Shape::Box { area } = &mut self.shape else { return };
+        // Further out it is meant to be beside the image.
+        let reach = reach.max(SLACK);
+        let low = |v: i32, edge: i32, before| if before == Some(v) || v < edge - reach { v } else { v.max(edge + rim) };
+        let high =
+            |v: i32, edge: i32, before| if before == Some(v) || v > edge + reach { v } else { v.min(edge - rim) };
+        let inside = Rect::new(
+            low(area.left, canvas.left, before.map(|b| b.left)),
+            low(area.top, canvas.top, before.map(|b| b.top)),
+            high(area.right, canvas.right, before.map(|b| b.right)),
+            high(area.bottom, canvas.bottom, before.map(|b| b.bottom)),
+        );
+        // Each way on its own: where the box would lose most of its size there is
+        // no room for the line, and the canvas has to make some.
+        if 2 * inside.width() > area.width() {
+            (area.left, area.right) = (inside.left, inside.right);
+        }
+        if 2 * inside.height() > area.height() {
+            (area.top, area.bottom) = (inside.top, inside.bottom);
+        }
+    }
+
+    /// Bend an arrow the way that keeps it on `canvas`. Its ends may be
+    /// outside, but the bend alone never makes the canvas grow.
+    pub(super) fn bend_on(&mut self, canvas: Rect) {
+        let room = canvas.inflate(SLACK - self.size);
+        if let Shape::Arrow { from, to, bend } = &mut self.shape {
+            *bend = bend.within(*from, *to, room.union(&span(*from, *to)));
         }
     }
 
@@ -267,7 +369,7 @@ impl Mark {
     fn words(&self) -> Option<Rect> {
         match &self.shape {
             Shape::Balloon { area, .. } => Some(*area),
-            Shape::Sticker { .. } => self.extent(),
+            Shape::Sticker { .. } => self.extent(Style::Pen),
             _ => None,
         }
     }
@@ -275,7 +377,7 @@ impl Mark {
     pub fn shift(&mut self, dx: i32, dy: i32) {
         let point = |p: &mut Point| *p = Point::new(p.x + dx, p.y + dy);
         match &mut self.shape {
-            Shape::Arrow { from, to } => {
+            Shape::Arrow { from, to, .. } => {
                 point(from);
                 point(to);
             }
@@ -312,7 +414,7 @@ impl Mark {
                     *area = mapped(*area, from, to);
                 }
             }
-            Shape::Arrow { from: tail, to: head } => {
+            Shape::Arrow { from: tail, to: head, .. } => {
                 let (a, b) = ends(*tail, *head);
                 if a {
                     *tail = moved(*tail);
@@ -357,6 +459,18 @@ impl Document {
             marks: Vec::new(),
             first_number: 1,
             border: false,
+            style: Style::Pen,
+            cropped: false,
+        }
+    }
+
+    /// Draw the marks in another style, where they take a little more or less
+    /// room. Going back to the first one leads to the same document.
+    pub(super) fn set_style(&mut self, style: Style) {
+        let before = self.clone();
+        self.style = style;
+        if !self.cropped {
+            self.settle(&before, &[]);
         }
     }
 
@@ -379,11 +493,11 @@ impl Document {
     }
 
     /// The canvas that just holds the pictures, and the marks that stick out
-    /// of them. `None` without pictures.
-    fn content(&self) -> Option<Rect> {
+    /// of them in this style. `None` without pictures.
+    fn content(&self, style: Style) -> Option<Rect> {
         let pictures = self.pictures.iter().map(|p| p.clip).reduce(|a, b| a.union(&b))?;
         let mut all = pictures;
-        for extent in self.marks.iter().filter_map(Mark::extent) {
+        for extent in self.marks.iter().filter_map(|m| m.extent(style)) {
             all = all.union(&grown(pictures, extent));
         }
         Some(all)
@@ -392,27 +506,36 @@ impl Document {
     /// Whether the canvas just holds its content. If so it keeps doing that
     /// when things move; a cropped canvas only grows for what is changed.
     fn is_tight(&self) -> bool {
-        self.pictures.is_empty() || self.content() == Some(self.canvas)
+        self.pictures.is_empty() || self.content(self.style) == Some(self.canvas)
+    }
+
+    /// Note whether the canvas is cropped after a change. What only the other
+    /// style draws past the edge is no reason, the canvas can grow for that. But
+    /// if it was cut off `before`, it stays so.
+    fn note_crop(&mut self, before: &Document) {
+        let cuts = |style| self.content(style).is_some_and(|all| !self.canvas.encloses(&all));
+        self.cropped = !self.is_tight() || (before.cropped && (cuts(Style::Pen) || cuts(Style::Solid)));
     }
 
     /// Bring the canvas up to date after changing `items` of `before`.
     pub(super) fn settle(&mut self, before: &Document, items: &[Item]) {
         if before.is_tight() {
-            if let Some(content) = self.content() {
+            if let Some(content) = self.content(self.style) {
                 self.canvas = content;
             }
-            return;
+        } else {
+            self.canvas = before.canvas;
+            for item in items {
+                self.canvas = match *item {
+                    Item::Picture(i) => self.pictures.get(i).map_or(self.canvas, |p| self.canvas.union(&p.clip)),
+                    Item::Mark(i) => {
+                        let extent = self.marks.get(i).and_then(|m| m.extent(self.style));
+                        extent.map_or(self.canvas, |e| self.canvas.union(&grown(self.canvas, e)))
+                    }
+                };
+            }
         }
-        self.canvas = before.canvas;
-        for item in items {
-            self.canvas = match *item {
-                Item::Picture(i) => self.pictures.get(i).map_or(self.canvas, |p| self.canvas.union(&p.clip)),
-                Item::Mark(i) => {
-                    let extent = self.marks.get(i).and_then(Mark::extent);
-                    extent.map_or(self.canvas, |e| self.canvas.union(&grown(self.canvas, e)))
-                }
-            };
-        }
+        self.note_crop(before);
     }
 
     /// Add a picture of `width` by `height` below what is there, on top of the
@@ -593,6 +716,7 @@ impl Document {
             _ => m.bounds().intersect(&area).is_some(),
         });
         self.keep_hidden(&before, origins, &moves);
+        self.note_crop(&before);
     }
 
     /// Take out the rows or columns from `from` to `to` and close the gap,
@@ -643,6 +767,7 @@ impl Document {
             // Under the other marks, which may cross it.
             self.marks.insert(0, Mark { shape, color: Color(0x009E_9E9E), size: 0 });
         }
+        self.note_crop(&before);
     }
 
     /// Give every balloon the size its text needs. `measure` returns the size
@@ -814,7 +939,7 @@ impl Cut {
                 *area = self.rect(*area);
                 !gone && !area.is_empty()
             }
-            Shape::Arrow { from, to } => {
+            Shape::Arrow { from, to, .. } => {
                 let gone = inside(self.position(*from)) && inside(self.position(*to));
                 *from = self.point(*from);
                 *to = self.point(*to);
@@ -865,6 +990,10 @@ mod tests {
 
     fn redact(area: Rect) -> Mark {
         mark(Shape::Redact { area, cover: Cover::Black })
+    }
+
+    fn arrow(from: (i32, i32), to: (i32, i32), bend: Bend) -> Mark {
+        mark(Shape::Arrow { from: Point::new(from.0, from.1), to: Point::new(to.0, to.1), bend })
     }
 
     /// One 400 x 300 picture.
@@ -921,13 +1050,101 @@ mod tests {
     }
 
     #[test]
+    fn a_box_along_the_edge_moves_in_until_its_line_shows() {
+        let canvas = one().canvas;
+        for size in [2, 3, 10, 20] {
+            let mut m = Mark { shape: Shape::Box { area: Rect::new(-3, 1, 407, 150) }, color: RED, size };
+            m.keep_on(canvas, 6, None);
+            let [pen, solid] = [Style::Pen, Style::Solid].map(|style| m.extent(style).expect("a line"));
+            let line = pen.union(&solid);
+            assert_eq!((line.left, line.top, line.right), (0, 0, 400), "{size} wide, with room for either style");
+            assert_eq!(m.area().map(|a| a.bottom), Some(150), "this side is not near it");
+        }
+        // Further out it is meant to be there, and how far depends on the zoom.
+        let beside = Rect::new(-15, 100, 200, 130);
+        for (reach, left) in [(6, -15), (20, 5)] {
+            let mut m = Mark { shape: Shape::Box { area: beside }, color: RED, size: 3 };
+            m.keep_on(canvas, reach, None);
+            assert_eq!(m.area(), Some(Rect { left, ..beside }));
+        }
+        // Pulling one side leaves the others where they are.
+        let mut m = Mark { shape: Shape::Box { area: Rect::new(1, 2, 399, 90) }, color: RED, size: 3 };
+        m.keep_on(canvas, 6, Some(Rect::new(1, 2, 200, 90)));
+        assert_eq!(m.area(), Some(Rect::new(1, 2, 395, 90)));
+        // Where one would lose most of its size it stays as it was drawn.
+        let (corner, row) = (Rect::new(390, 290, 402, 302), Rect::new(0, 0, 400, 25));
+        for (size, area, kept) in [(3, corner, corner), (10, row, Rect { left: 16, right: 384, ..row })] {
+            let mut m = Mark { shape: Shape::Box { area }, color: RED, size };
+            m.keep_on(canvas, 6, None);
+            assert_eq!(m.area(), Some(kept));
+        }
+    }
+
+    #[test]
+    fn the_canvas_holds_an_arrow_as_its_style_draws_it() {
+        // Moved up there, where it was not drawn.
+        let mut d = one();
+        d.marks = vec![arrow((50, 8), (350, 8), Bend::Left)];
+        let plain = d.clone();
+        d.settle(&one(), &[Item::Mark(0)]);
+        assert_eq!(d.canvas, Rect::new(0, -34, 400, 300), "the bend shows");
+        d.set_style(Style::Solid);
+        assert_eq!(d.canvas, plain.canvas, "and takes no room where it is straight");
+        d.set_style(Style::Pen);
+        assert_eq!(d.canvas, Rect::new(0, -34, 400, 300));
+    }
+
+    #[test]
+    fn a_crop_through_a_mark_stays_whatever_the_style() {
+        let area = Rect::new(0, 90, 400, 300);
+        let mut d = one();
+        // The pen's bow is cut off, and the solid line is all there.
+        d.marks = vec![arrow((50, 100), (350, 100), Bend::Left), arrow((50, 280), (350, 280), Bend::Right)];
+        d.settle(&one(), &[Item::Mark(1)]);
+        assert!(d.canvas.bottom > 300);
+        let whole = d.clone();
+        d.crop(area);
+        let cropped = d.clone();
+        for style in [Style::Solid, Style::Pen] {
+            d.set_style(style);
+            assert_eq!((d.canvas, d.style), (area, style));
+        }
+        assert_eq!(d, cropped);
+        // Also when the canvas held all of it again for a moment.
+        d.marks.extend([sticker(200, 50, Label::Number), sticker(200, 350, Label::Number)]);
+        d.settle(&cropped, &[Item::Mark(2), Item::Mark(3)]);
+        assert!(!d.cropped);
+        d.marks.truncate(2);
+        d.settle(&cropped, &[]);
+        assert_eq!(d, cropped);
+        // Without that mark there is nothing left to remember.
+        d.marks.remove(0);
+        d.marks.remove(0);
+        d.settle(&cropped, &[]);
+        assert_eq!((d.canvas, d.cropped), (area, false));
+        // Where a crop took nothing of the solid lines, there still is room to
+        // make for the bows: of one that was over the edge before, and of one
+        // that only would have been cut off.
+        for area in [Rect::new(20, 20, 400, 300), area] {
+            let mut d = whole.clone();
+            d.set_style(Style::Solid);
+            d.crop(area);
+            let solid = d.clone();
+            d.set_style(Style::Pen);
+            assert!(d.canvas.bottom > 300 && d.canvas.top < 70, "{:?}", d.canvas);
+            d.set_style(Style::Solid);
+            assert_eq!(d, solid);
+        }
+    }
+
+    #[test]
     fn a_moved_picture_takes_its_marks_and_the_canvas_follows() {
         let mut d = one();
         d.add_picture(ImageId(1), 200, 100); // 0, 316 to 200, 416
         d.marks = vec![
             sticker(50, 50, Label::Number),
             redact(Rect::new(20, 330, 60, 350)),
-            mark(Shape::Arrow { from: Point::new(300, 200), to: Point::new(100, 360) }),
+            arrow((300, 200), (100, 360), Bend::Right),
         ];
         let before = d.clone();
         d.fit_picture(1, Rect::new(400, 0, 600, 100));
@@ -935,11 +1152,7 @@ mod tests {
         assert_eq!(d.canvas, Rect::new(0, 0, 600, 300), "no empty space left below");
         assert_eq!(d.marks[0], before.marks[0]);
         assert_eq!(d.marks[1], redact(Rect::new(420, 14, 460, 34)));
-        assert_eq!(
-            d.marks[2],
-            mark(Shape::Arrow { from: Point::new(300, 200), to: Point::new(500, 44) }),
-            "each end stays on its own picture"
-        );
+        assert_eq!(d.marks[2], arrow((300, 200), (500, 44), Bend::Right), "each end stays on its own picture");
     }
 
     #[test]
@@ -1033,7 +1246,7 @@ mod tests {
             sticker(20, 150, Label::Number),
             sticker(20, 250, Label::Number),
             redact(Rect::new(0, 90, 400, 220)),
-            mark(Shape::Arrow { from: Point::new(10, 20), to: Point::new(10, 280) }),
+            arrow((10, 20), (10, 280), Bend::Straight),
         ];
         d.cut_out(Axis::Rows, 100, 200, true);
         assert_eq!(d.canvas, Rect::new(0, 0, 400, 214));
@@ -1052,7 +1265,7 @@ mod tests {
                 sticker(20, 50, Label::Number),
                 sticker(20, 164, Label::Number),
                 redact(Rect::new(0, 90, 400, 134)),
-                mark(Shape::Arrow { from: Point::new(10, 20), to: Point::new(10, 194) }),
+                arrow((10, 20), (10, 194), Bend::Straight),
             ]
         );
     }
@@ -1291,6 +1504,7 @@ mod tests {
     #[test]
     fn a_document_survives_being_stored() {
         let mut d = one();
+        d.style = Style::Solid;
         d.marks = vec![
             sticker(-3, 5, Label::Letter),
             mark(Shape::Balloon {
@@ -1299,8 +1513,16 @@ mod tests {
                 text: "확인 \"필요\"\n둘째 줄".into(),
                 line: Some(80),
             }),
+            arrow((1, 2), (30, 40), Bend::Left),
         ];
+        let read = |stored: &str| serde_json::from_str::<Document>(stored).expect("reads back");
         let stored = serde_json::to_string(&d).expect("serialises");
-        assert_eq!(serde_json::from_str::<Document>(&stored).expect("reads back"), d);
+        assert_eq!(read(&stored), d);
+        // From before there were styles.
+        let older = stored.replace(r#","style":"Solid""#, "").replace(r#","bend":"Left""#, "");
+        d.style = Style::Pen;
+        d.marks[2] = arrow((1, 2), (30, 40), Bend::Straight);
+        assert!(older.len() < stored.len() - 25);
+        assert_eq!(read(&older), d);
     }
 }
