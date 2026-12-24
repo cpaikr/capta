@@ -251,6 +251,8 @@ struct Step {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tag {
     Nudge(Item),
+    /// Of the mark at this index.
+    Size(usize),
     FirstNumber,
 }
 
@@ -537,8 +539,9 @@ impl Editor {
     fn reshaped(&mut self, index: usize, before: &Document, p: Pointer) {
         let mark = &mut self.doc.marks[index];
         if !p.shift {
-            mark.keep_on(before.canvas, p.reach, before.marks.get(index).and_then(Mark::area));
-            mark.bend_on(before.canvas);
+            let canvas = before.canvas_without(index);
+            mark.keep_on(canvas, p.reach, before.marks.get(index).and_then(Mark::area));
+            mark.bend_on(canvas);
         } else if let Shape::Arrow { bend, .. } = &mut mark.shape {
             *bend = Bend::Straight;
         }
@@ -946,16 +949,31 @@ impl Editor {
         }
     }
 
+    /// Sizes tried in a row are one step, and each starts from what was there
+    /// before the first. A box at the edge moves in for a wide line, and would
+    /// otherwise stay there when a thin one is chosen again.
     pub fn set_size(&mut self, size: i32) {
         let subject = self.subject();
-        if let Some(look) = self.looks.of_mut(subject) {
-            look.size = size;
-            let canvas = self.doc.canvas;
-            self.restyle(|m| {
-                m.size = size;
-                m.keep_on(canvas, 0, None);
-            });
+        let Some(look) = self.looks.of_mut(subject) else { return };
+        look.size = size;
+        if self.writing.is_some() {
+            return self.restyle(|m| m.size = size);
         }
+        let Some(Item::Mark(i)) = self.settled() else { return };
+        let tag = Some(Tag::Size(i));
+        if let Some(first) = self.undo.pop_if(|step| step.tag == tag) {
+            self.doc = first.before;
+            self.redo.clear();
+        }
+        self.change(tag, |doc| {
+            let (before, canvas) = (doc.clone(), doc.canvas_without(i));
+            let mark = &mut doc.marks[i];
+            if mark.size != size {
+                mark.size = size;
+                mark.keep_on(canvas, 0, None);
+                doc.settle(&before, &[Item::Mark(i)]);
+            }
+        });
     }
 
     pub fn set_label(&mut self, new: Label) {
@@ -1273,7 +1291,7 @@ mod tests {
         drag(&mut e, at(200, 295), shift(200, 299));
         assert_eq!(*last(&e), Shape::Box { area: Rect::new(5, 100, 395, 299) }, "exactly there, with Shift");
         // A wider line, in either style, finds its room inside as well.
-        for (size, area) in [(10, Rect::new(16, 100, 384, 284)), (2, Rect::new(16, 100, 384, 284))] {
+        for (size, area) in [(10, Rect::new(16, 100, 384, 284)), (2, Rect::new(5, 100, 395, 296))] {
             e.set_size(size);
             assert_eq!((last(&e), e.doc().canvas), (&Shape::Box { area }, canvas), "{size} wide");
             e.set_style(Style::Solid);
@@ -1285,6 +1303,42 @@ mod tests {
         drag(&mut e, at(0, 0), at(400, 25));
         assert_eq!(*last(&e), Shape::Box { area: Rect::new(16, 0, 384, 25) });
         assert_eq!(e.doc().canvas, Rect { top: -24, ..canvas });
+    }
+
+    #[test]
+    fn sizes_tried_in_a_row_are_one_step_and_leave_a_box_where_it_was() {
+        // Along the edge, exactly on it, and beside the image.
+        for (from, to) in [(at(0, 0), at(400, 60)), (at(0, 0), shift(200, 200)), (at(-40, 100), at(200, 140))] {
+            let mut e = editor();
+            e.set_tool(Tool::Box);
+            drag(&mut e, from, to);
+            let drawn = e.doc().clone();
+            for size in [10, 6, 10, 3] {
+                e.set_size(size);
+            }
+            assert_eq!(*e.doc(), drawn);
+            e.set_size(10);
+            e.set_size(6);
+            assert_eq!(e.selected_mark().map(|m| m.size), Some(6));
+            e.undo();
+            assert_eq!(*e.doc(), drawn);
+            e.undo();
+            assert!(e.doc().marks.is_empty(), "nothing in between, not even back at the first size");
+        }
+    }
+
+    #[test]
+    fn the_room_a_box_makes_for_itself_is_no_edge_to_keep_it_on() {
+        let mut e = editor();
+        e.set_tool(Tool::Box);
+        drag(&mut e, at(-40, 100), at(200, 140));
+        let beside = Rect::new(-40, 100, 200, 140);
+        for size in [10, 3] {
+            e.set_size(size);
+            assert_eq!(*last(&e), Shape::Box { area: beside }, "{size} wide");
+        }
+        drag(&mut e, at(-40, 120), at(-50, 120));
+        assert_eq!(*last(&e), Shape::Box { area: Rect { left: -50, ..beside } });
     }
 
     #[test]

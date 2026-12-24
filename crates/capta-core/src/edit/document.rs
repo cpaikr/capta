@@ -538,6 +538,17 @@ impl Document {
         self.note_crop(before);
     }
 
+    /// The canvas as it would be without the mark at `index`. The room that a
+    /// mark makes for itself is no edge to keep it on.
+    pub(super) fn canvas_without(&self, index: usize) -> Rect {
+        let mut rest = self.clone();
+        if index < rest.marks.len() {
+            rest.marks.remove(index);
+            rest.settle(self, &[]);
+        }
+        rest.canvas
+    }
+
     /// Add a picture of `width` by `height` below what is there, on top of the
     /// other pictures. Returns its place in the list.
     pub fn add_picture(&mut self, image: ImageId, width: i32, height: i32) -> usize {
