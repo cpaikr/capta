@@ -925,9 +925,10 @@ impl Editor {
 
     /// Change the selected mark, and what the tool draws next.
     fn restyle(&mut self, edit: impl Fn(&mut Mark)) {
-        if let Some(i) = self.writing() {
+        if let Some(w) = &self.writing {
             // Part of the same step as the typing.
-            edit(&mut self.doc.marks[i]);
+            edit(&mut self.doc.marks[w.mark]);
+            self.doc.settle(&w.before, &[Item::Mark(w.mark)]);
         } else if let Some(Item::Mark(i)) = self.settled() {
             self.change(None, |doc| {
                 let before = doc.clone();
@@ -1653,6 +1654,24 @@ mod tests {
         // A drag from the text to elsewhere still draws.
         drag(&mut e, at(300, 200), at(200, 250));
         assert_eq!((e.writing(), e.doc().marks.len()), (Some(1), 2));
+    }
+
+    #[test]
+    fn a_pointer_added_while_typing_shows_at_once() {
+        let mut e = editor();
+        let canvas = e.doc().canvas;
+        e.set_tool(Tool::Balloon);
+        click(&mut e, 100, 270);
+        e.write("a");
+        e.fit_balloons(measure);
+        assert_eq!(e.doc().canvas, canvas);
+        for (on, holds_it) in [(true, true), (false, false)] {
+            e.set_pointer(on);
+            e.fit_balloons(measure);
+            assert_eq!(e.doc().canvas.bottom > canvas.bottom, holds_it, "{:?}", e.doc());
+        }
+        e.cancel();
+        assert_eq!(e.doc().canvas, canvas);
     }
 
     #[test]
