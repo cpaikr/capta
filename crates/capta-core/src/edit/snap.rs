@@ -51,21 +51,18 @@ impl Snap {
         best
     }
 
-    /// How far to move `r` so its edges line up, with guides to show it.
-    pub fn rect(&self, r: Rect) -> ((i32, i32), Vec<Guide>) {
+    /// `r` moved so its edges line up, with guides to show it.
+    pub fn rect(&self, r: Rect) -> (Rect, Vec<Guide>) {
         let x = Snap::nearest(&self.x, [r.left, r.right], self.reach);
         let y = Snap::nearest(&self.y, [r.top, r.bottom], self.reach);
-        let (dx, dy) = (x.map_or(0, |(by, _)| by), y.map_or(0, |(by, _)| by));
-        let r = r.offset(dx, dy);
-        ((dx, dy), guides(x.map(|(_, l)| l), y.map(|(_, l)| l), r))
+        let r = r.offset(x.map_or(0, |(by, _)| by), y.map_or(0, |(by, _)| by));
+        (r, guides(x.map(|(_, l)| l), y.map(|(_, l)| l), r))
     }
 
     /// Move a single corner or side onto a line.
     pub fn point(&self, p: Point) -> (Point, Vec<Guide>) {
-        let x = Snap::nearest(&self.x, [p.x, p.x], self.reach);
-        let y = Snap::nearest(&self.y, [p.y, p.y], self.reach);
-        let p = Point::new(p.x + x.map_or(0, |(by, _)| by), p.y + y.map_or(0, |(by, _)| by));
-        (p, guides(x.map(|(_, l)| l), y.map(|(_, l)| l), Rect::at(p, 0, 0)))
+        let (r, guides) = self.rect(Rect::at(p, 0, 0));
+        (r.top_left(), guides)
     }
 
     /// Line `p` up with the nearest of `others`, across or down.
@@ -94,8 +91,8 @@ mod tests {
     #[test]
     fn a_picture_snaps_to_edges_and_to_the_usual_gap() {
         let snap = Snap::new(&[Rect::new(0, 0, 400, 300)], 6);
-        let (by, guides) = snap.rect(Rect::new(404, -3, 500, 90));
-        assert_eq!(by, (-4, 3), "its left side to the other's right, and the tops together");
+        let (moved, guides) = snap.rect(Rect::new(404, -3, 500, 90));
+        assert_eq!(moved, Rect::new(400, 0, 496, 93), "its left side to the other's right, and the tops together");
         assert_eq!(
             guides,
             [
@@ -103,8 +100,8 @@ mod tests {
                 Guide { from: Point::new(0, 0), to: Point::new(496, 0) }
             ]
         );
-        assert_eq!(snap.rect(Rect::new(412, 50, 500, 90)).0, (4, 0), "16 px apart, as pasted");
-        assert_eq!(snap.rect(Rect::new(408, 50, 500, 90)).0, (0, 0), "neither is close");
+        assert_eq!(snap.rect(Rect::new(412, 50, 500, 90)).0, Rect::new(416, 50, 504, 90), "16 px apart, as pasted");
+        assert_eq!(snap.rect(Rect::new(408, 50, 500, 90)).0, Rect::new(408, 50, 500, 90), "neither is close");
     }
 
     #[test]

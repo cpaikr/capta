@@ -97,15 +97,8 @@ impl Default for Looks {
 }
 
 impl Looks {
-    pub const fn of(&self, tool: Tool) -> Option<Look> {
-        match tool {
-            Tool::Box => Some(self.outline),
-            Tool::Arrow => Some(self.arrow),
-            Tool::Balloon => Some(self.balloon),
-            Tool::Sticker => Some(self.sticker),
-            Tool::Highlight => Some(self.highlight),
-            _ => None,
-        }
+    pub fn of(mut self, tool: Tool) -> Option<Look> {
+        self.of_mut(tool).copied()
     }
 
     fn of_mut(&mut self, tool: Tool) -> Option<&mut Look> {
@@ -386,24 +379,10 @@ impl Editor {
         {
             return Drag::Grip(item, grip);
         }
-        let hit = self.hit(p);
-        // With a drawing tool a press draws, except on the mark just drawn,
-        // which moves. Stickers and balloons never pile up on their own kind.
-        let grabs = match hit {
-            Some(Item::Mark(i)) => {
-                let same = tool_of(&self.doc.marks[i]) == self.tool;
-                self.selected == hit || (same && matches!(self.tool, Tool::Sticker | Tool::Balloon))
-            }
-            Some(Item::Picture(_)) | None => false,
-        };
-        if grabs || self.tool == Tool::Select {
-            self.selected = hit;
-            return match hit {
-                // A picture on its own has nowhere to go.
-                Some(Item::Picture(_)) if self.doc.pictures.len() < 2 => Drag::Nothing,
-                Some(item) => Drag::Move(item),
-                None => Drag::Nothing,
-            };
+        let grabbed = self.would_grab(p);
+        if grabbed.is_some() || self.tool == Tool::Select {
+            self.selected = self.hit(p);
+            return grabbed.map_or(Drag::Nothing, Drag::Move);
         }
         self.draw(p.at)
     }
@@ -480,10 +459,7 @@ impl Editor {
                 self.doc = g.before.clone();
                 let mut to = g.before.pictures[index].clip.offset(dx, dy);
                 if !p.shift {
-                    let snap = Snap::new(&other_pictures(&g.before, index), p.reach);
-                    let ((sx, sy), guides) = snap.rect(to);
-                    to = to.offset(sx, sy);
-                    self.guides = guides;
+                    (to, self.guides) = Snap::new(&other_pictures(&g.before, index), p.reach).rect(to);
                 }
                 self.doc.fit_picture(index, to);
                 self.doc.settle(&g.before, &[Item::Picture(index)]);
@@ -604,10 +580,7 @@ impl Editor {
                 // A click beside the choice drops it. One on it changes nothing.
                 let stays = g.moved || g.drag != Drag::Area;
                 let chosen = self.area.filter(|a| stays && a.width() >= SMALLEST && a.height() >= SMALLEST);
-                self.area = match self.tool {
-                    Tool::Crop => chosen.or(Some(self.doc.canvas)),
-                    _ => chosen,
-                };
+                self.area = chosen.or_else(|| self.whole());
             }
             Drag::Nothing => {}
         }
@@ -645,19 +618,17 @@ impl Editor {
     /// Esc: undo the drag in progress, else leave the text, else drop the
     /// chosen area, else go back to selecting, else select nothing.
     pub fn cancel(&mut self) {
-        self.guides.clear();
-        if let Some(g) = self.gesture.take() {
-            self.doc = g.before;
-            self.selected = self.selected.filter(|s| self.exists(*s));
-            match g.drag {
+        if let Some(drag) = self.gesture.as_ref().map(|g| g.drag) {
+            self.finish();
+            match drag {
                 Drag::MoveArea(area) | Drag::AreaGrip(area, _) => self.area = Some(area),
-                Drag::Area => self.area = (self.tool == Tool::Crop).then_some(self.doc.canvas),
+                Drag::Area => self.area = self.whole(),
                 _ => {}
             }
         } else if self.writing.is_some() {
             self.stop_writing();
         } else if self.area.is_some_and(|a| a != self.doc.canvas) {
-            self.area = (self.tool == Tool::Crop).then_some(self.doc.canvas);
+            self.area = self.whole();
         } else if self.tool != Tool::Select {
             self.set_tool(Tool::Select);
         } else {
@@ -688,6 +659,21 @@ impl Editor {
         };
         let mark = self.doc.marks.iter().rposition(on).map(Item::Mark);
         mark.or_else(|| self.doc.picture_at(p.at).map(Item::Picture))
+    }
+
+    /// What a press takes hold of when it is not on a grip. With a drawing tool it
+    /// draws, except on the mark just drawn, which moves. Stickers and balloons
+    /// never pile up on their own kind.
+    pub fn would_grab(&self, p: Pointer) -> Option<Item> {
+        self.hit(p).filter(|item| match *item {
+            // A picture on its own has nowhere to go.
+            Item::Picture(_) => self.tool == Tool::Select && self.doc.pictures.len() > 1,
+            Item::Mark(i) => {
+                let kind = tool_of(&self.doc.marks[i]);
+                let same = kind == self.tool && matches!(kind, Tool::Sticker | Tool::Balloon);
+                same || self.tool == Tool::Select || self.selected == Some(*item)
+            }
+        })
     }
 
     /// The balloon under the pointer.
@@ -727,16 +713,7 @@ impl Editor {
         let grips: &[Grip] = match (self.tool, self.looks.axis) {
             (Tool::CutOut, Axis::Rows) => &[Grip::Top, Grip::Bottom],
             (Tool::CutOut, Axis::Columns) => &[Grip::Left, Grip::Right],
-            _ => &[
-                Grip::TopLeft,
-                Grip::TopRight,
-                Grip::BottomRight,
-                Grip::BottomLeft,
-                Grip::Top,
-                Grip::Right,
-                Grip::Bottom,
-                Grip::Left,
-            ],
+            _ => &[Grip::CORNERS, Grip::SIDES].concat(),
         };
         grips.iter().map(|g| (*g, g.on(area))).collect()
     }

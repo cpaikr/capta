@@ -20,7 +20,7 @@ pub fn paint(painter: &Painter, editor: &Editor, placed: Placed, hover: Option<P
         area(painter, editor, placed);
         return;
     }
-    if let Some(item) = hover.filter(|_| !editor.is_dragging()).and_then(|p| would_grab(editor, p))
+    if let Some(item) = hover.filter(|_| !editor.is_dragging()).and_then(|p| editor.would_grab(p))
         && editor.selected() != Some(item)
     {
         outline(painter, editor, placed, item, Stroke::new(1.0, ACCENT));
@@ -36,22 +36,6 @@ pub fn paint(painter: &Painter, editor: &Editor, placed: Placed, hover: Option<P
     for guide in editor.guides() {
         let line = [placed.on_screen(guide.from), placed.on_screen(guide.to)];
         painter.line_segment(line, Stroke::new(1.0, ACCENT));
-    }
-}
-
-/// What a press here would take hold of.
-fn would_grab(editor: &Editor, p: Pointer) -> Option<Item> {
-    let item = editor.hit(p)?;
-    match item {
-        Item::Picture(_) => (editor.tool() == Tool::Select && editor.doc().pictures.len() > 1).then_some(item),
-        Item::Mark(i) => {
-            let same = match editor.doc().marks[i].shape {
-                Shape::Sticker { .. } => editor.tool() == Tool::Sticker,
-                Shape::Balloon { .. } => editor.tool() == Tool::Balloon,
-                _ => false,
-            };
-            (same || editor.tool() == Tool::Select).then_some(item)
-        }
     }
 }
 
@@ -172,9 +156,7 @@ pub fn cursor(editor: &Editor, hover: Option<Pointer>) -> CursorIcon {
         let inside = editor.area().is_some_and(|a| a != editor.doc().canvas && a.contains(p.at));
         return if inside { CursorIcon::Move } else { CursorIcon::Crosshair };
     }
-    let grabs = would_grab(editor, p)
-        .or_else(|| editor.selected().filter(|s| matches!(s, Item::Mark(_)) && editor.hit(p) == Some(*s)));
-    match (grabs, editor.tool()) {
+    match (editor.would_grab(p), editor.tool()) {
         (Some(_), _) => CursorIcon::Move,
         (None, Tool::Select) => CursorIcon::Default,
         (None, _) => CursorIcon::Crosshair,
