@@ -101,8 +101,8 @@ How capta follows them:
   thread empties; a newer point overwrites one that was not taken yet.
 - The detection thread sends the innermost element at once, then walks its
   parents for at most 250 ms and stops early when a newer point is waiting.
-  Each answer carries its capture's number and point, and the session drops
-  answers for an older capture or point.
+  Each answer carries its capture's number and point. capta drops answers for an
+  older capture, and for an older point only once the fallback has taken over.
 - After 250 ms without an answer for the newest point, the session asks for
   the windows there. `window.rs` answers on the UI thread without sending a
   message to any other program. An element answer for the same point replaces

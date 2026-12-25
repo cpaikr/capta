@@ -8,7 +8,7 @@ and mark it up in a quick editor if needed. Past captures stay in a searchable
 library on your PC.
 
 **Status:** milestones 1 to 4 of [PLAN.md](PLAN.md) are built. Capture works:
-Ctrl+Alt+F12 or the tray icon, then click the highlighted control, scroll to
+Ctrl+Alt+F12 or the tray menu, then click the highlighted control, scroll to
 widen it out to the window or screen, or drag a region. The result is on the
 clipboard. Ctrl+Alt+F11 copies the last region again, and the tray menu offers
 a delayed capture. The selection can optionally be adjusted on screen first, with

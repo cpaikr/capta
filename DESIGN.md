@@ -153,7 +153,7 @@ both styles.
 - **Action** (14 px): the Copy button.
 - **Body** (13 px): settings, and the text in the empty window.
 - **Note** (12 px): the status line, messages, and what a setting means, beside it.
-- **Label** (11 px): the name under a tool or a tile.
+- **Label** (11 px): the words under a tool or a tile.
 
 ## Layout
 
@@ -214,7 +214,7 @@ text beside them.
   is a smaller disc in a wide light ring, so it does not look empty. The chosen
   one has an orange ring. A floating bar shows only the colour in use, and a click
   on it opens the others.
-- **Tile:** a picture to choose with its name under it, in the strip and in the
+- **Tile:** a picture to choose with a caption under it, in the strip and in the
   Display menu. The chosen one has a 2 px orange edge.
 - **Display menu:** opens from the two sliders at the bottom right. The layouts are
   the window in small, and the styles are marks drawn by the same code as the

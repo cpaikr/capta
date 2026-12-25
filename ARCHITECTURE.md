@@ -6,8 +6,8 @@ highlighting with its detection thread, the capture controls (keys,
 adjusting a region, repeat and delay), and the adjust step's toolbar. Milestone 4
 is built too: the editor, saving every capture, and the preview. It runs on the
 Windows machine in CI and has not been tried on a PC yet (see "Waiting for
-Windows" in `PLAN.md`). The grid, search, size warning and trash of the library
-are still intended design.
+Windows" in `PLAN.md`). The grid, search, size warning and trash of the library,
+and scroll stitching, are to come.
 
 ## Three crates
 
@@ -172,8 +172,8 @@ stays click-through in frozen mode too, so element lookup still reaches the app.
 The input hook thread holds both low-level hooks, mouse and keyboard, and
 exists only during capture, plus up to 3 s after it when a swallowed button or
 key is still held: it then swallows only that release (and a key's repeats),
-which no app expects, and lets everything else through. A key still owed when
-the drain ends is remembered, so the next capture swallows its repeats without
+which no app expects, and lets everything else through. A capture that starts
+meanwhile is told which keys are still owed, and swallows their repeats without
 taking them for a press. The capture keys are the arrows, Enter, Space, Esc and
 D; with Ctrl, Alt or Windows held they pass to the app. Tab, digits and
 Backspace are taken only while the session wants them (`Session::wanted_keys`:
@@ -247,7 +247,7 @@ on. The detection thread sends the innermost element first, then its parents
 channel and a payload-free `WM_APP_FOUND`. Each answer carries the capture's
 number, so a late answer never reaches the next capture.
 
-When the newest point has waited 250 ms, the session asks for
+When 250 ms have passed without any element answer, the session asks for
 `LookUp::Windows`. The UI thread answers it at once from `window`, which never
 sends a message to another program, so a hung program cannot stall it. The
 same lookup answers a click when nothing highlighted lies under it.
@@ -255,7 +255,3 @@ same lookup answers a click when nothing highlighted lies under it.
 `capta-core` gets plain rectangles and turns them into levels with a kind
 (element, child window, window, work area, screen). The overlay words the kind
 in its label; the core holds no display text.
-
-The port from the prototype followed the plan made before it: the rules moved
-into the state machine, levels store a kind, and window lookup, UI Automation
-and monitor information are separate modules.
