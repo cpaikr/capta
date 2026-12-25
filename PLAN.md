@@ -60,6 +60,9 @@ start from the tray menu or a key pressed during capture.
 **Left out:** video and GIF recording, OCR, automatic export to a folder of the
 owner's choice, saved tool styles, and pinning captures on screen.
 
+**Later:** full macOS support, decided by the owner on 2026-12-24. Windows comes
+first. See milestone 8.
+
 ## Decisions
 
 - **Rust and native Windows APIs.** Snagit's slowness is the reason for this
@@ -312,7 +315,11 @@ Each one leaves a usable app.
 5. **Library.** Grid by day, search, size warning, and the trash with restore
    and empty. The strip of recent captures and reopening came with the editor.
 6. **Finishing touches.** Resizing the finished image, shadow.
-7. **Scrolling capture.** Last, because it is the hardest.
+7. **Scrolling capture.** The last one for Windows, because it is the hardest.
+8. **macOS.** The whole app: capture, highlighting, hotkeys, menu bar, clipboard,
+   preview, file dialogs and the editor. `capta-core` and `capta-editor` need no
+   Windows and can be reused. What the `capta` crate does needs a Mac version of
+   its own, with permission for screen recording and accessibility. No design yet.
 
 ## Open questions
 
