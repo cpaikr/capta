@@ -127,7 +127,7 @@ fn age(id: CaptureId, now: SystemTime) -> String {
         0 => "Just now".into(),
         1..60 => format!("{minutes} min ago"),
         60..1440 => format!("{} h ago", minutes / 60),
-        1440..2880 => "Yesterday".into(),
+        1440..2880 => "1 day ago".into(),
         _ => format!("{} days ago", minutes / 1440),
     }
 }
@@ -143,7 +143,7 @@ mod tests {
         assert_eq!(after(20), "Just now");
         assert_eq!(after(5 * 60), "5 min ago");
         assert_eq!(after(3 * 3600), "3 h ago");
-        assert_eq!(after(30 * 3600), "Yesterday");
+        assert_eq!(after(47 * 3600), "1 day ago", "which can be the day before yesterday");
         assert_eq!(after(9 * 86400), "9 days ago");
     }
 }
