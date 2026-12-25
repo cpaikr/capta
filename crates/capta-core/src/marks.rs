@@ -5,6 +5,7 @@
 
 use crate::capture::{ToolbarView, View};
 use crate::geom::{Point, Rect};
+use crate::highlight::LevelKind;
 use crate::image::{Canvas, Image};
 
 /// Opaque, because in frozen mode anything see-through would show the live
@@ -73,14 +74,20 @@ pub fn magnifier_source(cursor: Point) -> Rect {
     Rect::at(Point::new(cursor.x - MAGNIFIER_REACH, cursor.y - MAGNIFIER_REACH), side, side)
 }
 
-/// The text under the magnifier: the cursor position, and the size once a drag
-/// has started.
+/// The text under the magnifier: the cursor position, the size once a drag has
+/// started, and then which level is highlighted or that Enter copies. An
+/// element needs no word: the highlight shows what it is.
 pub fn label_text(view: &View) -> String {
-    let at = format!("{}, {}", view.cursor.x, view.cursor.y);
-    match view.selection {
-        Some(s) => format!("{at}    {} \u{d7} {}", s.width(), s.height()),
-        None => at,
-    }
+    let size = view.selection.map_or_else(String::new, |s| format!("    {} \u{d7} {}", s.width(), s.height()));
+    let last = match (view.level, view.toolbar) {
+        (Some(LevelKind::Window), _) => "    Window",
+        (Some(LevelKind::WorkArea), _) => "    Screen without taskbar",
+        (Some(LevelKind::Screen), _) => "    Screen",
+        // While a size is typed, Enter only ends that.
+        (_, Some(ToolbarView { entry: None, .. })) => "    Enter: copy",
+        _ => "",
+    };
+    format!("{}, {}{size}{last}", view.cursor.x, view.cursor.y)
 }
 
 /// Everything drawn over the backdrop for one frame.
@@ -261,7 +268,7 @@ pub fn icon(size: i32) -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::toolbar::{Layout, Screen};
+    use crate::toolbar::{Entry, Field, Layout, Screen};
 
     const MONITOR: Rect = Rect::new(-1920, 0, 0, 1080);
 
@@ -378,6 +385,16 @@ mod tests {
         let layout = Layout::place(region, &[Screen { rect: MONITOR, dpi: 96 }], MONITOR);
         let toolbar = ToolbarView { layout, region, hover: layout.control_at(Point::new(x, y)), entry: None };
         View { toolbar: Some(toolbar), ..view(x, y, Some(region)) }
+    }
+
+    #[test]
+    fn the_label_says_what_enter_does_only_where_it_does() {
+        let mut v = adjusting_view(-500, 90, Rect::new(-900, 90, -500, 301));
+        assert_eq!(label_text(&v), "-500, 90    400 \u{d7} 211    Enter: copy");
+        v.toolbar.as_mut().expect("a toolbar").entry = Some(Entry::new(Field::Width, 400));
+        assert_eq!(label_text(&v), "-500, 90    400 \u{d7} 211", "Enter ends the typing");
+        let window = View { level: Some(LevelKind::Window), ..view(1, 2, None) };
+        assert_eq!(label_text(&window), "1, 2    Window");
     }
 
     #[test]

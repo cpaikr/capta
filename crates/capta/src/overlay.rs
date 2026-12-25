@@ -16,7 +16,6 @@ use std::time::Instant;
 
 use capta_core::capture::{ToolbarView, View};
 use capta_core::geom::Rect;
-use capta_core::highlight::LevelKind;
 use capta_core::image::{Backdrop, Image};
 use capta_core::marks::{
     ACCENT, CENTER_DARK, CENTER_LIGHT, DASH_LIGHT, FIELD_BACKGROUND, FIELD_EDITING, FIELD_SELECTED, HANDLE_EDGE,
@@ -125,12 +124,7 @@ impl Overlay {
         let started = Instant::now();
         let (monitor, dpi) = monitor_at(view.cursor);
         let style = Style::for_dpi(dpi);
-        let text = match view.level.and_then(level_word) {
-            Some(word) => format!("{}    {word}", label_text(view)),
-            None if view.toolbar.is_some() => format!("{}    Enter: copy", label_text(view)),
-            None => label_text(view),
-        };
-        let text: Vec<u16> = text.encode_utf16().collect();
+        let text: Vec<u16> = label_text(view).encode_utf16().collect();
         let font = self.font_for(dpi, Face::Text);
         let label_size = measure(self.surface.dc, font, &text);
         let marks = Marks::layout(view, monitor, &style, label_size);
@@ -346,17 +340,6 @@ impl Drop for Overlay {
         for (_, _, font) in self.fonts.drain(..) {
             release_font(self.surface.dc, font);
         }
-    }
-}
-
-/// The word for a highlighted level in the label. Elements need none: the
-/// highlight shows what they are.
-fn level_word(kind: LevelKind) -> Option<&'static str> {
-    match kind {
-        LevelKind::Element | LevelKind::ChildWindow => None,
-        LevelKind::Window => Some("Window"),
-        LevelKind::WorkArea => Some("Screen without taskbar"),
-        LevelKind::Screen => Some("Screen"),
     }
 }
 
