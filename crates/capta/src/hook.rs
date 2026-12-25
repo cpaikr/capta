@@ -69,9 +69,8 @@ thread_local! {
 // A point travels in one LPARAM, which is only wide enough on 64-bit Windows.
 const _: () = assert!(size_of::<isize>() == 8);
 
-#[expect(clippy::cast_sign_loss, reason = "bit-for-bit packing of signed coordinates")]
 fn pack(p: Point) -> u64 {
-    (u64::from(p.x as u32) << 32) | u64::from(p.y as u32)
+    (u64::from(p.x.cast_unsigned()) << 32) | u64::from(p.y.cast_unsigned())
 }
 
 #[expect(clippy::cast_possible_truncation, clippy::cast_possible_wrap, reason = "inverse of pack")]
@@ -79,13 +78,9 @@ fn unpack(v: u64) -> Point {
     Point::new((v >> 32) as u32 as i32, v as u32 as i32)
 }
 
-#[expect(
-    clippy::cast_possible_wrap,
-    clippy::cast_possible_truncation,
-    reason = "bit-for-bit; isize is 64 bits wide, asserted above"
-)]
+#[expect(clippy::cast_possible_truncation, reason = "isize is 64 bits wide, asserted above")]
 fn point_lparam(p: Point) -> LPARAM {
-    LPARAM(pack(p) as isize)
+    LPARAM(pack(p).cast_signed() as isize)
 }
 
 /// The newest cursor point the hook saw. Also re-arms the move message, so call
@@ -101,19 +96,16 @@ const BUTTONS: [Button; 5] = [Button::Left, Button::Right, Button::Middle, Butto
 /// where.
 pub fn decode_button(wparam: WPARAM, lparam: LPARAM) -> Option<(Button, bool, Point)> {
     let button = *BUTTONS.get(wparam.0 >> 1)?;
-    #[expect(clippy::cast_sign_loss, reason = "bit-for-bit, see pack")]
-    let point = unpack(lparam.0 as u64);
+    let point = unpack(lparam.0.cast_unsigned() as u64);
     Some((button, wparam.0 & 1 == 1, point))
 }
 
 fn encode_button(button: Button, down: bool) -> WPARAM {
-    let index = BUTTONS.iter().position(|b| *b == button).unwrap_or(0);
-    WPARAM((index << 1) | usize::from(down))
+    WPARAM(((button as usize) << 1) | usize::from(down))
 }
 
-#[expect(clippy::cast_sign_loss, reason = "bit-for-bit; decode_wheel undoes it")]
 fn encode_wheel(delta: i32) -> WPARAM {
-    WPARAM(delta as isize as usize)
+    WPARAM((delta as isize).cast_unsigned())
 }
 
 /// Read a `WM_APP_WHEEL` message: how far the wheel turned, positive away
@@ -168,7 +160,7 @@ fn encode_press(press: Press) -> WPARAM {
 
 /// Read a `WM_APP_KEY` message: which capture key went down.
 pub fn decode_press(wparam: WPARAM) -> Option<Press> {
-    let key = Key::from_index(wparam.0 & 0xFF)?;
+    let key = *Key::ALL.get(wparam.0 & 0xFF)?;
     Some(Press { key, shift: wparam.0 & 1 << 8 != 0, repeat: wparam.0 & 1 << 9 != 0 })
 }
 
@@ -210,11 +202,8 @@ fn filter<T>(decide: impl FnOnce(&mut Filter, bool) -> T) -> T {
     })
 }
 
-#[expect(clippy::cast_possible_wrap, reason = "HC_ACTION is 0")]
-const ACTION: i32 = HC_ACTION as i32;
-
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code == ACTION {
+    if code.cast_unsigned() == HC_ACTION {
         // SAFETY: for WH_MOUSE_LL with HC_ACTION, lParam points to an
         // MSLLHOOKSTRUCT that lives for this call.
         let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
@@ -233,10 +222,8 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
             Verdict::Swallow { report } => {
                 if report {
                     match input {
-                        Input::Down(button) | Input::Up(button) => {
-                            let down = matches!(input, Input::Down(_));
-                            post(WM_APP_BUTTON, encode_button(button, down), point_lparam(at));
-                        }
+                        Input::Down(button) => post(WM_APP_BUTTON, encode_button(button, true), point_lparam(at)),
+                        Input::Up(button) => post(WM_APP_BUTTON, encode_button(button, false), point_lparam(at)),
                         Input::Wheel(delta) => post(WM_APP_WHEEL, encode_wheel(delta), LPARAM(0)),
                         Input::Move | Input::SideWheel | Input::Other => {}
                     }
@@ -250,7 +237,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
 }
 
 unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code == ACTION {
+    if code.cast_unsigned() == HC_ACTION {
         // SAFETY: for WH_KEYBOARD_LL with HC_ACTION, lParam points to a
         // KBDLLHOOKSTRUCT that lives for this call.
         let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
@@ -266,14 +253,12 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 other_modifiers: [VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN].into_iter().any(pressed),
             };
             let wanted = Keys::from_bits(WANTED_KEYS.load(Ordering::Acquire));
-            match filter(|f, draining| if draining { f.drain_key(input) } else { f.decide_key(input, wanted) }) {
-                KeyVerdict::Pass => {}
-                KeyVerdict::Swallow(press) => {
-                    if let Some(press) = press {
-                        post(WM_APP_KEY, encode_press(press), LPARAM(0));
-                    }
-                    return LRESULT(1);
+            let verdict = filter(|f, draining| if draining { f.drain_key(input) } else { f.decide_key(input, wanted) });
+            if let KeyVerdict::Swallow(press) = verdict {
+                if let Some(press) = press {
+                    post(WM_APP_KEY, encode_press(press), LPARAM(0));
                 }
+                return LRESULT(1);
             }
         }
     }
@@ -309,10 +294,7 @@ impl Hook {
             .map_err(|e| format!("could not start the hook thread: {e}"))?;
         match rx.recv_timeout(INSTALL_TIMEOUT) {
             Ok(Ok(thread_id)) => Ok(Hook { thread_id, join: Some(join) }),
-            Ok(Err(e)) => {
-                let _ = join.join();
-                Err(e)
-            }
+            Ok(Err(e)) => Err(e),
             Err(_) => {
                 abandoned.store(true, Ordering::SeqCst);
                 // The id may have arrived just now: stop that thread's loop too.

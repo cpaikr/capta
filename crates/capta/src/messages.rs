@@ -25,8 +25,7 @@ pub fn post(message: u32, wparam: WPARAM, lparam: LPARAM) {
 /// From the mouse hook: the cursor moved. Read the point with
 /// `hook::latest_point`.
 pub const WM_APP_MOVE: u32 = WM_APP + 1;
-/// From the mouse hook: a swallowed button the capture cares about. See
-/// `hook::decode_button`.
+/// From the mouse hook: a swallowed button. See `hook::decode_button`.
 pub const WM_APP_BUTTON: u32 = WM_APP + 2;
 /// From the shell: something happened to the tray icon.
 pub const WM_APP_TRAY: u32 = WM_APP + 3;

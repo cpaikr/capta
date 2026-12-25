@@ -124,10 +124,6 @@ impl Key {
         }
     }
 
-    pub fn from_index(index: usize) -> Option<Key> {
-        Key::ALL.get(index).copied()
-    }
-
     const fn bit(self) -> u32 {
         1 << self.index()
     }
@@ -274,14 +270,14 @@ impl Filter {
             Input::Other => Verdict::Pass,
             Input::Down(b) => {
                 self.swallowed |= b.bit();
-                Verdict::Swallow { report: reports(b) }
+                Verdict::Swallow { report: true }
             }
             // This press reached an app before the capture started, so the
             // release must reach it too, or that app keeps a stuck button.
             Input::Up(b) if self.swallowed & b.bit() == 0 => Verdict::Pass,
             Input::Up(b) => {
                 self.swallowed &= !b.bit();
-                Verdict::Swallow { report: reports(b) }
+                Verdict::Swallow { report: true }
             }
         }
     }
@@ -303,12 +299,6 @@ impl Filter {
     pub fn holding(&self) -> bool {
         self.swallowed != 0 || self.keys_swallowed != 0
     }
-}
-
-/// The left button drags or clicks; releasing the right one cancels. The
-/// others are only swallowed.
-const fn reports(b: Button) -> bool {
-    matches!(b, Button::Left | Button::Right)
 }
 
 /// The capture event for a button the hook reported.
@@ -342,17 +332,17 @@ mod tests {
         assert_eq!(f.decide(Input::Up(Button::X1)), Verdict::Pass);
         f.decide(Input::Down(Button::X2));
         assert_eq!(f.decide(Input::Up(Button::X1)), Verdict::Pass, "X1 and X2 differ");
-        assert_eq!(f.decide(Input::Up(Button::X2)), Verdict::Swallow { report: false });
+        assert_eq!(f.decide(Input::Up(Button::X2)), Verdict::Swallow { report: true });
         assert_eq!(f.decide(Input::Up(Button::Right)), Verdict::Swallow { report: true });
     }
 
     #[test]
-    fn the_wheel_is_reported_and_the_rest_swallowed_silently() {
+    fn the_wheel_and_the_buttons_are_reported_and_the_side_wheel_is_not() {
         let mut f = Filter::default();
         assert_eq!(f.decide(Input::Wheel(-120)), Verdict::Swallow { report: true });
         assert_eq!(f.decide(Input::SideWheel), Verdict::Swallow { report: false });
-        assert_eq!(f.decide(Input::Down(Button::Middle)), Verdict::Swallow { report: false });
-        assert_eq!(f.decide(Input::Up(Button::Middle)), Verdict::Swallow { report: false });
+        assert_eq!(f.decide(Input::Down(Button::Middle)), Verdict::Swallow { report: true });
+        assert_eq!(f.decide(Input::Up(Button::Middle)), Verdict::Swallow { report: true });
         assert_eq!(f.decide(Input::Other), Verdict::Pass);
     }
 
@@ -482,7 +472,6 @@ mod tests {
         let all = Key::ALL.iter().enumerate().fold(0u32, |bits, (i, k)| {
             assert_eq!(bits & k.bit(), 0, "{k:?}");
             assert_eq!(k.index(), i);
-            assert_eq!(Key::from_index(i), Some(*k));
             bits | k.bit()
         });
         assert_eq!(all, ALL.bits());
