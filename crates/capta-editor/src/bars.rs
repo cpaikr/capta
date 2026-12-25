@@ -13,7 +13,6 @@ use eframe::egui::{
     Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
-pub use self::display::Samples;
 pub use self::floating::clear;
 use crate::draw::Painter;
 use crate::icons::{self, Icon, Icons};
@@ -145,9 +144,8 @@ pub struct Bars<'a> {
     pub copied: bool,
     /// Something to tell the user, and whether it is bad.
     pub news: Option<(&'a str, bool)>,
-    /// These draw the choices in the display menu.
+    /// Draws the marks in the display menu.
     pub painter: &'a mut Painter,
-    pub samples: &'a mut Samples,
     pub act: &'a mut Option<Act>,
 }
 

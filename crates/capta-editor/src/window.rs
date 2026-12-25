@@ -12,7 +12,7 @@ use eframe::egui::{
     Pos2, Sense, Ui, ViewportCommand,
 };
 
-use crate::bars::{self, Act, Bars, Samples};
+use crate::bars::{self, Act, Bars};
 use crate::draw::Painter;
 use crate::files;
 use crate::host::{Ask, Host, Open, Pasted};
@@ -106,7 +106,6 @@ pub struct Window {
     storage: Storage,
     painter: Painter,
     icons: Icons,
-    samples: Samples,
     strip: Strip,
     editor: Editor,
     view: View,
@@ -167,7 +166,6 @@ impl Window {
             storage: Storage::start(&start.library, library, wake),
             painter,
             icons: Icons::default(),
-            samples: Samples::default(),
             strip: Strip::default(),
             seen: (editor.doc().clone(), 0.0),
             kept: editor.doc().clone(),
@@ -966,7 +964,6 @@ impl Window {
             copied: self.copied > ctx.input(|i| i.time),
             news: self.news.as_ref().map(|n| (n.text.as_str(), n.bad)).or(lasting),
             painter: &mut self.painter,
-            samples: &mut self.samples,
             act,
         }
     }

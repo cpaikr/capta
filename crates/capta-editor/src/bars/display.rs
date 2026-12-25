@@ -1,14 +1,12 @@
 //! The display menu: how the window is laid out, and how marks look. Both
 //! choices are pictures, because their names say little.
 
-use std::collections::HashMap;
-
 use capta_core::edit::{Bend, Document, Label, MAX_LINE, Mark, PADDING, RED, Shape, Style, round};
 use capta_core::geom::{Point, Rect};
 use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::{
-    self, Align2, Color32, ColorImage, Id, Popup, PopupCloseBehavior, Pos2, RectAlign, TextureHandle, TextureOptions,
-    Ui, Vec2, pos2, vec2,
+    self, Align2, Color32, ColorImage, Id, Popup, PopupCloseBehavior, Pos2, RectAlign, TextureOptions, Ui, Vec2, pos2,
+    vec2,
 };
 
 use super::{Act, Bars, Kind, button, menu, wide};
@@ -22,28 +20,18 @@ const TILE: Vec2 = vec2(156.0, 92.0);
 /// From the edge of a tile to its picture, which leaves room for the ring.
 const INSET: f32 = 4.0;
 
-/// Marks in each style, already drawn, by width in pixels of the screen.
-#[derive(Default)]
-pub struct Samples {
-    drawn: HashMap<(Style, i32), TextureHandle>,
-}
-
-impl Samples {
-    fn paint(&mut self, ui: &Ui, painter: &mut Painter, style: Style, rect: egui::Rect) {
-        let scale = ui.pixels_per_point();
-        // On whole pixels, or it blurs.
-        let rect = rect.round_to_pixels(scale);
-        let width = round(f64::from(rect.width() * scale));
-        let picture = self.drawn.entry((style, width)).or_insert_with(|| {
-            let doc = sample(painter, style, f64::from(scale), rect.size());
-            let pixels = painter.paint(&doc, doc.canvas);
-            let size = [usize::from(pixels.width()), usize::from(pixels.height())];
-            let image = ColorImage::from_rgba_premultiplied(size, pixels.data_as_u8_slice());
-            ui.ctx().load_texture("sample", image, TextureOptions::LINEAR)
-        });
-        let all = egui::Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-        ui.painter().image(picture.id(), rect, all, Color32::WHITE);
-    }
+/// Marks in one style, drawn by the code that draws the image.
+fn paint_sample(ui: &Ui, painter: &mut Painter, style: Style, rect: egui::Rect) {
+    let scale = ui.pixels_per_point();
+    // On whole pixels, or it blurs.
+    let rect = rect.round_to_pixels(scale);
+    let doc = sample(painter, style, f64::from(scale), rect.size());
+    let pixels = painter.paint(&doc, doc.canvas);
+    let size = [usize::from(pixels.width()), usize::from(pixels.height())];
+    let image = ColorImage::from_rgba_premultiplied(size, pixels.data_as_u8_slice());
+    let picture = ui.ctx().load_texture_cached("sample", Id::unique(("sample", style)), image, TextureOptions::LINEAR);
+    let all = egui::Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    ui.painter().image(picture.id(), rect, all, Color32::WHITE);
 }
 
 /// A page with one mark of each kind, for `scale` pixels per point.
@@ -111,7 +99,7 @@ impl Bars<'_> {
         ui.horizontal(|ui| {
             for (style, name) in [(Style::Pen, "Red pen"), (Style::Solid, "Solid")] {
                 let (rect, clicked) = choice(ui, name, style == self.editor.doc().style);
-                self.samples.paint(ui, self.painter, style, rect);
+                paint_sample(ui, self.painter, style, rect);
                 if clicked {
                     *self.act = Some(Act::Style(style));
                 }
