@@ -170,21 +170,14 @@ impl Marks {
         if self.toolbar != next.toolbar {
             out.extend(self.toolbar.iter().chain(&next.toolbar).map(|t| t.layout.bounds));
         }
-        match (self.crosshair, next.crosshair) {
-            (Some(a), Some(b)) => {
-                for (a, b) in a.iter().zip(&b) {
-                    if a != b {
-                        out.extend([*a, *b]);
-                    }
-                }
+        for i in [0, 1] {
+            let (old, new) = (self.crosshair.map(|c| c[i]), next.crosshair.map(|c| c[i]));
+            if old != new {
+                out.extend(old.into_iter().chain(new));
             }
-            (a, b) => out.extend(a.iter().chain(&b).flatten()),
         }
-        match (self.loupe, next.loupe) {
-            // The label text or magnified pixels may change in place.
-            (Some(a), Some(b)) if a == b => out.push(b.bounds),
-            (a, b) => out.extend(a.iter().chain(&b).map(|l| l.bounds)),
-        }
+        // Also where it stays: the label text or magnified pixels may change in place.
+        out.extend(self.loupe.filter(|l| Some(*l) != next.loupe).into_iter().chain(next.loupe).map(|l| l.bounds));
         out
     }
 }
@@ -228,19 +221,12 @@ pub fn place_beside(cursor: Point, size: (i32, i32), gap: i32, monitor: Rect) ->
 /// frame `frame` pixels wide outside each. Pixels inside both selections stay
 /// the same, so only thin strips are repainted while dragging.
 fn selection_change(old: Option<Rect>, new: Option<Rect>, frame: i32) -> Vec<Rect> {
-    match (old, new) {
-        (Some(a), Some(b)) if a == b => Vec::new(),
-        (Some(a), Some(b)) => match a.intersect(&b) {
-            Some(both) => {
-                let mut out = a.inflate(frame).subtract(&both);
-                out.extend(b.inflate(frame).subtract(&both));
-                out
-            }
-            None => vec![a.inflate(frame), b.inflate(frame)],
-        },
-        (Some(a), None) | (None, Some(a)) => vec![a.inflate(frame)],
-        (None, None) => Vec::new(),
+    if old == new {
+        return Vec::new();
     }
+    // Empty when they do not overlap, which takes nothing away.
+    let both = old.zip(new).and_then(|(a, b)| a.intersect(&b)).unwrap_or_default();
+    old.into_iter().chain(new).flat_map(|r| r.inflate(frame).subtract(&both)).collect()
 }
 
 /// The icon of the tray and of the editor's window: a crosshair in a frame.

@@ -158,24 +158,21 @@ impl<'a> Canvas<'a> {
             self.fill(r, LIVE_DIM);
             return;
         }
-        let clear = selection.and_then(|s| s.intersect(&r));
+        let clear = selection.and_then(|s| s.intersect(&r)).unwrap_or_default();
+        let Backdrop::Frozen(picture) = backdrop else {
+            self.fill(r, LIVE_DIM);
+            self.fill(clear, TRANSPARENT);
+            return;
+        };
         for y in r.top..r.bottom {
             let row = self.row(r, y);
-            match backdrop {
-                Backdrop::Live => self.px[row].fill(LIVE_DIM),
-                Backdrop::Frozen(picture) => {
-                    for (dst, src) in self.px[row.clone()].iter_mut().zip(&picture.px[row]) {
-                        *dst = dim(*src);
-                    }
-                }
+            for (dst, src) in self.px[row.clone()].iter_mut().zip(&picture.px[row]) {
+                *dst = dim(*src);
             }
-            if let Some(c) = clear.filter(|c| (c.top..c.bottom).contains(&y)) {
-                let row = self.row(c, y);
-                match backdrop {
-                    Backdrop::Live => self.px[row].fill(TRANSPARENT),
-                    Backdrop::Frozen(picture) => self.px[row.clone()].copy_from_slice(&picture.px[row]),
-                }
-            }
+        }
+        for y in clear.top..clear.bottom {
+            let row = self.row(clear, y);
+            self.px[row.clone()].copy_from_slice(&picture.px[row]);
         }
     }
 
