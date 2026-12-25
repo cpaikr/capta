@@ -328,6 +328,8 @@ Each one leaves a usable app.
 | Does the 20 MB memory target mean the working set or private memory? | Milestone 4 | UI Automation brought the idle working set to about 20 MB and 25-40 MB after captures, mostly shared Windows libraries. Private memory stayed at 2-5 MB. See Targets. |
 | Size limit and day count? | Milestone 5 | Proposed defaults: warn at 5 GB, offer 30 days. Both adjustable. |
 | Can users add functions of their own as plugins? | After milestone 5 | Proposed in [docs/plugins.md](docs/plugins.md): the user's own AI agent writes an outside program, which the editor starts with the finished image. |
+| Do stickers keep lining up with each other? | Before milestone 5 | The scope doesn't mention it. A sticker dragged to within about 3 pixels on screen of another one's row or column jumps into line with it, and a line shows it. Shift turns that off, and a plain click places a sticker exactly. Without it, about 35 lines go; pictures still snap. The owner kept it on 2026-12-25, to discuss after using it on Windows. |
+| Does the cut-out keep the choice to hide its seam? | Before milestone 5 | The scope says "torn edge" and names no choice. "Show the seam" is on at first and remembered. Switched off, nobody can see that something is missing. Without the choice, about 14 lines go. Kept on 2026-12-25 to discuss together with the stickers. |
 | Which key starts scrolling during a capture? | Milestone 7 | |
 | Keep the name capta? | Before a public release | A Rust audio crate already uses it on crates.io. Products and trademarks have not been checked. |
 
@@ -399,4 +401,6 @@ Guesses to test against, not measurements:
 ## Next step
 
 Go through "Waiting for Windows" on the owner's PC, starting with Korean typing.
-Then milestone 5.
+Then discuss with the owner whether two features stay: stickers that line up
+with each other, and the choice to hide the seam of a cut-out (see "Open
+questions"). Then milestone 5.
