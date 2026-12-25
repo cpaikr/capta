@@ -35,7 +35,7 @@ pub const WM_APP_TRAY: u32 = WM_APP + 3;
 pub const WM_APP_HOOK_DRAIN: u32 = WM_APP + 4;
 /// From the mouse hook: the wheel turned. See `hook::decode_wheel`.
 pub const WM_APP_WHEEL: u32 = WM_APP + 5;
-/// From the detection thread: answers are waiting in `Detection::results`.
+/// From the detection thread: answers are waiting in `Detection::result`.
 pub const WM_APP_FOUND: u32 = WM_APP + 6;
 /// From the keyboard hook: a capture key went down. See `hook::decode_press`.
 pub const WM_APP_KEY: u32 = WM_APP + 7;

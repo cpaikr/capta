@@ -236,18 +236,12 @@ pub struct Session {
 }
 
 impl Session {
-    /// `desktop` bounds every monitor in `screens`. The app should start the
-    /// returned lookup for the starting point at once; `now` is the time since
-    /// the capture started, from which its answer is awaited.
-    pub fn start(
-        desktop: Rect,
-        screens: &[Screen],
-        cursor: Point,
-        options: Options,
-        now: Duration,
-    ) -> (Session, LookUp) {
+    /// `desktop` bounds every monitor in `screens`. The app must look up the
+    /// element at [`View::cursor`] at once; `now` is the time since the capture
+    /// started, from which the answer is awaited.
+    pub fn start(desktop: Rect, screens: &[Screen], cursor: Point, options: Options, now: Duration) -> Session {
         let cursor = clamp(cursor, desktop);
-        let session = Session {
+        Session {
             desktop,
             screens: screens.to_vec(),
             options: Options { drag_threshold: options.drag_threshold.max(1), ..options },
@@ -259,8 +253,7 @@ impl Session {
             wheel_rest: 0,
             last_input: now,
             last_press: None,
-        };
-        (session, LookUp::Element(cursor))
+        }
     }
 
     /// The keys this capture wants from the keyboard hook now. The rest reach
@@ -800,7 +793,7 @@ mod tests {
     }
 
     fn start_at(x: i32, y: i32) -> Session {
-        Session::start(DESKTOP, &SCREENS, pt(x, y), OPTIONS, Duration::ZERO).0
+        Session::start(DESKTOP, &SCREENS, pt(x, y), OPTIONS, Duration::ZERO)
     }
 
     /// What the app would find at `at` in a window at [`WINDOW`].
@@ -843,9 +836,9 @@ mod tests {
     }
 
     #[test]
-    fn start_asks_for_the_starting_point() {
-        let (mut s, look_up) = Session::start(DESKTOP, &SCREENS, pt(-5000, 9000), OPTIONS, ms(200));
-        assert_eq!(look_up, LookUp::Element(pt(-1920, 1079)), "clamped to the desktop");
+    fn start_waits_for_the_starting_point() {
+        // Clamped to the desktop.
+        let mut s = Session::start(DESKTOP, &SCREENS, pt(-5000, 9000), OPTIONS, ms(200));
         assert_eq!(s.view(), View { cursor: pt(-1920, 1079), selection: None, level: None, toolbar: None });
         // The wait counts from when the lookup was sent, not from the hotkey.
         assert_eq!(s.handle(ms(449), Event::Tick), Step::STAY);
@@ -1070,7 +1063,7 @@ mod tests {
     }
 
     fn adjusting_at(x: i32, y: i32) -> Session {
-        Session::start(DESKTOP, &SCREENS, pt(x, y), Options { adjust: true, ..OPTIONS }, Duration::ZERO).0
+        Session::start(DESKTOP, &SCREENS, pt(x, y), Options { adjust: true, ..OPTIONS }, Duration::ZERO)
     }
 
     #[test]
@@ -1718,7 +1711,7 @@ mod tests {
         for dpi in [96, 120, 144, 192, 288] {
             let screens = [Screen { rect: MAIN.full, dpi }];
             let options = Options { adjust: true, ..OPTIONS };
-            let mut s = Session::start(MAIN.full, &screens, pt(100, 100), options, Duration::ZERO).0;
+            let mut s = Session::start(MAIN.full, &screens, pt(100, 100), options, Duration::ZERO);
             s.handle(ms(1), Event::LeftDown(pt(100, 100)));
             s.handle(ms(2), Event::LeftUp(pt(300, 250)));
             let view = s.view();

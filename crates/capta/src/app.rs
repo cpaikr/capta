@@ -386,15 +386,12 @@ impl App {
             double_click,
             double_click_reach,
         };
-        let (session, first_look_up) = Session::start(desktop, &screen::screens(), cursor, options, started.elapsed());
+        let session = Session::start(desktop, &screen::screens(), cursor, options, started.elapsed());
         // Numbered now, so a capture that fails to start never shares its
         // number with the next one.
         self.captures += 1;
-        let number = self.captures;
-        if let LookUp::Element(p) = first_look_up {
-            self.detection.look_up(number, p);
-        }
         let view = session.view();
+        self.detection.look_up(self.captures, view.cursor);
         let armed = watchdog::Armed::arm();
         let mut grab_ms = Vec::new();
         // Before the overlay is shown, a live copy cannot include it.
@@ -436,7 +433,6 @@ impl App {
             preview: settings.preview,
             started,
             grab_ms,
-            number,
             stats: Stats::default(),
         };
         if let Some(freezing) = freezing {
@@ -485,6 +481,9 @@ impl App {
                 return;
             }
             let now = capture.started.elapsed();
+            if let Some(LookUp::Element(p)) = look_up {
+                self.detection.look_up(self.captures, p);
+            }
             step = match (look_up, pointer_moved) {
                 (Some(LookUp::Windows(p)), _) => {
                     let started = Instant::now();
@@ -492,15 +491,8 @@ impl App {
                     capture.stats.windows_ms.push(ms_since(started));
                     capture.session.handle(now, Event::Found(windows))
                 }
-                (Some(LookUp::Element(p)), moved) => {
-                    self.detection.look_up(capture.number, p);
-                    match moved {
-                        Some((_, got)) => capture.session.handle(now, Event::Moved(got)),
-                        None => return,
-                    }
-                }
-                (None, Some((_, got))) => capture.session.handle(now, Event::Moved(got)),
-                (None, None) => return,
+                (_, Some((_, got))) => capture.session.handle(now, Event::Moved(got)),
+                (_, None) => return,
             };
         }
     }
@@ -508,21 +500,19 @@ impl App {
     /// Hand the detection thread's answers to the capture they belong to.
     fn collect_found(&mut self) {
         // Always drain, so answers for an ended capture do not pile up.
-        let found: Vec<Found> = self.detection.results().collect();
-        for f in found {
-            let Some(capture) = &mut self.capture else { return };
-            if f.capture != capture.number {
-                continue;
+        while let Some(f) = self.detection.result() {
+            if let Some(capture) = &mut self.capture
+                && f.capture == self.captures
+            {
+                capture.stats.record(&f);
+                self.feed(Event::Found(f.lookup));
             }
-            capture.stats.record(&f);
-            self.feed(Event::Found(f.lookup));
         }
     }
 
     /// Leave capture mode, then act on how it ended.
     fn finish(&mut self, end: End) {
         let Some(mut capture) = self.capture.take() else { return };
-        self.detection.forget();
         let level = capture.session.view().level;
         let stats = std::mem::take(&mut capture.stats);
         let (leftovers, frame_ms) = capture.close();
@@ -794,7 +784,6 @@ struct Capture {
     preview: Duration,
     started: Instant,
     grab_ms: Vec<f64>,
-    number: u64,
     stats: Stats,
 }
 

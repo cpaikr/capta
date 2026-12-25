@@ -88,14 +88,9 @@ impl Detection {
         self.shared.wake.notify_one();
     }
 
-    /// Forget the point still waiting, at the end of a capture.
-    pub fn forget(&self) {
-        self.shared.job().newest = None;
-    }
-
-    /// Answers that have arrived, oldest first. Never waits.
-    pub fn results(&self) -> impl Iterator<Item = Found> + '_ {
-        self.results.try_iter()
+    /// The oldest answer not taken yet. Never waits.
+    pub fn result(&self) -> Option<Found> {
+        self.results.try_recv().ok()
     }
 }
 
