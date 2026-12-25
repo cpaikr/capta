@@ -23,6 +23,8 @@ public static class Win {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool OpenClipboard(IntPtr owner);
   [DllImport("user32.dll")] public static extern bool CloseClipboard();
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int how);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint message, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint process);
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int what, out RECT r, int size);
   public static uint InFront() { uint p; GetWindowThreadProcessId(GetForegroundWindow(), out p); return p; }
@@ -153,6 +155,12 @@ function Menu {
   Until 'the tray menu' { [Win]::Shown('#32768') }
 }
 function Preview { Until 'the preview is there' { [Win]::Shown('capta.preview') } }
+function Editor {
+  Logged 'editor' 'editor started'
+  $script:editor = Get-Process capta | Where-Object Id -ne $tray.Id
+  Until 'the editor is in front' { [Win]::InFront() -eq $editor.Id }
+  Start-Sleep 2
+}
 
 Settings "delay_seconds = 1"
 try {
@@ -210,10 +218,7 @@ try {
   Write-Host '--  the preview opens the editor'
   $r = [Win]::Frame([Win]::FindWindow('capta.preview', 0))
   [Win]::Click(($r.l + $r.r) / 2, ($r.t + $r.b) / 2)
-  Logged 'editor' 'editor started'
-  $editor = Get-Process capta | Where-Object Id -ne $tray.Id
-  Until 'the editor is in front' { [Win]::InFront() -eq $editor.Id }
-  Start-Sleep 3
+  Editor
   Picture '3-editor'
   $r = [Win]::Frame([Win]::GetForegroundWindow())
   $free = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
@@ -225,7 +230,8 @@ try {
     [Windows.Forms.Clipboard]::SetText('before')
     Press ([Win]::GetForegroundWindow()) 'Copy'
     Until "an image of $width x $height is on the clipboard" {
-      $image = [Windows.Forms.Clipboard]::GetImage()
+      # It fails while the editor is still copying.
+      $script:image = try { [Windows.Forms.Clipboard]::GetImage() } catch {}
       $image -and $image.Width -eq $width -and $image.Height -eq $height
     }
   }
@@ -242,14 +248,40 @@ try {
   Picture '4-other'
   Copied 400 200
 
+  Write-Host '--  back from the taskbar'
+  $h = [Win]::GetForegroundWindow()
+  [void][Win]::ShowWindow($h, 6)
+  Until 'the editor is minimised' { [Win]::InFront() -ne $editor.Id }
+  Keys '^%{F10}'
+  Until 'it is in front again' { [Win]::InFront() -eq $editor.Id }
+
+  Write-Host '--  an edit just before Windows shuts down'
+  $r = [Win]::Frame($h)
+  Press $h 'Box'
+  [Win]::Drag(($r.l + $r.r) / 2 - 50, ($r.t + $r.b) / 2 - 50, ($r.l + $r.r) / 2 + 50, ($r.t + $r.b) / 2 + 50)
+  [void][Win]::SendMessage([Win]::FindWindow('capta.editor', 0), 0x16, 1, 0) # WM_ENDSESSION
+  Logged 'editor' 'editor closed'
+  Keys '^%{F10}'
+  Editor
+  Picture '5-again'
+  Copied 400 200
+  $red = 0..199 | ForEach-Object { $image.GetPixel(200, $_) } | Where-Object { $_.R -gt 200 -and $_.G -lt 100 }
+  if (-not $red) { throw 'the box is gone' }
+
   Keys '%{F4}'
   Logged 'editor' 'editor closed'
   Free
+
+  Write-Host '--  a second start, whose message stays open while the first one ends'
+  $second = Start-Process $exe -PassThru
+  Until 'a message says that capta is running' { (Get-Process -Id $second.Id).MainWindowTitle -eq 'capta' }
   Menu
   Keys 'x'
   Logged 'capta' 'capta stopped'
   Until 'capta has ended' { $tray.HasExited }
   if ($tray.ExitCode) { throw "capta ended with $($tray.ExitCode)" }
+  Start-Process $exe
+  Logged 'capta' 'capta \S+ started'
 } finally {
   Picture '9-end'
   Get-Process capta -ErrorAction Ignore | Stop-Process -Force
