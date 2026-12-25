@@ -26,10 +26,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, VK_F10, VK_F11, VK_F12,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer, MSG, PBT_APMSUSPEND,
-    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetTimer, TranslateMessage, WM_DISPLAYCHANGE,
-    WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, MSG, PBT_APMSUSPEND, PostQuitMessage,
+    RegisterClassExW, RegisterWindowMessageW, SetTimer, TranslateMessage, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY,
+    WM_LBUTTONUP, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW,
+    WS_POPUP,
 };
 use windows::core::{Error, w};
 
@@ -89,10 +89,6 @@ pub fn run() -> Result<(), Error> {
     }
     // Dropping the app ends any capture and removes the tray icon.
     APP.with(|cell| cell.borrow_mut().take());
-    // SAFETY: our own window, no longer referenced.
-    unsafe {
-        let _ = DestroyWindow(hwnd);
-    }
     log::info("capta stopped");
     Ok(())
 }

@@ -33,10 +33,10 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IDC_ARROW, LoadCursorW, RegisterClassExW, SW_HIDE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
-    ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WDA_EXCLUDEFROMCAPTURE, WM_DPICHANGED,
-    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, HWND_TOPMOST, IDC_ARROW, LoadCursorW, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, ULW_ALPHA,
+    UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WDA_EXCLUDEFROMCAPTURE, WM_DPICHANGED, WNDCLASSEXW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{Error, Result, w};
 
@@ -66,7 +66,7 @@ impl OverlayWindow {
     /// Register the class and create the hidden window. Call once at startup.
     pub fn create() -> Result<OverlayWindow> {
         // SAFETY: the class struct is fully initialised and the name is
-        // static. The window is destroyed in Drop.
+        // static.
         unsafe {
             let instance = GetModuleHandleW(None)?.into();
             let class = WNDCLASSEXW {
@@ -96,15 +96,6 @@ impl OverlayWindow {
             )?;
             let excluded_from_capture = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok();
             Ok(OverlayWindow { hwnd, excluded_from_capture })
-        }
-    }
-}
-
-impl Drop for OverlayWindow {
-    fn drop(&mut self) {
-        // SAFETY: our own window.
-        unsafe {
-            let _ = DestroyWindow(self.hwnd);
         }
     }
 }

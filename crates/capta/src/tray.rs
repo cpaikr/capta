@@ -8,8 +8,8 @@ use windows::Win32::UI::Shell::{
     NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, GetSystemMetrics, HICON,
-    ICONINFO, MF_SEPARATOR, MF_STRING, PostMessageW, SM_CXSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_NONOTIFY,
+    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyMenu, GetCursorPos, GetSystemMetrics, HICON, ICONINFO,
+    MF_SEPARATOR, MF_STRING, PostMessageW, SM_CXSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_NONOTIFY,
     TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
 };
 use windows::core::{PCWSTR, Result, w};
@@ -99,10 +99,9 @@ impl Tray {
 impl Drop for Tray {
     fn drop(&mut self) {
         let data = self.data();
-        // SAFETY: removes our own icon, then destroys the icon image we made.
+        // SAFETY: removes our own icon.
         unsafe {
             let _ = Shell_NotifyIconW(NIM_DELETE, &raw const data);
-            let _ = DestroyIcon(self.icon);
         }
     }
 }
