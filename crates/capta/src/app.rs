@@ -426,13 +426,8 @@ impl App {
             overlay,
             armed,
             session,
-            desktop,
-            frozen,
-            pointer,
-            delay: settings.delay,
-            preview: settings.preview,
+            rest: Leftovers { desktop, frozen, pointer, settings, grab_ms },
             started,
-            grab_ms,
             stats: Stats::default(),
         };
         if let Some(freezing) = freezing {
@@ -536,7 +531,7 @@ impl App {
                 }
             }
             End::Cancelled => {}
-            End::Delay => self.start_delay(leftovers.delay),
+            End::Delay => self.start_delay(leftovers.settings.delay),
             End::TimedOut => self.tray.notify(
                 "capta: capture ended",
                 &format!(
@@ -566,14 +561,7 @@ impl App {
                 self.preview = None;
                 let settings = self.load_settings();
                 let pointer = if settings.include_cursor { Pointer::take() } else { None };
-                let leftovers = Leftovers {
-                    desktop: area,
-                    frozen: None,
-                    pointer,
-                    delay: settings.delay,
-                    preview: settings.preview,
-                    grab_ms: Vec::new(),
-                };
+                let leftovers = Leftovers { desktop: area, frozen: None, pointer, settings, grab_ms: Vec::new() };
                 log::info("repeating the last region");
                 if let Err(e) = self.take(area, &leftovers, false) {
                     self.report("Repeat failed", e);
@@ -745,7 +733,7 @@ impl App {
             ));
             let sequence = clipboard::sequence();
             self.last = Some(Last { sequence, id: None, edit });
-            after = After { preview: leftovers.preview, sequence, ..after };
+            after = After { preview: leftovers.settings.preview, sequence, ..after };
         }
         self.saver.save(image, window::source_at(near), after);
         copied.map_err(|e| format!("copying to the clipboard: {e}. The capture is only in the library"))
@@ -774,16 +762,8 @@ struct Capture {
     overlay: Overlay,
     armed: watchdog::Armed,
     session: Session,
-    desktop: Rect,
-    /// The picture of every monitor in frozen mode, once taken.
-    frozen: Option<Image>,
-    pointer: Option<Pointer>,
-    /// The countdown length for a delay asked for during this capture.
-    delay: Duration,
-    /// How long to show the preview afterwards.
-    preview: Duration,
+    rest: Leftovers,
     started: Instant,
-    grab_ms: Vec<f64>,
     stats: Stats,
 }
 
@@ -852,10 +832,10 @@ impl Stats {
 /// What a finished capture still needs after capture mode is gone.
 struct Leftovers {
     desktop: Rect,
+    /// The picture of every monitor in frozen mode, once taken.
     frozen: Option<Image>,
     pointer: Option<Pointer>,
-    delay: Duration,
-    preview: Duration,
+    settings: Settings,
     grab_ms: Vec<f64>,
 }
 
@@ -863,8 +843,9 @@ impl Capture {
     fn redraw(&mut self) -> windows::core::Result<()> {
         let view = self.session.view();
         let live_ok = self.overlay.excluded_from_capture;
-        let magnified = magnify(self.frozen.as_ref(), self.desktop, view.cursor, live_ok, &mut self.grab_ms);
-        let backdrop = self.frozen.as_ref().map_or(Backdrop::Live, Backdrop::Frozen);
+        let rest = &mut self.rest;
+        let magnified = magnify(rest.frozen.as_ref(), rest.desktop, view.cursor, live_ok, &mut rest.grab_ms);
+        let backdrop = rest.frozen.as_ref().map_or(Backdrop::Live, Backdrop::Frozen);
         self.overlay.draw(backdrop, &view, magnified.as_ref())
     }
 
@@ -878,7 +859,7 @@ impl Capture {
         let copy = received
             .map_err(|_| format!("copying the screen took more than {} s", FREEZE_TIMEOUT.as_secs()))?
             .map_err(|e| format!("copying the screen: {e}"))?;
-        self.frozen = Some(copy.picture);
+        self.rest.frozen = Some(copy.picture);
         self.overlay.repaint_all();
         log::info(format_args!(
             "screen copied from {:.1} to {:.1} ms, frozen at {:.1} ms",
@@ -891,13 +872,13 @@ impl Capture {
 
     /// Remove the hooks, the timer and the overlay, in that order.
     fn close(self) -> (Leftovers, Vec<f64>) {
-        let Capture { hook, timer, mut overlay, armed, desktop, frozen, pointer, delay, preview, grab_ms, .. } = self;
+        let Capture { hook, timer, mut overlay, armed, rest, .. } = self;
         drop(hook);
         drop(timer);
         let frame_ms = std::mem::take(&mut overlay.frame_ms);
         drop(overlay);
         drop(armed);
-        (Leftovers { desktop, frozen, pointer, delay, preview, grab_ms }, frame_ms)
+        (rest, frame_ms)
     }
 }
 
