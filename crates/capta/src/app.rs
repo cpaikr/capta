@@ -316,8 +316,7 @@ impl App {
                 self.settings_problem = None;
                 settings
             }
-            Err(e) => {
-                let problem = e.to_string();
+            Err(problem) => {
                 if self.settings_problem.as_ref() != Some(&problem) {
                     log::warn(format_args!("{problem}; using the defaults"));
                     self.tray.notify("capta: settings not applied", &format!("{problem}. Using the defaults."), false);
