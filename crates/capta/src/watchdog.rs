@@ -32,7 +32,6 @@ fn now_ms() -> u64 {
 }
 
 pub fn start() -> std::io::Result<()> {
-    now_ms();
     thread::Builder::new().name("watchdog".into()).spawn(watch)?;
     Ok(())
 }
@@ -56,8 +55,8 @@ fn watch() {
             continue;
         }
         let now = now_ms();
-        let stalled = now.saturating_sub(LAST_BEAT.load(Ordering::Acquire)) > millis(STALL_LIMIT);
-        let too_long = now.saturating_sub(armed) > millis(HARD_LIMIT);
+        let stalled = Duration::from_millis(now.saturating_sub(LAST_BEAT.load(Ordering::Acquire))) > STALL_LIMIT;
+        let too_long = Duration::from_millis(now.saturating_sub(armed)) > HARD_LIMIT;
         if stalled || too_long {
             // Nothing first, not even a log line: a write can block, and ending
             // the process is what removes the hook. Not ExitProcess either,
@@ -68,10 +67,6 @@ fn watch() {
             }
         }
     }
-}
-
-fn millis(d: Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Capture mode is on while this lives.
