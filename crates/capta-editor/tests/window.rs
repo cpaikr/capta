@@ -531,6 +531,32 @@ fn the_mouse_wheel_moves_the_strip() {
 }
 
 #[test]
+fn the_wheel_zooms_by_whole_lines_however_they_arrive() {
+    let mut t = Test::pasted("zoom");
+    t.harness.hover_at(t.middle);
+    let turn = |t: &mut Test, lines: &[f32]| {
+        for line in lines {
+            let (unit, source, delta) = (MouseWheelUnit::Line, MouseWheelSource::Wheel, vec2(0.0, *line));
+            let (phase, modifiers) = (TouchPhase::Move, Modifiers::COMMAND);
+            t.harness.event(Event::MouseWheel { unit, source, delta, phase, modifiers });
+        }
+        t.steps();
+    };
+    // A touchpad sends parts of a line.
+    for _ in 0..3 {
+        turn(&mut t, &[0.25]);
+        assert_eq!(t.zoom(), "100 %");
+    }
+    turn(&mut t, &[0.25]);
+    assert_eq!(t.zoom(), "150 %");
+    // A fast wheel sends several at once.
+    turn(&mut t, &[1.0, 1.0]);
+    assert_eq!(t.zoom(), "300 %");
+    turn(&mut t, &[-2.0]);
+    assert_eq!(t.zoom(), "150 %");
+}
+
+#[test]
 fn part_of_the_image_is_copied_and_pasted_back() {
     let mut t = Test::pasted("part");
     t.button("Copy part");

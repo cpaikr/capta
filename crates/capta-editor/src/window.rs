@@ -123,6 +123,8 @@ pub struct Window {
     /// The pointer is selecting text.
     selecting: bool,
     panning: bool,
+    /// What the wheel was turned with Ctrl since the last step of the zoom.
+    wheel: f32,
     clicks: Clicks,
     /// When the caret last moved, from which it blinks.
     typed: f64,
@@ -182,6 +184,7 @@ impl Window {
             writing: None,
             selecting: false,
             panning: false,
+            wheel: 0.0,
             clicks: Clicks::default(),
             typed: 0.0,
             place: None,
@@ -801,8 +804,13 @@ impl Window {
                     Event::MouseWheel { unit: MouseWheelUnit::Point, delta, modifiers, .. } if modifiers.command => {
                         self.view.zoom_to(self.view.zoom() * (delta.y / 200.0).exp(), over);
                     }
-                    Event::MouseWheel { delta, modifiers, .. } if modifiers.command && delta.y != 0.0 => {
-                        self.view.step(delta.y > 0.0, over);
+                    Event::MouseWheel { delta, modifiers, .. } if modifiers.command => {
+                        // A step for each line. A touchpad sends parts of one.
+                        self.wheel += delta.y;
+                        while self.wheel.abs() >= 1.0 {
+                            self.view.step(self.wheel > 0.0, over);
+                            self.wheel -= self.wheel.signum();
+                        }
                     }
                     Event::Zoom(factor) => self.view.zoom_to(self.view.zoom() * factor, over),
                     _ => {}

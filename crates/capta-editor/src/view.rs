@@ -143,9 +143,13 @@ impl View {
         (Placed { origin: pos2(snap(origin.x), snap(origin.y)), scale }, middle)
     }
 
-    /// Screen pixels for one pixel of the image: 1 is 100 %.
+    /// Screen pixels for one pixel of the image: 1 is 100 %. It counts as soon
+    /// as it is set, before the image is placed.
     pub fn zoom(&self) -> f32 {
-        self.placed.scale * self.pixels_per_point
+        match self.zoom {
+            Zoom::Set { zoom, .. } => zoom,
+            Zoom::Fit => self.placed.scale * self.pixels_per_point,
+        }
     }
 
     pub fn is_fit(&self) -> bool {
