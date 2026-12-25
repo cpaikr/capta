@@ -27,9 +27,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer, MSG, PBT_APMSUSPEND,
-    PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetTimer, TranslateMessage,
-    WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP,
-    WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetTimer, TranslateMessage, WM_DISPLAYCHANGE,
+    WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{Error, w};
 
@@ -39,7 +39,7 @@ use crate::hook::{self, Hook};
 use crate::messages::{
     HOTKEY_CAPTURE, HOTKEY_EDITOR, HOTKEY_REPEAT, TIMER_AFTER_MENU, TIMER_CAPTURE, TIMER_COUNTDOWN, TIMER_PREVIEW,
     WM_APP_BUTTON, WM_APP_COUNTDOWN_CLICKED, WM_APP_FOUND, WM_APP_KEY, WM_APP_MOVE, WM_APP_PREVIEW_CLICKED,
-    WM_APP_SAVED, WM_APP_TRAY, WM_APP_WHEEL,
+    WM_APP_SAVED, WM_APP_TRAY, WM_APP_WHEEL, post, send_to,
 };
 use crate::overlay::{Overlay, OverlayWindow};
 use crate::preview::{self, Preview};
@@ -74,7 +74,8 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 /// Run the tray app until Exit. Returns the process exit code.
 pub fn run() -> Result<(), Error> {
     let hwnd = create_control_window()?;
-    let detection = Detection::start(hwnd).map_err(|e| Error::new(E_FAIL, e.to_string()))?;
+    send_to(hwnd);
+    let detection = Detection::start().map_err(|e| Error::new(E_FAIL, e.to_string()))?;
     let app = App::new(hwnd, OverlayWindow::create()?, detection)?;
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     log::info(format_args!("capta {} started", env!("CARGO_PKG_VERSION")));
@@ -149,8 +150,7 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
     let handled = APP.with(|cell| match cell.try_borrow_mut() {
         Ok(mut app) => app.as_mut().and_then(|a| a.handle(msg, wparam, lparam)),
         Err(_) if msg == WM_DISPLAYCHANGE || msg == TASKBAR_CREATED.load(Ordering::Relaxed) => {
-            // SAFETY: posting to our own window never waits.
-            let _ = unsafe { PostMessageW(Some(hwnd), msg, wparam, lparam) };
+            post(msg, wparam, lparam);
             Some(LRESULT(0))
         }
         Err(_) => None,
@@ -223,7 +223,7 @@ impl App {
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         TASKBAR_CREATED.store(taskbar_created, Ordering::Relaxed);
         let library = files::library_dir().map_err(|e| Error::new(E_FAIL, e.to_string()))?;
-        let saver = Saver::start(library, hwnd).map_err(|e| Error::new(E_FAIL, e.to_string()))?;
+        let saver = Saver::start(library).map_err(|e| Error::new(E_FAIL, e.to_string()))?;
         let app = App {
             hwnd,
             tray,
@@ -245,8 +245,8 @@ impl App {
         };
         // Electron apps expose their elements only once asked, so ask early.
         app.detection.warm_up();
-        countdown::register(hwnd)?;
-        preview::register(hwnd)?;
+        countdown::register()?;
+        preview::register()?;
         let modifiers = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
         let mut taken = Vec::new();
         let hotkeys = [
@@ -460,7 +460,7 @@ impl App {
         // The hooks go in first: once the overlay is visible, a key pressed at
         // once must already be the capture's, not the app's underneath. If
         // the overlay then fails, dropping the hook removes it.
-        let hook = Hook::install(self.hwnd, cursor)?;
+        let hook = Hook::install(cursor)?;
         let hooked_ms = ms_since(started);
         watchdog::beat();
         let overlay = Overlay::show(&self.overlay_window, desktop, backdrop, &view, magnified.as_ref())

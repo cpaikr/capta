@@ -1,6 +1,26 @@
 //! Every private message, hotkey and timer number the tray process uses.
 
-use windows::Win32::UI::WindowsAndMessaging::WM_APP;
+use std::sync::atomic::{AtomicIsize, Ordering};
+
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+
+/// The tray process's hidden window, as a number because handles cannot cross
+/// threads.
+static CONTROL: AtomicIsize = AtomicIsize::new(0);
+
+/// Send what [`post`] is given to `window` from now on.
+pub fn send_to(window: HWND) {
+    CONTROL.store(window.0 as isize, Ordering::Relaxed);
+}
+
+/// Post a message to the tray process's hidden window, from any thread. Never
+/// waits. If the queue is full the message is lost.
+pub fn post(message: u32, wparam: WPARAM, lparam: LPARAM) {
+    let window = HWND(CONTROL.load(Ordering::Relaxed) as *mut _);
+    // SAFETY: posting has no preconditions.
+    let _ = unsafe { PostMessageW(Some(window), message, wparam, lparam) };
+}
 
 /// From the mouse hook: the cursor moved. Read the point with
 /// `hook::latest_point`.

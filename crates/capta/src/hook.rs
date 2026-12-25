@@ -16,14 +16,14 @@
 //! back a page). They let everything else through meanwhile.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use capta_core::geom::Point;
 use capta_core::input::{Button, Filter, Input, Key, KeyInput, KeyVerdict, Keys, Press, Verdict};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
     GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
@@ -36,21 +36,19 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
-    PostMessageW, PostQuitMessage, PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx,
-    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_TIMER,
-    WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1,
+    PostQuitMessage, PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    XBUTTON1,
 };
 
-use crate::messages::{WM_APP_BUTTON, WM_APP_HOOK_DRAIN, WM_APP_KEY, WM_APP_MOVE, WM_APP_WHEEL};
+use crate::messages::{WM_APP_BUTTON, WM_APP_HOOK_DRAIN, WM_APP_KEY, WM_APP_MOVE, WM_APP_WHEEL, post};
 
 /// How long the UI thread waits for the hook to be installed.
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(2);
 /// After capture, the longest the hook waits for owed releases.
 const DRAIN_LIMIT_MS: u32 = 3000;
 
-/// The window that receives the hook's messages.
-static TARGET: AtomicIsize = AtomicIsize::new(0);
 /// The newest cursor point, packed by [`pack`].
 static LATEST: AtomicU64 = AtomicU64::new(0);
 /// A move message is on its way, so the next move need not post another.
@@ -209,13 +207,6 @@ fn classify(message: u32, info: &MSLLHOOKSTRUCT) -> Input {
     }
 }
 
-fn post(message: u32, wparam: WPARAM, lparam: LPARAM) {
-    let target = HWND(TARGET.load(Ordering::Relaxed) as *mut _);
-    // SAFETY: posting never waits. If the queue is full the message is lost,
-    // and a lost move is replaced by the next one.
-    let _ = unsafe { PostMessageW(Some(target), message, wparam, lparam) };
-}
-
 /// Run `decide` on this thread's filter, which is told whether capture is
 /// over. Once it is, and no release is owed any more, end the hook thread.
 fn filter<T>(decide: impl FnOnce(&mut Filter, bool) -> T) -> T {
@@ -316,10 +307,9 @@ pub struct Hook {
 }
 
 impl Hook {
-    /// Install the mouse and keyboard hooks, sending their messages to
-    /// `target`. `start` is the cursor point to report until the first move.
-    pub fn install(target: HWND, start: Point) -> Result<Hook, String> {
-        TARGET.store(target.0 as isize, Ordering::Relaxed);
+    /// Install the mouse and keyboard hooks. `start` is the cursor point to
+    /// report until the first move.
+    pub fn install(start: Point) -> Result<Hook, String> {
         want_keys(Keys::CAPTURE);
         LATEST.store(pack(start), Ordering::Release);
         MOVE_PENDING.store(false, Ordering::Release);

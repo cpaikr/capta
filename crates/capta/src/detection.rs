@@ -19,11 +19,10 @@ use std::time::{Duration, Instant};
 
 use capta_core::geom::Point;
 use capta_core::highlight::{Lookup, Stage};
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
-use crate::messages::WM_APP_FOUND;
+use crate::messages::{WM_APP_FOUND, post};
 use crate::uia::Uia;
 use crate::{log, screen, window};
 
@@ -67,14 +66,12 @@ pub struct Detection {
 }
 
 impl Detection {
-    /// Start the thread. It wakes `target` with `WM_APP_FOUND` when answers
-    /// are waiting.
-    pub fn start(target: HWND) -> std::io::Result<Detection> {
+    /// Start the thread. It posts `WM_APP_FOUND` when answers are waiting.
+    pub fn start() -> std::io::Result<Detection> {
         let shared = Arc::new(Shared { job: Mutex::new(Job::default()), wake: Condvar::new() });
         let (tx, results) = mpsc::channel();
         let theirs = Arc::clone(&shared);
-        let target = target.0 as isize;
-        thread::Builder::new().name("detection".into()).spawn(move || run(&theirs, &tx, HWND(target as *mut _)))?;
+        thread::Builder::new().name("detection".into()).spawn(move || run(&theirs, &tx))?;
         Ok(Detection { shared, results })
     }
 
@@ -124,7 +121,7 @@ pub fn windows_at(p: Point) -> Lookup {
     }
 }
 
-fn run(shared: &Shared, tx: &Sender<Found>, target: HWND) {
+fn run(shared: &Shared, tx: &Sender<Found>) {
     // SAFETY: joins this thread to the multithreaded apartment, which UI
     // Automation clients should use. The thread lives until the process ends.
     let joined = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
@@ -138,9 +135,9 @@ fn run(shared: &Shared, tx: &Sender<Found>, target: HWND) {
     };
     let send = |found: Found| {
         if tx.send(found).is_ok() {
-            // SAFETY: posting never waits. The message carries nothing, so a
-            // stray copy only makes the UI thread look for answers.
-            let _ = unsafe { PostMessageW(Some(target), WM_APP_FOUND, WPARAM(0), LPARAM(0)) };
+            // The message carries nothing, so a stray copy only makes the UI
+            // thread look for answers.
+            post(WM_APP_FOUND, WPARAM(0), LPARAM(0));
         }
     };
     loop {

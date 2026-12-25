@@ -4,22 +4,20 @@
 //! and it is kept out of screen copies. Clicking it cancels the delay. It is
 //! destroyed, and gone from the screen, before the capture starts.
 
-use std::sync::atomic::{AtomicIsize, Ordering};
-
 use capta_core::geom::{Point, Rect};
 use capta_core::image::Canvas;
 use capta_core::marks::{ACCENT, LOUPE_FRAME};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IDC_HAND, LoadCursorW, MA_NOACTIVATE, PostMessageW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IDC_HAND, LoadCursorW, MA_NOACTIVATE,
     RegisterClassExW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowPos,
     WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONUP, WM_MOUSEACTIVATE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{Error, PCWSTR, Result, w};
 
-use crate::messages::WM_APP_COUNTDOWN_CLICKED;
+use crate::messages::{WM_APP_COUNTDOWN_CLICKED, post};
 use crate::overlay::{create_font, draw_text, release_font, update_layered};
 use crate::screen::{self, Dib};
 
@@ -29,17 +27,12 @@ const CLASS: PCWSTR = w!("capta.countdown");
 const SIDE: i32 = 56;
 const MARGIN: i32 = 16;
 
-/// The window told about clicks on the countdown.
-static NOTIFY: AtomicIsize = AtomicIsize::new(0);
-
 unsafe extern "system" fn countdown_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         #[expect(clippy::cast_possible_wrap, reason = "small constant")]
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_LBUTTONUP => {
-            let target = HWND(NOTIFY.load(Ordering::Relaxed) as *mut _);
-            // SAFETY: posting never waits.
-            let _ = unsafe { PostMessageW(Some(target), WM_APP_COUNTDOWN_CLICKED, WPARAM(0), LPARAM(0)) };
+            post(WM_APP_COUNTDOWN_CLICKED, WPARAM(0), LPARAM(0));
             LRESULT(0)
         }
         // SAFETY: default handling with the arguments we were given.
@@ -47,10 +40,8 @@ unsafe extern "system" fn countdown_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
     }
 }
 
-/// Register the window class, telling `notify` about clicks. Call once at
-/// startup.
-pub fn register(notify: HWND) -> Result<()> {
-    NOTIFY.store(notify.0 as isize, Ordering::Relaxed);
+/// Register the window class. Call once at startup.
+pub fn register() -> Result<()> {
     // SAFETY: the class struct is fully initialised and the name is static.
     unsafe {
         let class = WNDCLASSEXW {

@@ -9,10 +9,9 @@ use std::time::{Duration, Instant};
 use capta_core::geom::Point;
 use capta_core::image::Image;
 use capta_editor::library::{CaptureId, Library, Source, shrink};
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows::Win32::Foundation::{LPARAM, WPARAM};
 
-use crate::messages::WM_APP_SAVED;
+use crate::messages::{WM_APP_SAVED, post};
 
 /// The longest side of the picture made for the preview: enough for a screen
 /// at 250 %.
@@ -48,12 +47,10 @@ pub struct Saver {
 }
 
 impl Saver {
-    /// Start the thread. It posts [`WM_APP_SAVED`] to `notify`, a number that
-    /// stands for the window because handles cannot cross threads.
-    pub fn start(library: PathBuf, notify: HWND) -> std::io::Result<Saver> {
+    /// Start the thread. It posts [`WM_APP_SAVED`] when a capture is done.
+    pub fn start(library: PathBuf) -> std::io::Result<Saver> {
         let (jobs, inbox) = mpsc::channel::<(Image, Source, After)>();
         let (outbox, saved) = mpsc::channel();
-        let notify = notify.0 as isize;
         let work = move || {
             for (image, source, after) in inbox {
                 let started = Instant::now();
@@ -62,8 +59,7 @@ impl Saver {
                 if outbox.send(answer).is_err() {
                     return;
                 }
-                // SAFETY: posting never waits.
-                let _ = unsafe { PostMessageW(Some(HWND(notify as *mut _)), WM_APP_SAVED, WPARAM(0), LPARAM(0)) };
+                post(WM_APP_SAVED, WPARAM(0), LPARAM(0));
             }
         };
         let thread = thread::Builder::new().name("storage".into()).spawn(work)?;

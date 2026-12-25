@@ -63,7 +63,7 @@ through one trait, `Host`, that `capta` implements.
 | `screen` | Monitors and their work areas, screen copies and the mouse pointer |
 | `tray`, `clipboard`, `files`, `log` | Tray icon and notifications, clipboard, settings file, log file |
 | `watchdog` | The thread that ends a stuck process |
-| `messages` | Every private message, hotkey and timer number |
+| `messages` | Every private message, hotkey and timer number, and posting to the tray's hidden window |
 
 ## Two processes
 

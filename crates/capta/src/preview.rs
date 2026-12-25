@@ -4,8 +4,6 @@
 //! Like the countdown it never takes the focus, is kept out of screen copies,
 //! and is destroyed before the next capture starts.
 
-use std::sync::atomic::{AtomicIsize, Ordering};
-
 use capta_core::geom::{Point, Rect};
 use capta_core::image::{Canvas, Image};
 use capta_core::marks::{ACCENT, LOUPE_FRAME, scale};
@@ -14,14 +12,14 @@ use capta_editor::library::shrink;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IDC_HAND, LoadCursorW, MA_NOACTIVATE, PostMessageW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IDC_HAND, LoadCursorW, MA_NOACTIVATE,
     RegisterClassExW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowPos,
     WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{Error, PCWSTR, Result, w};
 
-use crate::messages::WM_APP_PREVIEW_CLICKED;
+use crate::messages::{WM_APP_PREVIEW_CLICKED, post};
 use crate::overlay::{create_font, draw_text, release_font, update_layered};
 use crate::screen::{self, Dib};
 
@@ -34,18 +32,13 @@ const ROOM: u32 = 0xFF2E_2E2E;
 const TEXT: u32 = 0x00F2_F2F2;
 const QUIET: u32 = 0x00B8_B8B8;
 
-/// The window told about clicks on the preview.
-static NOTIFY: AtomicIsize = AtomicIsize::new(0);
-
 unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         #[expect(clippy::cast_possible_wrap, reason = "small constant")]
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_LBUTTONUP | WM_RBUTTONUP => {
-            let target = HWND(NOTIFY.load(Ordering::Relaxed) as *mut _);
             let right = WPARAM((msg == WM_RBUTTONUP).into());
-            // SAFETY: posting never waits.
-            let _ = unsafe { PostMessageW(Some(target), WM_APP_PREVIEW_CLICKED, right, LPARAM(0)) };
+            post(WM_APP_PREVIEW_CLICKED, right, LPARAM(0));
             LRESULT(0)
         }
         // SAFETY: default handling with the arguments we were given.
@@ -53,10 +46,8 @@ unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
     }
 }
 
-/// Register the window class, telling `notify` about clicks. Call once at
-/// startup.
-pub fn register(notify: HWND) -> Result<()> {
-    NOTIFY.store(notify.0 as isize, Ordering::Relaxed);
+/// Register the window class. Call once at startup.
+pub fn register() -> Result<()> {
     // SAFETY: the class struct is fully initialised and the name is static.
     unsafe {
         let class = WNDCLASSEXW {
