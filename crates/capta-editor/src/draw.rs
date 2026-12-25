@@ -10,7 +10,7 @@ use capta_core::image::Image;
 use parley::Layout;
 use vello_cpu::color::{AlphaColor, PremulRgba8, Srgb};
 use vello_cpu::kurbo::{self, Affine, BezPath, Cap, Join, Stroke, Vec2};
-use vello_cpu::peniko::{BlendMode, Compose, Extend, ImageQuality, ImageSampler, Mix};
+use vello_cpu::peniko::{BlendMode, Compose, ImageQuality, ImageSampler, Mix};
 use vello_cpu::{Glyph, ImageSource, Pixmap, RenderContext, Resources};
 
 use crate::marks;
@@ -409,10 +409,7 @@ pub fn changes(old: &Document, new: &Document) -> Vec<Rect> {
 }
 
 fn image_paint(pixels: Arc<Pixmap>, quality: ImageQuality) -> vello_cpu::Image {
-    vello_cpu::Image {
-        image: ImageSource::Pixmap(pixels),
-        sampler: ImageSampler { x_extend: Extend::Pad, y_extend: Extend::Pad, quality, alpha: 1.0 },
-    }
+    vello_cpu::Image { image: ImageSource::Pixmap(pixels), sampler: ImageSampler::new().with_quality(quality) }
 }
 
 /// Half the size, each pixel the average of four.

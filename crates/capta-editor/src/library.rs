@@ -198,9 +198,7 @@ impl Library {
             return Ok(Saved { doc, images: vec![(ImageId(0), first)], next: ImageId(1) });
         };
         let doc: Document = serde_json::from_str(&edits).map_err(|_| "The edits of this capture could not be read.")?;
-        let mut used: Vec<u32> = doc.pictures.iter().map(|p| p.image.0).collect();
-        used.sort_unstable();
-        used.dedup();
+        let used: std::collections::BTreeSet<u32> = doc.pictures.iter().map(|p| p.image.0).collect();
         let images = used.into_iter().map(ImageId);
         let images = images.map(|i| Ok((i, files::read(&self.picture(id, i))?))).collect::<Result<_>>()?;
         // Pictures no longer used keep their number, since they stay on disk.
@@ -246,10 +244,9 @@ pub fn shrink(image: &Image, side: i32) -> Image {
     let at = |v: i64| usize::try_from(v).unwrap_or(0);
     let mut out = Vec::with_capacity(at(across * down));
     for y in 0..down {
-        let rows = y * i64::from(h) / down..((y + 1) * i64::from(h) / down).max(y * i64::from(h) / down + 1);
+        let rows = y * i64::from(h) / down..(y + 1) * i64::from(h) / down;
         for x in 0..across {
-            let from = x * i64::from(w) / across;
-            let columns = from..((x + 1) * i64::from(w) / across).max(from + 1);
+            let columns = x * i64::from(w) / across..(x + 1) * i64::from(w) / across;
             let mut sums = [0_u64; 4];
             let mut count = 0;
             for row in rows.clone() {

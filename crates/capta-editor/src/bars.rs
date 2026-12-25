@@ -258,13 +258,11 @@ impl<'a> Bars<'a> {
 
     /// The orange button, with room for a name of width `room`.
     fn main(&mut self, ui: &mut Ui, icon: Icon, name: &str, room: f32, enabled: bool) -> Response {
-        let galley = ui.painter().layout_no_wrap(name.to_owned(), theme::font(14.0), Color32::PLACEHOLDER);
         let (color, response) = button(ui, vec2(room + 46.0, 34.0), name, Kind::Main, enabled);
-        let rect = response.rect;
         // The icon, 17 wide, and a gap of 6 before the word.
-        let content = egui::Rect::from_center_size(rect.center(), galley.size() + vec2(23.0, 0.0));
-        self.icons.paint(ui.painter(), icon, content.left_center() + vec2(8.5, 0.0), 17.0, color);
-        ui.painter().galley(content.left_top() + vec2(23.0, 0.0), galley, color);
+        let left = response.rect.center() - vec2(wide(ui, name, 14.0) / 2.0 + 11.5, 0.0);
+        self.icons.paint(ui.painter(), icon, left + vec2(8.5, 0.0), 17.0, color);
+        ui.painter().text(left + vec2(23.0, 0.0), Align2::LEFT_CENTER, name, theme::font(14.0), color);
         response
     }
 
@@ -279,8 +277,7 @@ impl<'a> Bars<'a> {
 
     /// Something that is on or off.
     fn switch(&mut self, ui: &mut Ui, name: &str, tip: &str, on: bool, act: Act) {
-        let galley = ui.painter().layout_no_wrap(name.to_owned(), theme::font(13.0), Color32::PLACEHOLDER);
-        let size = vec2(galley.size().x + 34.0, 28.0);
+        let size = vec2(wide(ui, name, 13.0) + 34.0, 28.0);
         let (color, response) = button(ui, size, name, Kind::Plain, true);
         let rect = response.rect;
         let mark = egui::Rect::from_center_size(pos2(rect.left() + 15.0, rect.center().y), vec2(14.0, 14.0));
@@ -290,7 +287,7 @@ impl<'a> Bars<'a> {
         } else {
             ui.painter().rect_stroke(mark, 3.0, Stroke::new(1.0, QUIET), StrokeKind::Inside);
         }
-        ui.painter().galley(pos2(rect.left() + 27.0, rect.center().y - galley.size().y / 2.0), galley, color);
+        ui.painter().text(rect.left_center() + vec2(27.0, 0.0), Align2::LEFT_CENTER, name, theme::font(13.0), color);
         response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, name));
         self.ask(response.on_hover_text(tip).clicked(), act);
     }
@@ -524,9 +521,8 @@ impl<'a> Bars<'a> {
             ("Show at full size (Ctrl+1)", Act::ZoomFull)
         };
         let percent = format!("{:.0} %", zoom * 100.0);
-        let galley = ui.painter().layout_no_wrap(percent, theme::font(12.0), Color32::PLACEHOLDER);
         let (color, response) = button(ui, vec2(48.0, 24.0), name, Kind::Plain, true);
-        ui.painter().galley(response.rect.center() - galley.size() / 2.0, galley, color);
+        ui.painter().text(response.rect.center(), Align2::CENTER_CENTER, percent, theme::font(12.0), color);
         let tip = match self.layout {
             Layout::Rows => name.to_owned(),
             // Nothing else says how large the image is.

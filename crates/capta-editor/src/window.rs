@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use capta_core::edit::{Document, Editor, ImageId, Item, MAX_LINE, PADDING, Pointer, Shape, Tool};
 use capta_core::geom::{Point, Rect};
@@ -450,7 +451,7 @@ impl Window {
         let left = self.seen.1 + SETTLE - now;
         // While the window is minimised its time stands still.
         if left > 0.0 && ctx.input(|i| i.viewport().visible()) != Some(false) {
-            ctx.request_repaint_after_secs(left_f32(left));
+            ctx.request_repaint_after(Duration::from_secs_f64(left));
         } else {
             self.store();
         }
@@ -922,10 +923,10 @@ impl Window {
         let now = ctx.input(|i| i.time);
         self.news.take_if(|n| n.until <= now);
         if let Some(news) = &self.news {
-            ctx.request_repaint_after_secs(left_f32(news.until - now));
+            ctx.request_repaint_after(Duration::from_secs_f64(news.until - now));
         }
         if self.copied > now {
-            ctx.request_repaint_after_secs(left_f32(self.copied - now));
+            ctx.request_repaint_after(Duration::from_secs_f64(self.copied - now));
         }
         if let Some(size) = ctx.input(|i| i.viewport().inner_rect).map(|r| r.size()) {
             self.memory.maximized = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
@@ -999,12 +1000,6 @@ fn pointer_on(ui: &Ui, response: &egui::Response) -> Option<Pos2> {
 fn docked(panel: Panel, height: f32, (x, y): (i8, i8)) -> Panel {
     let frame = Frame::new().fill(theme::BAR).inner_margin(Margin::symmetric(x, y));
     panel.exact_size(height).resizable(false).show_separator_line(false).frame(frame)
-}
-
-/// Seconds left, for egui's timer.
-#[expect(clippy::cast_possible_truncation, reason = "a few seconds")]
-const fn left_f32(seconds: f64) -> f32 {
-    seconds as f32
 }
 
 #[cfg(test)]
