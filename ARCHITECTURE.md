@@ -55,7 +55,7 @@ through one trait, `Host`, that `capta` implements.
 | `detection` | The detection thread, and the window-only lookup the UI thread may call |
 | `uia` | The UI Automation client, used only on the detection thread |
 | `window` | Windows under a point and visible windows, from the window manager alone |
-| `overlay` | The layered window and its painting, the toolbar included |
+| `overlay` | The layered window and its painting, the toolbar included. Also creating capta's own windows and showing them on top |
 | `countdown` | The small window that counts down a delayed capture |
 | `saver` | The storage thread |
 | `preview` | The small window with the last capture |

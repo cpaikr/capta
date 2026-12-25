@@ -8,17 +8,14 @@ use capta_core::geom::{Point, Rect};
 use capta_core::image::Canvas;
 use capta_core::marks::{ACCENT, LOUPE_FRAME, scale};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IDC_HAND, LoadCursorW, MA_NOACTIVATE,
-    RegisterClassExW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowPos,
-    WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONUP, WM_MOUSEACTIVATE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    DefWindowProcW, DestroyWindow, MA_NOACTIVATE, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 use windows::core::{Error, PCWSTR, Result, w};
 
 use crate::messages::{WM_APP_COUNTDOWN_CLICKED, post};
-use crate::overlay::{create_font, draw_text, release_font, update_layered};
+use crate::overlay::{create_font, create_window, draw_text, release_font, show_on_top, update_layered};
 use crate::screen::{self, Dib};
 
 const CLASS: PCWSTR = w!("capta.countdown");
@@ -41,25 +38,6 @@ unsafe extern "system" fn countdown_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
     }
 }
 
-/// Register the window class. Call once at startup.
-pub fn register() -> Result<()> {
-    // SAFETY: the class struct is fully initialised and the name is static.
-    unsafe {
-        let class = WNDCLASSEXW {
-            cbSize: size_of::<WNDCLASSEXW>().try_into().unwrap_or(0),
-            lpfnWndProc: Some(countdown_proc),
-            hInstance: GetModuleHandleW(None)?.into(),
-            lpszClassName: CLASS,
-            hCursor: LoadCursorW(None, IDC_HAND)?,
-            ..Default::default()
-        };
-        if RegisterClassExW(&raw const class) == 0 {
-            return Err(Error::from_thread());
-        }
-    }
-    Ok(())
-}
-
 /// The countdown on screen. Dropping it destroys the window.
 pub struct Countdown {
     hwnd: HWND,
@@ -78,24 +56,8 @@ impl Countdown {
         let (side, margin) = (scale(SIDE, dpi), scale(MARGIN, dpi));
         let area = Rect::at(Point::new(work.right - margin - side, work.top + margin), side, side);
         let surface = Dib::new(side, side)?;
-        // SAFETY: a window of our own class; destroyed in Drop, or below if
-        // drawing it fails.
-        let hwnd = unsafe {
-            CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                CLASS,
-                w!("capta countdown"),
-                WS_POPUP,
-                area.left,
-                area.top,
-                side,
-                side,
-                None,
-                None,
-                Some(GetModuleHandleW(None)?.into()),
-                None,
-            )?
-        };
+        let style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        let hwnd = create_window(CLASS, Some(countdown_proc), w!("capta countdown"), style, area)?;
         let mut countdown = Countdown { hwnd, area, surface, font: create_font(side * 3 / 5), shown: 0 };
         // SAFETY: our own window. Without exclusion it is still destroyed
         // before the capture starts.
@@ -103,18 +65,7 @@ impl Countdown {
             let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
         }
         countdown.draw(seconds)?;
-        // SAFETY: our own window; shown without taking the focus.
-        unsafe {
-            SetWindowPos(
-                hwnd,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            )?;
-        }
+        show_on_top(hwnd)?;
         Ok(countdown)
     }
 

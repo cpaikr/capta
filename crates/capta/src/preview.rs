@@ -10,17 +10,14 @@ use capta_core::marks::{ACCENT, LOUPE_FRAME, scale};
 use capta_core::preview::Layout;
 use capta_editor::library::shrink;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IDC_HAND, LoadCursorW, MA_NOACTIVATE,
-    RegisterClassExW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowPos,
-    WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    DefWindowProcW, DestroyWindow, MA_NOACTIVATE, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_RBUTTONUP, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 use windows::core::{Error, PCWSTR, Result, w};
 
 use crate::messages::{WM_APP_PREVIEW_CLICKED, post};
-use crate::overlay::{create_font, draw_text, release_font, update_layered};
+use crate::overlay::{create_font, create_window, draw_text, release_font, show_on_top, update_layered};
 use crate::screen::{self, Dib};
 
 const CLASS: PCWSTR = w!("capta.preview");
@@ -45,25 +42,6 @@ unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
     }
 }
 
-/// Register the window class. Call once at startup.
-pub fn register() -> Result<()> {
-    // SAFETY: the class struct is fully initialised and the name is static.
-    unsafe {
-        let class = WNDCLASSEXW {
-            cbSize: size_of::<WNDCLASSEXW>().try_into().unwrap_or(0),
-            lpfnWndProc: Some(preview_proc),
-            hInstance: GetModuleHandleW(None)?.into(),
-            lpszClassName: CLASS,
-            hCursor: LoadCursorW(None, IDC_HAND)?,
-            ..Default::default()
-        };
-        if RegisterClassExW(&raw const class) == 0 {
-            return Err(Error::from_thread());
-        }
-    }
-    Ok(())
-}
-
 /// The preview on screen. Dropping it destroys the window.
 pub struct Preview {
     hwnd: HWND,
@@ -79,39 +57,13 @@ impl Preview {
         let area = layout.bounds;
         let mut surface = Dib::new(area.width(), area.height())?;
         draw(&mut surface, &layout, dpi, small)?;
-        // SAFETY: a window of our own class; destroyed in Drop.
-        let hwnd = unsafe {
-            CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                CLASS,
-                w!("capta preview"),
-                WS_POPUP,
-                area.left,
-                area.top,
-                area.width(),
-                area.height(),
-                None,
-                None,
-                Some(GetModuleHandleW(None)?.into()),
-                None,
-            )?
-        };
+        let style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        let hwnd = create_window(CLASS, Some(preview_proc), w!("capta preview"), style, area)?;
         // SAFETY: our own window.
         let excluded = unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) }.is_ok();
         let preview = Preview { hwnd, layout, excluded };
         update_layered(hwnd, surface.dc, area, None)?;
-        // SAFETY: our own window; shown without taking the focus.
-        unsafe {
-            SetWindowPos(
-                hwnd,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            )?;
-        }
+        show_on_top(hwnd)?;
         Ok(preview)
     }
 

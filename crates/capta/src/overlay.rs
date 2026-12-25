@@ -33,16 +33,17 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, HWND_TOPMOST, IDC_ARROW, LoadCursorW, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE,
+    CreateWindowExW, DefWindowProcW, HWND_TOPMOST, IDC_HAND, LoadCursorW, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, ULW_ALPHA,
-    UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WDA_EXCLUDEFROMCAPTURE, WM_DPICHANGED, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WM_DPICHANGED,
+    WNDCLASSEXW, WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_POPUP,
 };
-use windows::core::{Error, Result, w};
+use windows::core::{Error, PCWSTR, Result, w};
 
 use crate::screen::{Dib, monitor_at};
 
-const CLASS: windows::core::PCWSTR = w!("capta.overlay");
+const CLASS: PCWSTR = w!("capta.overlay");
 
 unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
@@ -63,40 +64,13 @@ pub struct OverlayWindow {
 }
 
 impl OverlayWindow {
-    /// Register the class and create the hidden window. Call once at startup.
+    /// Create the hidden window. Call once at startup.
     pub fn create() -> Result<OverlayWindow> {
-        // SAFETY: the class struct is fully initialised and the name is
-        // static.
-        unsafe {
-            let instance = GetModuleHandleW(None)?.into();
-            let class = WNDCLASSEXW {
-                cbSize: size_of::<WNDCLASSEXW>().try_into().unwrap_or(0),
-                lpfnWndProc: Some(overlay_proc),
-                hInstance: instance,
-                lpszClassName: CLASS,
-                hCursor: LoadCursorW(None, IDC_ARROW)?,
-                ..Default::default()
-            };
-            if RegisterClassExW(&raw const class) == 0 {
-                return Err(Error::from_thread());
-            }
-            let hwnd = CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                CLASS,
-                w!("capta"),
-                WS_POPUP,
-                0,
-                0,
-                1,
-                1,
-                None,
-                None,
-                Some(instance),
-                None,
-            )?;
-            let excluded_from_capture = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok();
-            Ok(OverlayWindow { hwnd, excluded_from_capture })
-        }
+        let style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        let hwnd = create_window(CLASS, Some(overlay_proc), w!("capta"), style, Rect::new(0, 0, 1, 1))?;
+        // SAFETY: our own window.
+        let excluded_from_capture = unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) }.is_ok();
+        Ok(OverlayWindow { hwnd, excluded_from_capture })
     }
 }
 
@@ -137,18 +111,7 @@ impl Overlay {
         // The first frame also moves and sizes the window to `desktop`. If a
         // step fails, dropping `overlay` hides the window again.
         overlay.draw(backdrop, view, magnified)?;
-        // SAFETY: our own window; shown without taking the focus.
-        unsafe {
-            SetWindowPos(
-                overlay.hwnd,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            )?;
-        }
+        show_on_top(overlay.hwnd)?;
         Ok(overlay)
     }
 
@@ -457,6 +420,48 @@ fn level_word(kind: LevelKind) -> Option<&'static str> {
         LevelKind::WorkArea => Some("Screen without taskbar"),
         LevelKind::Screen => Some("Screen"),
     }
+}
+
+/// Create a window of capta's own at `area`, not shown yet, whose messages
+/// `proc` answers.
+pub fn create_window(class: PCWSTR, proc: WNDPROC, title: PCWSTR, style: WINDOW_EX_STYLE, area: Rect) -> Result<HWND> {
+    // SAFETY: the class struct is fully initialised and the names are static.
+    unsafe {
+        let instance = GetModuleHandleW(None)?.into();
+        let info = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>().try_into().unwrap_or(0),
+            lpfnWndProc: proc,
+            hInstance: instance,
+            lpszClassName: class,
+            // Only the countdown and the preview are ever under the pointer.
+            hCursor: LoadCursorW(None, IDC_HAND)?,
+            ..Default::default()
+        };
+        // Fails when the class is there from an earlier window, which does no
+        // harm. After any other failure there is no window either.
+        RegisterClassExW(&raw const info);
+        CreateWindowExW(
+            style,
+            class,
+            title,
+            WS_POPUP,
+            area.left,
+            area.top,
+            area.width(),
+            area.height(),
+            None,
+            None,
+            Some(instance),
+            None,
+        )
+    }
+}
+
+/// Show a window over all others, without giving it the focus.
+pub fn show_on_top(hwnd: HWND) -> Result<()> {
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+    // SAFETY: a window of our own.
+    unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) }
 }
 
 /// Give a layered window the bitmap in `dc`, placed at `area`: all of it, or

@@ -21,19 +21,17 @@ use capta_core::settings::{CaptureMode, Settings};
 use capta_editor::Open;
 use capta_editor::library::CaptureId;
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, VK_F10, VK_F11, VK_F12,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, MSG, PBT_APMSUSPEND, PostQuitMessage,
-    RegisterClassExW, RegisterWindowMessageW, SetTimer, TranslateMessage, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY,
-    WM_LBUTTONUP, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW,
-    WS_POPUP,
+    DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, MSG, PBT_APMSUSPEND, PostQuitMessage,
+    RegisterWindowMessageW, SetTimer, TranslateMessage, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP,
+    WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_TIMER, WS_EX_TOOLWINDOW,
 };
 use windows::core::{Error, w};
 
-use crate::countdown::{self, Countdown};
+use crate::countdown::Countdown;
 use crate::detection::{self, Detection, Found};
 use crate::hook::{self, Hook};
 use crate::messages::{
@@ -41,8 +39,8 @@ use crate::messages::{
     WM_APP_BUTTON, WM_APP_COUNTDOWN_CLICKED, WM_APP_FOUND, WM_APP_KEY, WM_APP_MOVE, WM_APP_PREVIEW_CLICKED,
     WM_APP_SAVED, WM_APP_TRAY, WM_APP_WHEEL, post, send_to,
 };
-use crate::overlay::{Overlay, OverlayWindow};
-use crate::preview::{self, Preview};
+use crate::overlay::{Overlay, OverlayWindow, create_window};
+use crate::preview::Preview;
 use crate::saver::{After, Saved, Saver};
 use crate::screen::{self, Pointer};
 use crate::tray::{self, Command, Tray};
@@ -73,7 +71,9 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
 /// Run the tray app until Exit. Returns the process exit code.
 pub fn run() -> Result<(), Error> {
-    let hwnd = create_control_window()?;
+    // Never shown. A top-level window, because only those receive broadcasts
+    // such as the taskbar restarting.
+    let hwnd = create_window(w!("capta.tray"), Some(control_proc), w!("capta"), WS_EX_TOOLWINDOW, Rect::default())?;
     send_to(hwnd);
     let detection = Detection::start().map_err(|e| Error::new(E_FAIL, e.to_string()))?;
     let app = App::new(hwnd, OverlayWindow::create()?, detection)?;
@@ -91,39 +91,6 @@ pub fn run() -> Result<(), Error> {
     APP.with(|cell| cell.borrow_mut().take());
     log::info("capta stopped");
     Ok(())
-}
-
-fn create_control_window() -> Result<HWND, Error> {
-    // SAFETY: plain class registration and window creation. The window is
-    // never shown; it is top-level so it receives broadcasts such as the
-    // taskbar restarting.
-    unsafe {
-        let instance = GetModuleHandleW(None)?.into();
-        let class = WNDCLASSEXW {
-            cbSize: size_of::<WNDCLASSEXW>().try_into().unwrap_or(0),
-            lpfnWndProc: Some(control_proc),
-            hInstance: instance,
-            lpszClassName: w!("capta.tray"),
-            ..Default::default()
-        };
-        if RegisterClassExW(&raw const class) == 0 {
-            return Err(Error::from_thread());
-        }
-        CreateWindowExW(
-            WS_EX_TOOLWINDOW,
-            w!("capta.tray"),
-            w!("capta"),
-            WS_POPUP,
-            0,
-            0,
-            0,
-            0,
-            None,
-            None,
-            Some(instance),
-            None,
-        )
-    }
 }
 
 unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -241,8 +208,6 @@ impl App {
         };
         // Electron apps expose their elements only once asked, so ask early.
         app.detection.warm_up();
-        countdown::register()?;
-        preview::register()?;
         let modifiers = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
         let mut taken = Vec::new();
         let hotkeys = [

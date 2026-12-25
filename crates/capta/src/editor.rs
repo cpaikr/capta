@@ -17,17 +17,16 @@ use capta_editor::library::CaptureId;
 use capta_editor::{Ask, Host, Open, Pasted, Start};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, INPUT, SendInput};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
-    GetMessageW, GetWindowThreadProcessId, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, WM_DESTROY,
-    WM_ENDSESSION, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    AllowSetForegroundWindow, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
+    GetWindowThreadProcessId, MSG, PostMessageW, PostQuitMessage, WM_DESTROY, WM_ENDSESSION, WS_EX_TOOLWINDOW,
 };
 use windows::core::{Error, Owned, PCWSTR, w};
 
 use crate::messages::{WM_APP_CLOSING, WM_APP_OPEN};
+use crate::overlay::create_window;
 use crate::{clipboard, dialogs, files, log, screen};
 
 /// The first argument of the editor's process. What to open follows as the
@@ -318,36 +317,12 @@ fn listen(inbox: Inbox) -> windows::core::Result<()> {
     INBOX.with(|cell| {
         let _ = cell.set(inbox);
     });
-    // SAFETY: plain class registration, a window that is never shown, and its
-    // message loop, all on this thread. It is a top-level window because
-    // message-only ones do not hear of a shutdown.
+    // Never shown. A top-level window, because message-only ones do not hear
+    // of a shutdown.
+    create_window(CLASS, Some(inbox_proc), w!("capta editor"), WS_EX_TOOLWINDOW, Rect::default())?;
+    let mut msg = MSG::default();
+    // SAFETY: the standard message loop, on the window's thread.
     unsafe {
-        let instance = GetModuleHandleW(None)?.into();
-        let class = WNDCLASSEXW {
-            cbSize: size_of::<WNDCLASSEXW>().try_into().unwrap_or(0),
-            lpfnWndProc: Some(inbox_proc),
-            hInstance: instance,
-            lpszClassName: CLASS,
-            ..Default::default()
-        };
-        if RegisterClassExW(&raw const class) == 0 {
-            return Err(Error::from_thread());
-        }
-        CreateWindowExW(
-            WS_EX_TOOLWINDOW,
-            CLASS,
-            w!("capta editor"),
-            WS_POPUP,
-            0,
-            0,
-            0,
-            0,
-            None,
-            None,
-            Some(instance),
-            None,
-        )?;
-        let mut msg = MSG::default();
         while GetMessageW(&raw mut msg, None, 0, 0).0 > 0 {
             DispatchMessageW(&raw const msg);
         }
