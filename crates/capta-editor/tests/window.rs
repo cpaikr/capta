@@ -13,8 +13,8 @@ use capta_editor::library::{CaptureId, Layout, Library, Saved, Source};
 use capta_editor::{Ask, Host, Open, Pasted, Start, Window};
 use eframe::egui::accesskit::Role;
 use eframe::egui::{
-    self, Event, ImeEvent, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Rect, TouchPhase, Ui,
-    ViewportCommand, ViewportEvent, ViewportId, pos2, vec2,
+    self, Color32, Event, ImeEvent, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Rect,
+    TouchPhase, Ui, ViewportCommand, ViewportEvent, ViewportId, pos2, vec2,
 };
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, Node};
@@ -759,6 +759,22 @@ fn choosing_a_part_to_copy_moves_no_button() {
         assert_eq!(t.harness.query_all_by_label("Copy part").count(), 2, "the tool and the button");
         assert_eq!(before, ["Undo", "Redo", "Save"].map(|name| t.place(name)));
     }
+}
+
+#[test]
+fn the_colour_in_use_shows_that_it_has_the_focus() {
+    let mut t = Test::pasted("focus");
+    t.key(Key::B);
+    // White frames, as round everything else that has the focus.
+    let frames = |t: &Test| {
+        let shapes = &t.harness.output().shapes;
+        let white = |s: &egui::Shape| matches!(s, egui::Shape::Rect(r) if r.stroke.color == Color32::from_rgb(0xF2, 0xF2, 0xF2));
+        shapes.iter().filter(|s| white(&s.shape)).count()
+    };
+    let before = frames(&t);
+    t.harness.get_by_label("Red").focus();
+    t.steps();
+    assert_eq!(frames(&t), before + 1);
 }
 
 #[test]

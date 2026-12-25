@@ -597,10 +597,15 @@ fn button(ui: &mut Ui, size: egui::Vec2, name: &str, kind: Kind, enabled: bool) 
         _ => (Color32::TRANSPARENT, TEXT),
     };
     ui.painter().rect_filled(rect, RADIUS, fill);
+    focus(ui, rect, &response);
+    (color, response)
+}
+
+/// A frame inside a control that was reached with the keyboard.
+fn focus(ui: &Ui, rect: egui::Rect, response: &Response) {
     if response.has_focus() {
         ui.painter().rect_stroke(rect.shrink(1.0), RADIUS, Stroke::new(2.0, TEXT), StrokeKind::Inside);
     }
-    (color, response)
 }
 
 /// A colour to choose, with a ring round it if it is the chosen one.
@@ -613,11 +618,12 @@ fn swatch(ui: &mut Ui, color: Color, chosen: bool) -> Response {
     let (edge, disc) = if black { (TEXT, 6.0) } else { (theme::SWATCH_EDGE, 8.0) };
     ui.painter().circle_filled(at, 9.0, edge);
     ui.painter().circle_filled(at, disc, theme::screen(color));
-    if chosen || response.has_focus() {
-        ui.painter().circle_stroke(at, 11.0, Stroke::new(2.0, if chosen { ACCENT } else { TEXT }));
+    if chosen {
+        ui.painter().circle_stroke(at, 11.0, Stroke::new(2.0, ACCENT));
     } else if response.hovered() {
         ui.painter().circle_stroke(at, 11.0, Stroke::new(1.0, QUIET));
     }
+    focus(ui, rect, &response);
     response
 }
 
