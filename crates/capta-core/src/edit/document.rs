@@ -550,13 +550,13 @@ impl Document {
         self.settle(&before, &[Item::Picture(self.pictures.len() - 1)]);
     }
 
-    /// Cut off highlights and black-outs at the edge of the canvas, so they
-    /// do not colour what is added beside it. Returns how far down the ones
+    /// Cut off highlights, black-outs and seams at the edge of the canvas, so
+    /// they do not cover what is added beside it. Returns how far down the ones
     /// reach that still hide something out there.
     fn trim_covers(&mut self) -> i32 {
         let (before, canvas) = (self.clone(), self.canvas);
         let origins = self.keep_marks(|m| match &mut m.shape {
-            Shape::Highlight { area } | Shape::Redact { area, .. } => {
+            Shape::Highlight { area } | Shape::Redact { area, .. } | Shape::Tear { area, .. } => {
                 area.intersect(&canvas).map(|inside| *area = inside).is_some()
             }
             _ => true,
@@ -1373,6 +1373,20 @@ mod tests {
         d.add_picture(ImageId(1), 200, 100);
         d.cut_out(Axis::Rows, Rect::new(0, 280, 400, 330), true);
         assert_eq!(seams(&d), [Rect::new(0, 280, 400, 294)]);
+    }
+
+    #[test]
+    fn a_seam_ends_where_the_image_does_when_another_is_pasted() {
+        let mut d = one();
+        d.cut_out(Axis::Columns, Rect::new(100, 0, 150, 300), true);
+        let before = d.clone();
+        // Both parts trimmed to their upper half.
+        for p in &mut d.pictures {
+            p.clip.bottom = 150;
+        }
+        d.settle(&before, &[Item::Picture(0)]);
+        d.add_picture(ImageId(1), 200, 100);
+        assert_eq!(d.marks[0].area(), Some(Rect::new(100, 0, 114, 150)));
     }
 
     #[test]
