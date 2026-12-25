@@ -88,13 +88,10 @@ fn tell(inbox: HWND, open: Open) -> windows::core::Result<()> {
         GetWindowThreadProcessId(inbox, Some(&raw mut process));
     }
     let_forward(process);
+    #[expect(clippy::cast_possible_truncation, reason = "capta is built for 64-bit Windows only")]
+    let code = LPARAM(open.code() as isize);
     // SAFETY: posting never waits.
-    unsafe { PostMessageW(Some(inbox), WM_APP_OPEN, WPARAM(0), LPARAM(code(open))) }
-}
-
-#[expect(clippy::cast_possible_truncation, reason = "capta is built for 64-bit Windows only")]
-const fn code(open: Open) -> isize {
-    open.code() as isize
+    unsafe { PostMessageW(Some(inbox), WM_APP_OPEN, WPARAM(0), code) }
 }
 
 /// Run the editor until its window is closed. If there is one already, that
