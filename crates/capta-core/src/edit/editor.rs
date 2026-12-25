@@ -937,8 +937,10 @@ impl Editor {
     }
 
     pub fn set_axis(&mut self, axis: Axis) {
-        self.looks.axis = axis;
-        self.area = None;
+        if self.looks.axis != axis {
+            self.looks.axis = axis;
+            self.area = None;
+        }
     }
 
     pub const fn set_tear(&mut self, tear: bool) {
@@ -1553,7 +1555,8 @@ mod tests {
         let mut e = editor();
         e.set_tool(Tool::CutOut);
         drag(&mut e, at(100, 100), at(110, 200));
-        assert_eq!(e.area(), Some(Rect::new(0, 100, 400, 200)));
+        e.set_axis(Axis::Rows);
+        assert_eq!(e.area(), Some(Rect::new(0, 100, 400, 200)), "it cuts that way already");
         e.set_axis(Axis::Columns);
         assert_eq!(e.area(), None);
         drag(&mut e, at(100, 100), at(180, 104));
