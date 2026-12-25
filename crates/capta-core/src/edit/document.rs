@@ -2,8 +2,8 @@
 //!
 //! Coordinates count pixels of the finished image and mark the lines between
 //! pixels, so a rectangle from 0 to 10 covers pixels 0 to 9. They can be
-//! negative: pasting or drawing left of or above the first picture moves the
-//! canvas's edge, not everything else.
+//! negative: dragging or drawing something left of or above the first picture
+//! moves the canvas's edge, not everything else.
 
 use serde::{Deserialize, Serialize};
 
@@ -53,8 +53,8 @@ pub struct Picture {
 pub struct Mark {
     pub shape: Shape,
     pub color: Color,
-    /// Line width of a box or arrow, diameter of a sticker, or text size of a
-    /// balloon. The other shapes ignore it.
+    /// Line width of a box, diameter of a sticker, or text size of a balloon. An
+    /// arrow's line is thinner than this. The other shapes ignore it.
     pub size: i32,
 }
 
@@ -375,7 +375,7 @@ impl Mark {
     /// Follow a picture whose visible part goes from `from` to `to`, if the
     /// mark lies on it according to `on`. Each end of an arrow or balloon
     /// follows what it is on. Rectangles scale with the picture; stickers and
-    /// text keep their size. Black-outs have rules of their own, see `keep_hidden`.
+    /// text keep their size. Black-outs have rules of their own, see `move_cover`.
     fn follow(&mut self, from: Rect, to: Rect, on: impl Fn(Point) -> Option<bool>) {
         let moved = |p: Point| map(p, from, to);
         // Whether each of two ends moves. One that lies on no picture goes
@@ -662,9 +662,8 @@ impl Document {
         self.pictures.iter().rposition(|p| p.clip.contains(at))
     }
 
-    /// Keep only `area`. The pixels outside are dropped, not hidden, so neither
-    /// pasting something there later nor pulling out a picture's edge can
-    /// bring them back. A mark that crosses the edge is kept whole.
+    /// Keep only `area` and drop the pixels outside for good. Highlights,
+    /// black-outs and seams end at its edge; other marks that cross it stay whole.
     pub(super) fn crop(&mut self, area: Rect) {
         let Some(area) = self.canvas.intersect(&area) else { return };
         let before = self.clone();

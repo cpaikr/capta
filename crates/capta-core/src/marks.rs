@@ -14,8 +14,8 @@ pub const ACCENT: u32 = 0xFFFF_8C00;
 pub const LOUPE_FRAME: u32 = 0xFF20_2020;
 pub const CENTER_DARK: u32 = 0xFF00_0000;
 pub const CENTER_LIGHT: u32 = 0xFFFF_FFFF;
-/// The frame of a region being adjusted alternates these, and its handles
-/// are light with a dark edge, so both show on light and dark pictures.
+/// The frame of a region being adjusted alternates this and [`ACCENT`], and its
+/// handles are light with a dark edge, so both show on light and dark pictures.
 pub const DASH_LIGHT: u32 = 0xFFFF_FFFF;
 pub const HANDLE_FILL: u32 = 0xFFFF_FFFF;
 pub const HANDLE_EDGE: u32 = 0xFF20_2020;
@@ -64,9 +64,9 @@ pub fn magnifier_source(cursor: Point) -> Rect {
     Rect::at(cursor, 1, 1).inflate(MAGNIFIER_REACH)
 }
 
-/// The text under the magnifier: the cursor position, the size once a drag has
-/// started, and then which level is highlighted or that Enter copies. An
-/// element needs no word: the highlight shows what it is.
+/// The text under the magnifier: the cursor position, the size of what is
+/// highlighted or selected, and then which level is highlighted or that Enter
+/// copies. An element needs no word: the highlight shows what it is.
 pub fn label_text(view: &View) -> String {
     let size = view.selection.map_or_else(String::new, |s| format!("    {} \u{d7} {}", s.width(), s.height()));
     let last = match (view.level, view.toolbar) {
@@ -107,8 +107,8 @@ pub struct Loupe {
 
 impl Marks {
     /// Lay out the marks for `view`. `monitor` is the monitor under the cursor
-    /// and `style` its scale, and `label_size` the measured size of
-    /// [`label_text`]. The handles follow the toolbar's scale, which is that of
+    /// and `style` its scale, and `label_size` the measured size of the text under
+    /// the magnifier. The handles follow the toolbar's scale, which is that of
     /// the monitor holding the region.
     pub fn layout(view: &View, monitor: Rect, style: &Style, label_size: (i32, i32)) -> Marks {
         let handles = view.selection.zip(view.toolbar).map(|(s, t)| handles(s, &Style::for_dpi(t.layout.dpi)));

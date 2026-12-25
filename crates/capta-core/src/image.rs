@@ -16,7 +16,7 @@ const DIM_KEEP: u32 = 153;
 /// overlay is drawn over the moving screen.
 pub const LIVE_DIM: u32 = (255 - DIM_KEEP) << 24;
 
-/// An owned picture of part of the desktop.
+/// An owned picture: a screen copy, a pasted or opened image, or a drawn one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Image {
     width: i32,

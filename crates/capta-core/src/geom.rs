@@ -1,4 +1,5 @@
-//! Points and rectangles in physical pixels on the virtual desktop.
+//! Points and rectangles in physical pixels on the virtual desktop, or in
+//! pixels of an image.
 //!
 //! Coordinates can be negative when a monitor sits left of or above the main
 //! one. Rectangles are half-open: a pixel `(x, y)` is inside when
@@ -103,8 +104,7 @@ impl Rect {
         Rect::new(self.left + dx, self.top + dy, self.right + dx, self.bottom + dy)
     }
 
-    /// The parts of this rectangle outside `hole`: up to four rectangles that do
-    /// not overlap each other. Used to repaint only what changed.
+    /// The parts of this rectangle outside `hole`: up to four that do not overlap.
     pub fn subtract(&self, hole: &Rect) -> Vec<Rect> {
         let Some(h) = self.intersect(hole) else {
             return if self.is_empty() { Vec::new() } else { vec![*self] };

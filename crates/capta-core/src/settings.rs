@@ -19,8 +19,7 @@ pub struct Settings {
     /// Draw the mouse pointer, as it was when the capture started, into the
     /// result.
     pub include_cursor: bool,
-    /// Keep a dragged region or a clicked highlight on screen to be adjusted
-    /// until Enter, instead of copying it at once.
+    /// Keep the selection on screen to be adjusted, instead of copying it at once.
     pub adjust_region: bool,
     /// How long a delayed capture counts down.
     pub delay: Duration,
@@ -48,7 +47,7 @@ pub const DEFAULT_FILE: &str = r#"# capta settings. Changes apply from the next 
 
 # "frozen": the screen stops when a capture starts, so menus and tooltips stay
 #           in the shot.
-# "live":   the screen keeps moving, and is copied when the drag ends.
+# "live":   the screen keeps moving, and is copied when the selection is done.
 capture = "frozen"
 
 # true: draw the mouse pointer into the capture, where it was when the capture

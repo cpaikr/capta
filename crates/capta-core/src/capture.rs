@@ -33,8 +33,8 @@ pub const IDLE_LIMIT: Duration = Duration::from_mins(1);
 /// A capture ends by itself after this long even while input keeps coming,
 /// for example from a mouse that jitters on the desk.
 pub const CAPTURE_LIMIT: Duration = Duration::from_mins(5);
-/// When the newest point has had no element answer for this long, its window
-/// is highlighted instead. A slow app must not leave the highlight behind.
+/// When lookups have had no element answer for this long, the window at the newest
+/// point is highlighted instead. A slow app must not leave the highlight behind.
 pub const FALLBACK_AFTER: Duration = Duration::from_millis(250);
 /// Wheel movement for one step, as Windows reports one notch.
 pub const WHEEL_NOTCH: i32 = 120;
@@ -612,8 +612,8 @@ impl Session {
     }
 }
 
-/// Keep a point on a pixel of `r`. The cursor cannot leave the monitors, but a
-/// hook can report a point from just before a display change.
+/// Keep a point on a pixel of `r`. An arrow key can ask for one past the edge, and
+/// a hook can report one from just before a display change.
 fn clamp(p: Point, r: Rect) -> Point {
     Point::new(p.x.clamp(r.left, (r.right - 1).max(r.left)), p.y.clamp(r.top, (r.bottom - 1).max(r.top)))
 }

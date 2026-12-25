@@ -21,7 +21,7 @@ struct Line {
 }
 
 pub struct Snap {
-    /// Edges, middles, and the usual gap beside each picture.
+    /// The edges of each picture and the usual gap beside it, or other stickers.
     x: Vec<Line>,
     y: Vec<Line>,
     reach: i32,

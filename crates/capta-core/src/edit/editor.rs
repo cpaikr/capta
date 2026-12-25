@@ -577,7 +577,7 @@ impl Editor {
             Shape::Balloon { .. } if g.left_text && !g.moved => false,
             Shape::Balloon { area, .. } => {
                 if !g.moved {
-                    // A click makes a text box whose text starts there.
+                    // A click makes a text box with its corner there.
                     *area = Rect::at(g.from, 2 * PADDING, 2 * PADDING + mark.size);
                 }
                 self.writing = Some(Writing { mark: index, before: g.before.clone() });
@@ -858,7 +858,7 @@ impl Editor {
 
     // ---- Settings of the tool or the selected mark ---------------------
 
-    /// Change the selected mark, and what the tool draws next.
+    /// Change the mark being typed into, or else the selected one as one step.
     fn restyle(&mut self, edit: impl Fn(&mut Mark)) {
         if let Some(w) = &self.writing {
             // Part of the same step as the typing.
@@ -1648,7 +1648,7 @@ mod tests {
         // Back on it: the same balloon, not one on top.
         click(&mut e, 60, 60);
         assert_eq!((e.writing(), e.doc().marks.len()), (Some(0), 1));
-        // A drag from the text to elsewhere still draws.
+        // Unlike a click, a drag elsewhere draws another one.
         drag(&mut e, at(300, 200), at(200, 250));
         assert_eq!((e.writing(), e.doc().marks.len()), (Some(1), 2));
     }

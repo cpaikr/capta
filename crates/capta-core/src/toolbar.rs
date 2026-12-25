@@ -18,7 +18,7 @@ const FIELD_WIDTH: i32 = 52;
 const FIELD_HEIGHT: i32 = 24;
 /// Room for the "×" between the fields.
 const TIMES: i32 = 14;
-/// Space between groups: capture, the fields, the other buttons.
+/// Space between groups: capture and edit, the fields, the other buttons.
 const SEPARATOR: i32 = 8;
 /// Space between the region and the toolbar. More than the grip on the
 /// region's edges, so a press on the toolbar is never meant for an edge.

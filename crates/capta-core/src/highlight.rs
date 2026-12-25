@@ -20,7 +20,7 @@ pub const SAME_EDGES: i32 = 2;
 pub enum LevelKind {
     /// A UI Automation element or one of its parents.
     Element,
-    /// A child window, used only when UI Automation found nothing.
+    /// A child window, used where UI Automation found nothing as fine: see [`chain`].
     ChildWindow,
     /// The top-level window.
     Window,
@@ -50,7 +50,7 @@ pub struct Monitor {
 pub enum Stage {
     /// The innermost element only. Its parents follow in a `Final` lookup.
     Leaf,
-    /// The element and its parents.
+    /// The element and its parents, or only windows when there is no element inside the window.
     Final,
     /// Windows only, without UI Automation: the fallback when an answer is
     /// late. An element answer for the same point may still replace it.
