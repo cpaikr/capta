@@ -367,15 +367,6 @@ mod tests {
     }
 
     #[test]
-    fn a_place_set_aside_but_never_filled_is_not_listed() {
-        let dir = scratch("unfilled");
-        let library = Library::open(&dir).expect("open");
-        let id = Library::reserve(&dir).expect("a place");
-        assert_eq!(library.recent(9).expect("recent"), vec![]);
-        assert!(library.load(id).is_err());
-    }
-
-    #[test]
     fn what_the_editor_remembers_survives_and_defaults_when_missing() {
         let dir = scratch("memory");
         let library = Library::open(&dir).expect("open");

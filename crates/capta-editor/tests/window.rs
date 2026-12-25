@@ -377,9 +377,12 @@ fn korean_typed_into_a_balloon_is_kept_even_when_closed_midway() {
         t.harness.event(Event::Text(text.into()));
         t.harness.key_up(key);
     }
-    t.compose(&["ㅇ", "애", "액"]);
+    t.compose(&["ㅇ", "이"]);
+    // Shift, for the double consonant, is a key of its own and ends nothing.
+    t.harness.key_press_modifiers(Modifiers::SHIFT, Key::ShiftLeft);
+    t.compose(&["있"]);
     let saved = t.close();
-    assert_eq!(texts(&saved[0]), ["금bc액"]);
+    assert_eq!(texts(&saved[0]), ["금bc있"]);
     let Shape::Balloon { tip, area, .. } = &saved[0].doc.marks[0].shape else { panic!("a balloon") };
     assert!(tip.is_some_and(|p| (p.x, p.y) == (50, 50)), "{tip:?}");
     assert!(area.contains(capta_core::geom::Point::new(220, 190)), "{area:?}");
@@ -547,17 +550,6 @@ fn what_a_tool_was_set_to_is_remembered_the_next_time() {
     let saved = t.close();
     let mark = &saved[0].doc.marks[0];
     assert_eq!((mark.color.0, mark.size), (0x1E_88E5, 6));
-}
-
-#[test]
-fn an_unusable_library_is_reported_and_editing_still_works() {
-    let file = Scratch::new("blocked");
-    fs::write(&*file, "in the way").expect("write");
-    let mut t = Test::again(Rc::new(file), Open::Nothing);
-    t.paste(400, 300, PAPER);
-    assert!(t.harness.query_by_label_contains("capture library could not be").is_some());
-    t.paste(400, 300, PAPER);
-    assert_eq!(t.copied().height(), 616);
 }
 
 #[test]
@@ -977,6 +969,9 @@ fn a_library_that_works_again_gets_everything_from_before() {
     let mut t = Test::again(Rc::new(file), Open::Nothing);
     assert!(t.closes(), "there is nothing to lose");
     t.paste(400, 300, PAPER);
+    // Meanwhile the user is told, and can go on.
+    assert!(t.harness.query_by_label_contains("capture library could not be").is_some());
+    assert_eq!(t.copied().height(), 300);
     t.key(Key::B);
     t.drag((-50.0, -50.0), (50.0, 50.0));
     // Also what is no longer on screen.
@@ -1019,20 +1014,6 @@ fn what_is_typed_is_saved_while_typing() {
     t.harness.event(Event::Ime(ImeEvent::Commit("그".into())));
     t.steps();
     assert_eq!(texts(&t.close()[0]), ["그"]);
-}
-
-#[test]
-fn shift_in_the_middle_of_a_syllable_does_not_double_it() {
-    let mut t = Test::pasted("shift");
-    t.key(Key::T);
-    t.click(0.0, 0.0);
-    t.compose(&["ㅇ", "이"]);
-    t.harness.key_press_modifiers(Modifiers::SHIFT, Key::ShiftLeft);
-    t.steps();
-    t.compose(&["있", ""]);
-    t.harness.event(Event::Ime(ImeEvent::Commit("있".into())));
-    t.steps();
-    assert_eq!(texts(&t.close()[0]), ["있"]);
 }
 
 #[test]
