@@ -113,7 +113,7 @@ pub fn hint(editor: &Editor) -> &'static str {
         Tool::Select if editor.selected().is_some() => match editor.selected_mark().map(|m| &m.shape) {
             Some(Shape::Balloon { .. }) => "Double-click to change the text. Delete removes it.",
             Some(_) => "Drag to move, or use the arrow keys. Delete removes it.",
-            None if editor.doc().pictures.len() > 1 => "Drag to move. Corners resize, sides trim.",
+            None if editor.doc().has_others() => "Drag to move. Corners resize, sides trim.",
             None => "Paste another image to put it below this one.",
         },
         Tool::Select => "Click something to select it.",
@@ -436,7 +436,7 @@ impl<'a> Bars<'a> {
     }
 
     fn for_pictures(&mut self, ui: &mut Ui, doc: &Document) {
-        if matches!(self.editor.selected(), Some(Item::Picture(_))) && doc.pictures.len() > 1 {
+        if matches!(self.editor.selected(), Some(Item::Picture(_))) && doc.has_others() {
             self.word(ui, "To front", "Put this picture over the others", Kind::Plain, true, Act::Raise(true));
             self.word(ui, "To back", "Put this picture under the others", Kind::Plain, true, Act::Raise(false));
             if self.layout == Layout::Rows {

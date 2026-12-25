@@ -500,7 +500,7 @@ impl Document {
             self.canvas = before.canvas;
             for item in items {
                 if let Item::Picture(i) = *item {
-                    self.canvas = self.canvas.union(&self.pictures[i].clip);
+                    self.canvas = self.canvas.union(&self.whole(i).clip);
                 }
             }
             // The marks that went along with a picture changed too.
@@ -561,40 +561,74 @@ impl Document {
         origins
     }
 
+    /// The whole picture that the one at `index` is a part of. A cut-out makes
+    /// parts that show the same image, and they stay one picture.
+    pub fn whole(&self, index: usize) -> Picture {
+        let one = self.pictures[index];
+        self.pictures.iter().filter(|p| p.image == one.image).fold(one, |all, p| Picture {
+            source: all.source.union(&p.source),
+            place: all.place.union(&p.place),
+            clip: all.clip.union(&p.clip),
+            ..all
+        })
+    }
+
+    /// Whether there is more than one picture, or it has nowhere to go.
+    pub fn has_others(&self) -> bool {
+        self.pictures.windows(2).any(|p| p[0].image != p[1].image)
+    }
+
+    /// Whether the seam at `area` joins the parts of `whole`.
+    pub(super) fn joins(&self, area: Rect, whole: &Picture) -> bool {
+        let mut parts = self.pictures.iter().filter(|p| p.image == whole.image);
+        whole.place.encloses(&area) && parts.all(|p| p.clip.intersect(&area).is_none())
+    }
+
     /// Move or scale a picture so its visible part fills `to`. What is marked
     /// on it goes with it, so a black-out stays over what it hides.
     pub(super) fn fit_picture(&mut self, index: usize, to: Rect) {
         let before = self.clone();
-        let picture = &mut self.pictures[index];
-        let from = picture.clip;
-        (picture.place, picture.clip) = (mapped(picture.place, from, to), to);
+        let whole = before.whole(index);
+        let from = whole.clip;
+        for part in self.pictures.iter_mut().filter(|p| p.image == whole.image) {
+            (part.place, part.clip) = (mapped(part.place, from, to), mapped(part.clip, from, to));
+        }
         self.marks.clear();
         let mut origins = Vec::with_capacity(before.marks.len());
         for (origin, mark) in before.marks.iter().enumerate() {
             if let Shape::Redact { area, cover } = mark.shape {
-                for area in before.move_cover(area, index, to) {
+                for area in before.move_cover(area, &whole, to) {
                     self.marks.push(Mark { shape: Shape::Redact { area, cover }, ..mark.clone() });
                     origins.push(origin);
                 }
             } else {
+                let on = |p| match mark.shape {
+                    Shape::Tear { area, .. } => Some(before.joins(area, &whole)),
+                    _ => before.picture_at(p).map(|i| before.pictures[i].image == whole.image),
+                };
                 let mut mark = mark.clone();
-                mark.follow(from, to, |p| before.picture_at(p).map(|i| i == index));
+                mark.follow(from, to, on);
                 self.marks.push(mark);
                 origins.push(origin);
             }
         }
-        let mut moves: Vec<_> = before.pictures.iter().enumerate().map(|(i, p)| Moved::nowhere(i, i, p.clip)).collect();
-        moves[index] = Moved { to, reach: seam(from, to), ..moves[index] };
+        let went = |(i, p): (usize, &Picture)| {
+            if p.image == whole.image {
+                Moved { to, reach: seam(from, to), ..Moved::nowhere(i, i, from) }
+            } else {
+                Moved::nowhere(i, i, p.clip)
+            }
+        };
+        let moves: Vec<_> = before.pictures.iter().enumerate().map(went).collect();
         self.keep_hidden(&before, origins, &moves);
     }
 
     /// What a black-out of `area` becomes when a picture goes to `to`. One
     /// that is on this picture alone goes along. Of one that others lie under
     /// too, what they need stays; `keep_hidden` adds what has moved.
-    fn move_cover(&self, area: Rect, picture: usize, to: Rect) -> Vec<Rect> {
-        let Picture { place, clip, .. } = self.pictures[picture];
+    fn move_cover(&self, area: Rect, &Picture { image, place, clip, .. }: &Picture, to: Rect) -> Vec<Rect> {
         let Some(over) = area.intersect(&place) else { return vec![area] };
-        let others = || self.pictures.iter().enumerate().filter(|(i, _)| *i != picture).map(|(_, p)| p.place);
+        let others = || self.pictures.iter().filter(|p| p.image != image).map(|p| p.place);
         if others().any(|p| p.intersect(&over).is_some()) {
             vec![area]
         } else if others().any(|p| p.intersect(&area).is_some()) {
@@ -728,9 +762,20 @@ impl Document {
         self.canvas = cut.rect(c);
         self.keep_hidden(&before, origins, &moves);
         if seam > 0 {
-            let shape = Shape::Tear { area: cut.rect(area), axis };
-            // Under the other marks, which may cross it.
-            self.marks.insert(0, Mark { shape, color: Color(0x009E_9E9E), size: 0 });
+            // One on each picture that was cut in two, to go along with it, or
+            // else one where two pictures now meet.
+            let wholes = (0..before.pictures.len()).map(|i| before.whole(i).clip);
+            let in_two = wholes.filter(|r| !cut.before(*r).is_empty() && !cut.after(*r).is_empty());
+            let mut seams: Vec<_> = in_two.filter_map(|r| area.intersect(&r)).collect();
+            seams.dedup();
+            if seams.is_empty() {
+                seams.push(area);
+            }
+            for area in seams {
+                let shape = Shape::Tear { area: cut.rect(area), axis };
+                // Under the other marks, which may cross it.
+                self.marks.insert(0, Mark { shape, color: Color(0x009E_9E9E), size: 0 });
+            }
         }
         self.note_crop(&before);
     }
@@ -1230,6 +1275,20 @@ mod tests {
                 arrow((10, 20), (10, 194), Bend::Straight),
             ]
         );
+    }
+
+    #[test]
+    fn each_picture_that_is_cut_in_two_gets_a_seam_of_its_own() {
+        let mut d = one();
+        d.add_picture(ImageId(1), 200, 100); // 0, 316 to 200, 416
+        d.cut_out(Axis::Columns, Rect::new(100, 0, 150, 416), true);
+        let seams = |d: &Document| d.marks.iter().filter_map(Mark::area).collect::<Vec<_>>();
+        assert_eq!(seams(&d), [Rect::new(100, 316, 114, 416), Rect::new(100, 0, 114, 300)]);
+        // Where two pictures meet there is one across the image.
+        let mut d = one();
+        d.add_picture(ImageId(1), 200, 100);
+        d.cut_out(Axis::Rows, Rect::new(0, 280, 400, 330), true);
+        assert_eq!(seams(&d), [Rect::new(0, 280, 400, 294)]);
     }
 
     #[test]

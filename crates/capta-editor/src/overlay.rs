@@ -45,11 +45,7 @@ fn outline(painter: &Painter, editor: &Editor, placed: Placed, item: Item, line:
         painter.rect_stroke(placed.rect(r).expand(by), 0.0, line, StrokeKind::Outside);
     };
     match item {
-        Item::Picture(i) => {
-            if let Some(picture) = doc.pictures.get(i) {
-                around(picture.clip, 0.0);
-            }
-        }
+        Item::Picture(i) => around(doc.whole(i).clip, 0.0),
         Item::Mark(i) => {
             let Some(mark) = doc.marks.get(i) else { return };
             match &mark.shape {

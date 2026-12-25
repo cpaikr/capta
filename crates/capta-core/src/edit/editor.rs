@@ -4,8 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::document::{
-    Axis, Color, Cover, Document, GAP, ImageId, Item, Label, MIN_LINE, Mark, PADDING, Picture, Shape, Style, round,
-    span,
+    Axis, Color, Cover, Document, GAP, ImageId, Item, Label, MIN_LINE, Mark, PADDING, Shape, Style, round, span,
 };
 use super::line::Bend;
 use super::snap::{Guide, Snap};
@@ -441,7 +440,7 @@ impl Editor {
             }
             Drag::Move(Item::Picture(index)) => {
                 self.doc = g.before.clone();
-                let mut to = g.before.pictures[index].clip.offset(dx, dy);
+                let mut to = g.before.whole(index).clip.offset(dx, dy);
                 if !p.shift {
                     (to, self.guides) = Snap::new(&other_pictures(&g.before, index), p.reach).rect(to);
                 }
@@ -510,7 +509,7 @@ impl Editor {
     }
 
     fn drag_picture_grip(&mut self, before: &Document, index: usize, grip: Grip, p: Pointer) {
-        let picture = before.pictures[index];
+        let picture = before.whole(index);
         let mut at = p.at;
         if !p.shift {
             let snap = Snap::new(&other_pictures(before, index), p.reach);
@@ -538,16 +537,21 @@ impl Editor {
             self.doc.fit_picture(index, Rect::at(corner, w, h));
         } else {
             self.guides.retain(|g| upright(g) == matches!(grip, Grip::Left | Grip::Right));
-            // Trim, or bring back what was trimmed. The marks stay put.
-            let (place, mut clip) = (picture.place, picture.clip);
-            match grip {
-                Grip::Left => clip.left = at.x.min(clip.right - SMALLEST_PICTURE).max(place.left),
-                Grip::Top => clip.top = at.y.min(clip.bottom - SMALLEST_PICTURE).max(place.top),
-                Grip::Right => clip.right = at.x.max(clip.left + SMALLEST_PICTURE).min(place.right),
-                Grip::Bottom => clip.bottom = at.y.max(clip.top + SMALLEST_PICTURE).min(place.bottom),
-                _ => {}
+            // Trim, or bring back what was trimmed, with every part at that
+            // side. The marks stay put.
+            let all = picture.clip;
+            for part in self.doc.pictures.iter_mut().filter(|p| p.image == picture.image) {
+                let (place, clip) = (part.place, &mut part.clip);
+                let (left, top) = (clip.left + SMALLEST_PICTURE, clip.top + SMALLEST_PICTURE);
+                let (right, bottom) = (clip.right - SMALLEST_PICTURE, clip.bottom - SMALLEST_PICTURE);
+                match grip {
+                    Grip::Left if clip.left == all.left => clip.left = at.x.min(right).max(place.left),
+                    Grip::Top if clip.top == all.top => clip.top = at.y.min(bottom).max(place.top),
+                    Grip::Right if clip.right == all.right => clip.right = at.x.max(left).min(place.right),
+                    Grip::Bottom if clip.bottom == all.bottom => clip.bottom = at.y.max(top).min(place.bottom),
+                    _ => {}
+                }
             }
-            self.doc.pictures[index].clip = clip;
         }
     }
 
@@ -643,8 +647,7 @@ impl Editor {
     /// never pile up on their own kind.
     pub fn would_grab(&self, p: Pointer) -> Option<Item> {
         self.hit(p).filter(|item| match *item {
-            // A picture on its own has nowhere to go.
-            Item::Picture(_) => self.tool == Tool::Select && self.doc.pictures.len() > 1,
+            Item::Picture(_) => self.tool == Tool::Select && self.doc.has_others(),
             Item::Mark(i) => {
                 let kind = tool_of(&self.doc.marks[i]);
                 let same = kind == self.tool && matches!(kind, Tool::Sticker | Tool::Balloon);
@@ -669,7 +672,7 @@ impl Editor {
             Grip::CORNERS.into_iter().chain(sides).map(|g| (g, g.on(r))).collect::<Vec<_>>()
         };
         match self.selected {
-            Some(Item::Picture(i)) => self.doc.pictures.get(i).map_or_else(Vec::new, |p| around(p.clip)),
+            Some(Item::Picture(i)) => around(self.doc.whole(i).clip),
             Some(Item::Mark(i)) => match self.doc.marks.get(i).map(|m| &m.shape) {
                 Some(Shape::Box { area } | Shape::Highlight { area } | Shape::Redact { area, .. }) => around(*area),
                 Some(Shape::Arrow { from, to, .. }) => vec![(Grip::To, *to), (Grip::From, *from)],
@@ -784,7 +787,7 @@ impl Editor {
     pub fn can_delete(&self) -> bool {
         match self.selected {
             Some(Item::Mark(_)) => true,
-            Some(Item::Picture(_)) => self.doc.pictures.len() > 1,
+            Some(Item::Picture(_)) => self.doc.has_others(),
             None => false,
         }
     }
@@ -794,7 +797,11 @@ impl Editor {
         self.change(None, |doc, before| {
             match item {
                 Item::Mark(i) => drop(doc.marks.remove(i)),
-                Item::Picture(i) => drop(doc.pictures.remove(i)),
+                Item::Picture(i) => {
+                    let whole = before.whole(i);
+                    doc.pictures.retain(|p| p.image != whole.image);
+                    doc.marks.retain(|m| !matches!(m.shape, Shape::Tear { area, .. } if before.joins(area, &whole)));
+                }
             }
             doc.settle(before, &[]);
         });
@@ -827,8 +834,8 @@ impl Editor {
         self.change(Some(Tag::Nudge(item, by)), |doc, start| {
             match item {
                 Item::Mark(i) => doc.marks[i].shift(by.x, by.y),
-                Item::Picture(i) if doc.pictures.len() > 1 => {
-                    let to = doc.pictures[i].clip.offset(by.x, by.y);
+                Item::Picture(i) if doc.has_others() => {
+                    let to = doc.whole(i).clip.offset(by.x, by.y);
                     doc.fit_picture(i, to);
                 }
                 Item::Picture(_) => {}
@@ -842,8 +849,8 @@ impl Editor {
         let Some(Item::Picture(i)) = self.settled() else { return };
         let to = if to_top { self.doc.pictures.len() - 1 } else { 0 };
         self.change(None, |doc, _| {
-            let picture = doc.pictures.remove(i);
-            doc.pictures.insert(to, picture);
+            let image = doc.pictures[i].image;
+            doc.pictures.sort_by_key(|p| (p.image == image) == to_top);
         });
         self.selected = Some(Item::Picture(to));
     }
@@ -1046,8 +1053,8 @@ fn tool_of(mark: &Mark) -> Tool {
 }
 
 fn other_pictures(doc: &Document, index: usize) -> Vec<Rect> {
-    let others = |(i, p): (usize, &Picture)| (i != index).then_some(p.clip);
-    doc.pictures.iter().enumerate().filter_map(others).collect()
+    let others = doc.pictures.iter().filter(|p| p.image != doc.pictures[index].image);
+    others.map(|p| p.clip).collect()
 }
 
 fn drag_mark_grip(mark: &mut Mark, grip: Grip, p: Pointer) {
@@ -1466,6 +1473,44 @@ mod tests {
         e.nudge(5, 0);
         assert_eq!(*e.doc(), before);
         assert!(!e.can_undo());
+    }
+
+    #[test]
+    fn the_parts_of_a_cut_out_stay_one_picture() {
+        let mut e = editor();
+        e.set_tool(Tool::CutOut);
+        drag(&mut e, at(100, 100), at(110, 200));
+        e.apply_area();
+        let cut = e.doc().clone();
+        drag(&mut e, at(100, 50), at(200, 90));
+        assert_eq!((e.doc(), e.selected()), (&cut, Some(Item::Picture(0))), "on its own it has nowhere to go");
+        assert!(!e.can_delete());
+        // Beside another picture its parts and the seam go together.
+        let looks = |e: &Editor| {
+            let clips = e.doc().pictures.iter().filter(|p| p.image == ImageId(0)).map(|p| p.clip);
+            (clips.collect::<Vec<_>>(), e.doc().marks[0].area())
+        };
+        e.paste(ImageId(1), 200, 100);
+        drag(&mut e, at(100, 50), shift(600, 50));
+        let two = |left, right| [Rect::new(left, 0, right, 100), Rect::new(left, 114, right, 214)];
+        assert_eq!(looks(&e), (two(500, 900).into(), Some(Rect::new(500, 100, 900, 114))));
+        drag(&mut e, at(900, 214), shift(1300, 428));
+        let twice = [Rect::new(500, 0, 1300, 200), Rect::new(500, 228, 1300, 428)];
+        assert_eq!(looks(&e), (twice.into(), Some(Rect::new(500, 200, 1300, 228))));
+        e.undo();
+        click(&mut e, 600, 50);
+        drag(&mut e, at(900, 107), shift(700, 107));
+        assert_eq!(looks(&e).0, two(500, 700), "both are trimmed");
+        drag(&mut e, at(600, 214), shift(600, 150));
+        assert_eq!(
+            looks(&e).0,
+            [Rect::new(500, 0, 700, 100), Rect::new(500, 114, 700, 150)],
+            "only the lower one ends there"
+        );
+        e.raise(true);
+        assert_eq!(e.doc().pictures.iter().map(|p| p.image.0).collect::<Vec<_>>(), [1, 0, 0]);
+        e.delete();
+        assert_eq!((e.doc().pictures.len(), e.doc().marks.len()), (1, 0));
     }
 
     #[test]

@@ -47,6 +47,8 @@ fn measure(text: &str, _size: i32, line: i32) -> (i32, i32) {
 fn act(e: &mut Editor, dice: &mut Dice, at: Point) {
     let p = Pointer { at, reach: dice.one_of(&[1, 6, 20]), shift: dice.below(6) == 0 };
     let on = dice.below(2) == 0;
+    // Every pasted image has a number of its own.
+    let next = e.doc().pictures.iter().map(|p| p.image.0 + 1).max().unwrap_or(0);
     match dice.below(45) {
         0..=9 => {
             e.press(p);
@@ -71,7 +73,7 @@ fn act(e: &mut Editor, dice: &mut Dice, at: Point) {
         29 => e.nudge(dice.below(21) - 10, dice.below(21) - 10),
         30 => e.undo(),
         31 => e.redo(),
-        32 if e.doc().pictures.len() < 5 => e.paste(ImageId(1), 20 + dice.below(300), 20 + dice.below(200)),
+        32 if e.doc().pictures.len() < 5 => e.paste(ImageId(next), 20 + dice.below(300), 20 + dice.below(200)),
         33 => e.set_style(dice.one_of(&[Style::Pen, Style::Solid])),
         34 => {
             if let Some(sizes) = e.subject().sizes() {
