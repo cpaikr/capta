@@ -69,10 +69,12 @@ impl Writing {
         self.drive(fonts, |d| d.finish_compose());
     }
 
+    /// Paste. Cells from Excel come with tabs, which no font can draw, and with
+    /// a line break at the end.
     pub fn insert(&mut self, fonts: &mut Fonts, text: &str) {
         self.settle(fonts);
-        let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        self.drive(fonts, |d| d.insert_or_replace_selection(&text));
+        let text = text.replace("\r\n", "\n").replace('\r', "\n").replace('\t', "    ");
+        self.drive(fonts, |d| d.insert_or_replace_selection(text.strip_suffix('\n').unwrap_or(&text)));
     }
 
     /// A press at a point of the text. `clicks` counts quick ones in a row.
@@ -327,10 +329,11 @@ mod tests {
         assert_eq!(w.event(&mut fonts, &press(Key::X, Modifiers::COMMAND)), Reply::Copy("three".into()));
         assert_eq!(w.text(), "one two ");
         assert_eq!(w.event(&mut fonts, &press(Key::V, Modifiers::COMMAND)), Reply::Paste);
-        w.insert(&mut fonts, "3\r\n4");
-        assert_eq!(w.text(), "one two 3\n4");
+        // As Excel copies cells: tabs between them, and a line break at the end.
+        w.insert(&mut fonts, "3\r\n4\t5\r\n");
+        assert_eq!(w.text(), "one two 3\n4    5");
         feed(&mut fonts, &mut w, &[press(Key::Home, Modifiers::COMMAND), press(Key::Delete, Modifiers::COMMAND)]);
-        assert_eq!(w.text().trim_start(), "two 3\n4");
+        assert_eq!(w.text().trim_start(), "two 3\n4    5");
         assert_eq!(w.event(&mut fonts, &press(Key::Escape, Modifiers::NONE)), Reply::Leave);
         assert_eq!(w.event(&mut fonts, &press(Key::S, Modifiers::COMMAND)), Reply::Ignored, "left to the window");
     }
