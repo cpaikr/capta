@@ -985,6 +985,22 @@ fn a_library_that_works_again_gets_everything_from_before() {
 }
 
 #[test]
+fn a_library_that_could_not_be_read_at_the_start_keeps_what_it_remembers() {
+    let t = Test::floating("remembers");
+    let library = t.library.clone();
+    t.close();
+    let aside = library.with_extension("aside");
+    fs::rename(&**library, &aside).expect("move it away");
+    fs::write(&**library, "in the way").expect("write");
+    let mut t = Test::again(library.clone(), Open::Nothing);
+    fs::remove_file(&**library).expect("out of the way");
+    fs::rename(&aside, &**library).expect("move it back");
+    t.steps();
+    t.close();
+    assert_eq!(Library::open(&library).expect("open").memory().layout, Layout::Floating);
+}
+
+#[test]
 fn files_chosen_for_one_image_are_not_added_to_another() {
     let mut t = Test::pasted("chosen");
     let path = t.library.join("chosen.png");

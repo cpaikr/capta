@@ -74,7 +74,9 @@ impl Storage {
             wake();
         };
         let dir = dir.to_owned();
-        let mut worker = Worker { dir: dir.clone(), library, painter: None, owed: Vec::new(), behind: false, answer };
+        let known = library.is_ok();
+        let mut worker =
+            Worker { dir: dir.clone(), library, known, painter: None, owed: Vec::new(), behind: false, answer };
         let thread = thread::Builder::new().name("storage".into()).spawn(move || worker.run(&inbox)).ok();
         Storage { dir, jobs: Some(jobs), done, thread }
     }
@@ -127,6 +129,9 @@ struct Worker<F> {
     dir: PathBuf,
     /// Tried again whenever it is needed, if it could not be opened.
     library: Result<Library, String>,
+    /// It could be opened at the start, so the window knows what it remembers.
+    /// Otherwise the window has the defaults, which must not replace that.
+    known: bool,
     painter: Option<Painter>,
     /// What could not be written yet, oldest first.
     owed: Vec<(CaptureId, Write)>,
@@ -176,6 +181,7 @@ impl<F: FnMut(Done)> Worker<F> {
                 let recent = self.library().and_then(small);
                 (self.answer)(Done::Recent(recent));
             }
+            Job::Remember(_) if !self.known => {}
             Job::Remember(memory) => {
                 // Not worth a word to someone who is closing the window.
                 let _ = self.library().and_then(|l| l.remember(&memory));
