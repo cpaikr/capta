@@ -874,16 +874,10 @@ impl Editor {
     /// Carry out the crop or cut-out that has been chosen.
     pub fn apply_area(&mut self) {
         let Some(area) = self.area else { return };
+        let Looks { axis, tear, .. } = self.looks;
         match self.tool {
             Tool::Crop => self.change(None, |doc| doc.crop(area)),
-            Tool::CutOut => {
-                let Looks { axis, tear, .. } = self.looks;
-                let (from, to) = match axis {
-                    Axis::Rows => (area.top, area.bottom),
-                    Axis::Columns => (area.left, area.right),
-                };
-                self.change(None, |doc| doc.cut_out(axis, from, to, tear));
-            }
+            Tool::CutOut => self.change(None, |doc| doc.cut_out(axis, area, tear)),
             _ => return,
         }
         self.set_tool(Tool::Select);

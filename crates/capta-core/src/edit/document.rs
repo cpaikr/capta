@@ -718,13 +718,13 @@ impl Document {
         self.note_crop(&before);
     }
 
-    /// Take out the rows or columns from `from` to `to` and close the gap,
-    /// leaving a visible seam if `tear` is set.
-    pub(super) fn cut_out(&mut self, axis: Axis, from: i32, to: i32, tear: bool) {
+    /// Take out the rows or columns of `area`, which spans the canvas, and close
+    /// the gap, leaving a visible seam if `tear` is set.
+    pub(super) fn cut_out(&mut self, axis: Axis, area: Rect, tear: bool) {
         let c = self.canvas;
-        let (low, high) = match axis {
-            Axis::Rows => (c.top, c.bottom),
-            Axis::Columns => (c.left, c.right),
+        let (from, to, low, high) = match axis {
+            Axis::Rows => (area.top, area.bottom, c.top, c.bottom),
+            Axis::Columns => (area.left, area.right, c.left, c.right),
         };
         let (from, to) = (from.max(low), to.min(high));
         // Something must be left on at least one side.
@@ -739,13 +739,13 @@ impl Document {
         self.pictures.clear();
         let mut moves = Vec::new();
         for (i, p) in before.pictures.iter().enumerate() {
-            for (side, shift) in [(cut.before(p.place), 0), (cut.after(p.place), cut.close)] {
+            for side in [cut.before(p.place), cut.after(p.place)] {
                 if side.is_empty() {
                     continue;
                 }
                 let Some(rest) = p.cut_to(side) else { continue };
-                let (dx, dy) = cut.along(-shift);
-                let to = side.offset(dx, dy);
+                let to = cut.rect(side);
+                let (dx, dy) = (to.left - side.left, to.top - side.top);
                 moves.push(Moved { before: i, after: self.pictures.len(), from: side, to, reach: p.rounding(&rest) });
                 self.pictures.push(Picture {
                     place: rest.place.offset(dx, dy),
@@ -758,11 +758,7 @@ impl Document {
         self.canvas = cut.rect(c);
         self.keep_hidden(&before, origins, &moves);
         if seam > 0 {
-            let area = match axis {
-                Axis::Rows => Rect::new(c.left, from, c.right, from + seam),
-                Axis::Columns => Rect::new(from, c.top, from + seam, c.bottom),
-            };
-            let shape = Shape::Tear { area, axis };
+            let shape = Shape::Tear { area: cut.rect(area), axis };
             // Under the other marks, which may cross it.
             self.marks.insert(0, Mark { shape, color: Color(0x009E_9E9E), size: 0 });
         }
@@ -847,20 +843,14 @@ fn resized(area: Rect, tip: Option<Point>, width: i32, height: i32) -> Rect {
 /// `inner` with every side moved out to give `extent` room, where that sticks
 /// out by more than the slack.
 fn grown(inner: Rect, extent: Rect) -> Rect {
-    let mut out = inner;
-    if extent.left < inner.left - SLACK {
-        out.left = extent.left - MARGIN;
-    }
-    if extent.top < inner.top - SLACK {
-        out.top = extent.top - MARGIN;
-    }
-    if extent.right > inner.right + SLACK {
-        out.right = extent.right + MARGIN;
-    }
-    if extent.bottom > inner.bottom + SLACK {
-        out.bottom = extent.bottom + MARGIN;
-    }
-    out
+    let low = |edge: i32, v: i32| if v < edge - SLACK { v - MARGIN } else { edge };
+    let high = |edge: i32, v: i32| if v > edge + SLACK { v + MARGIN } else { edge };
+    Rect::new(
+        low(inner.left, extent.left),
+        low(inner.top, extent.top),
+        high(inner.right, extent.right),
+        high(inner.bottom, extent.bottom),
+    )
 }
 
 /// A cut-out: `from..to` along `axis` disappears, and what follows moves back
@@ -874,13 +864,6 @@ struct Cut {
 }
 
 impl Cut {
-    const fn along(self, by: i32) -> (i32, i32) {
-        match self.axis {
-            Axis::Rows => (0, by),
-            Axis::Columns => (by, 0),
-        }
-    }
-
     /// Where a line at `v` ends up.
     const fn line(self, v: i32) -> i32 {
         if v <= self.from {
@@ -931,12 +914,9 @@ impl Cut {
         let inside = |v: i32| v > self.from && v < self.to;
         match &mut mark.shape {
             Shape::Box { area } | Shape::Highlight { area } | Shape::Redact { area, .. } | Shape::Tear { area, .. } => {
-                let gone = match self.axis {
-                    Axis::Rows => area.top >= self.from && area.bottom <= self.to,
-                    Axis::Columns => area.left >= self.from && area.right <= self.to,
-                };
+                let gone = self.before(*area).is_empty() && self.after(*area).is_empty();
                 *area = self.rect(*area);
-                !gone && !area.is_empty()
+                !gone
             }
             Shape::Arrow { from, to, .. } => {
                 let gone = inside(self.position(*from)) && inside(self.position(*to));
@@ -1218,7 +1198,7 @@ mod tests {
             redact(Rect::new(0, 90, 400, 220)),
             arrow((10, 20), (10, 280), Bend::Straight),
         ];
-        d.cut_out(Axis::Rows, 100, 200, true);
+        d.cut_out(Axis::Rows, Rect::new(0, 100, 400, 200), true);
         assert_eq!(d.canvas, Rect::new(0, 0, 400, 214));
         let clips: Vec<_> = d.pictures.iter().map(|p| p.clip).collect();
         assert_eq!(clips, [Rect::new(0, 0, 400, 100), Rect::new(0, 114, 400, 214)]);
@@ -1243,12 +1223,12 @@ mod tests {
     #[test]
     fn cutting_out_at_the_edge_or_everything() {
         let mut d = one();
-        d.cut_out(Axis::Columns, 300, 900, true);
+        d.cut_out(Axis::Columns, Rect::new(300, 0, 900, 300), true);
         assert_eq!(d.canvas, Rect::new(0, 0, 300, 300));
         assert!(d.marks.is_empty(), "nothing to join at the edge, so no seam");
         let same = d.clone();
-        d.cut_out(Axis::Columns, -5, 900, true);
-        d.cut_out(Axis::Rows, 50, 50, true);
+        d.cut_out(Axis::Columns, Rect::new(-5, 0, 900, 300), true);
+        d.cut_out(Axis::Rows, Rect::new(0, 50, 300, 50), true);
         assert_eq!(d, same, "removing everything or nothing does nothing");
     }
 
@@ -1317,11 +1297,11 @@ mod tests {
         let mut older = d.clone();
         older.marks.insert(0, redact(Rect::new(0, 0, 400, 300)));
         older.marks[1] = note(area, Some(Point::new(20, 320)));
-        older.cut_out(Axis::Rows, 90, 150, false);
+        older.cut_out(Axis::Rows, Rect::new(0, 90, 400, 150), false);
         assert!(covered(&older, 1), "{:?}", older.marks);
         // A note beside the picture that is taken out while its tip stays.
         d.marks = vec![note(area, Some(Point::new(20, 20))), redact(area)];
-        d.cut_out(Axis::Rows, 90, 150, false);
+        d.cut_out(Axis::Rows, Rect::new(0, 90, 400, 150), false);
         assert!(covered(&d, 0), "{:?}", d.marks);
     }
 
@@ -1431,9 +1411,7 @@ mod tests {
                     6 => d.crop(area),
                     7 => {
                         let axis = if random(2) == 0 { Axis::Rows } else { Axis::Columns };
-                        let (from, to) =
-                            if axis == Axis::Rows { (area.top, area.bottom) } else { (area.left, area.right) };
-                        d.cut_out(axis, from, to, random(2) == 0);
+                        d.cut_out(axis, area, random(2) == 0);
                     }
                     _ => {
                         d.add_picture(ImageId(9), 50, 50);
