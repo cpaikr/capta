@@ -125,10 +125,7 @@ pub fn chain(lookup: &Lookup, desktop: Rect) -> Vec<Level> {
 }
 
 fn same(a: &Rect, b: &Rect) -> bool {
-    (a.left - b.left).abs() <= SAME_EDGES
-        && (a.top - b.top).abs() <= SAME_EDGES
-        && (a.right - b.right).abs() <= SAME_EDGES
-        && (a.bottom - b.bottom).abs() <= SAME_EDGES
+    roughly_encloses(a, b) && roughly_encloses(b, a)
 }
 
 fn roughly_encloses(outer: &Rect, inner: &Rect) -> bool {

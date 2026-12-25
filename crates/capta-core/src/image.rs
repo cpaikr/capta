@@ -200,10 +200,9 @@ impl<'a> Canvas<'a> {
 
     /// A rectangle outline `thickness` pixels wide, drawn inside `r`.
     pub fn outline(&mut self, r: Rect, thickness: i32, color: u32) {
-        self.fill(Rect::new(r.left, r.top, r.right, r.top + thickness), color);
-        self.fill(Rect::new(r.left, r.bottom - thickness, r.right, r.bottom), color);
-        self.fill(Rect::new(r.left, r.top + thickness, r.left + thickness, r.bottom - thickness), color);
-        self.fill(Rect::new(r.right - thickness, r.top + thickness, r.right, r.bottom - thickness), color);
+        for side in r.subtract(&r.inflate(-thickness)) {
+            self.fill(side, color);
+        }
     }
 
     /// The pixels of row `y` within the horizontal span of `r`, which must

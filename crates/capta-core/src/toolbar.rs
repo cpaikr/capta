@@ -76,13 +76,6 @@ impl Field {
         }
     }
 
-    pub const fn control(self) -> Control {
-        match self {
-            Field::Width => Control::Width,
-            Field::Height => Control::Height,
-        }
-    }
-
     /// The region's size along this field.
     pub const fn of(self, region: Rect) -> i32 {
         match self {
@@ -96,14 +89,10 @@ impl Field {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layout {
     pub bounds: Rect,
-    pub capture: Rect,
-    pub edit: Rect,
-    pub width: Rect,
+    /// The controls, in the order of [`Control::ALL`].
+    controls: [Rect; 6],
     /// The "×" between the fields; not a control.
     pub times: Rect,
-    pub height: Rect,
-    pub again: Rect,
-    pub cancel: Rect,
     /// The scale it was laid out for, which its text and icons follow.
     pub dpi: u32,
 }
@@ -112,8 +101,7 @@ impl Layout {
     /// Lay the toolbar out for `region` on the monitor among `screens` that
     /// holds most of it. With no such monitor, `desktop` at 100 % stands in.
     pub fn place(region: Rect, screens: &[Screen], desktop: Rect) -> Layout {
-        let screen = screen_of(region, screens).unwrap_or(Screen { rect: desktop, dpi: 96 });
-        let (monitor, dpi) = (screen.rect, screen.dpi);
+        let Screen { rect: monitor, dpi } = screen_of(region, screens).unwrap_or(Screen { rect: desktop, dpi: 96 });
         let s = |px: i32| scale(px, dpi);
         let (pad, button, sep) = (s(PADDING), s(BUTTON), s(SEPARATOR));
         let (field_w, field_h, times_w) = (s(FIELD_WIDTH), s(FIELD_HEIGHT), s(TIMES));
@@ -122,8 +110,7 @@ impl Layout {
         let gap = s(GAP);
 
         // Centred under the region, then kept on its monitor.
-        let centre = region.left + region.width() / 2;
-        let left = (centre - w / 2).max(monitor.left).min((monitor.right - w).max(monitor.left));
+        let left = (region.center().x - w / 2).max(monitor.left).min((monitor.right - w).max(monitor.left));
         let top = if region.bottom + gap + h <= monitor.bottom {
             region.bottom + gap
         } else if region.top - gap - h >= monitor.top {
@@ -142,18 +129,11 @@ impl Layout {
         let height = row(times.right, field_w, field_h);
         let again = row(height.right + sep, button, button);
         let cancel = row(again.right + pad, button, button);
-        Layout { bounds, capture, edit, width, times, height, again, cancel, dpi }
+        Layout { bounds, controls: [capture, edit, width, height, again, cancel], times, dpi }
     }
 
     pub const fn rect(&self, control: Control) -> Rect {
-        match control {
-            Control::Capture => self.capture,
-            Control::Edit => self.edit,
-            Control::Width => self.width,
-            Control::Height => self.height,
-            Control::Again => self.again,
-            Control::Cancel => self.cancel,
-        }
+        self.controls[control as usize]
     }
 
     pub fn contains(&self, p: Point) -> bool {
@@ -284,7 +264,8 @@ mod tests {
     #[test]
     fn its_parts_are_in_order_inside_it_and_apart() {
         for t in [place(Rect::new(400, 300, 801, 501)), place(Rect::new(-900, 100, -500, 300))] {
-            let parts = [t.capture, t.edit, t.width, t.times, t.height, t.again, t.cancel];
+            let [capture, edit, width, height, again, cancel] = Control::ALL.map(|c| t.rect(c));
+            let parts = [capture, edit, width, t.times, height, again, cancel];
             for pair in parts.windows(2) {
                 assert!(pair[0].right <= pair[1].left, "{pair:?}");
             }

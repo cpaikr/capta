@@ -70,8 +70,7 @@ impl Style {
 
 /// The desktop pixels the magnifier enlarges, centred on the cursor.
 pub fn magnifier_source(cursor: Point) -> Rect {
-    let side = 2 * MAGNIFIER_REACH + 1;
-    Rect::at(Point::new(cursor.x - MAGNIFIER_REACH, cursor.y - MAGNIFIER_REACH), side, side)
+    Rect::at(cursor, 1, 1).inflate(MAGNIFIER_REACH)
 }
 
 /// The text under the magnifier: the cursor position, the size once a drag has
@@ -122,8 +121,9 @@ impl Marks {
     /// the monitor holding the region.
     pub fn layout(view: &View, monitor: Rect, style: &Style, label_size: (i32, i32)) -> Marks {
         let handles = view.selection.zip(view.toolbar).map(|(s, t)| handles(s, &Style::for_dpi(t.layout.dpi)));
+        let bare = Marks { selection: view.selection, handles, toolbar: view.toolbar, crosshair: None, loupe: None };
         if view.toolbar.is_some_and(|t| t.layout.contains(view.cursor)) {
-            return Marks { selection: view.selection, handles, toolbar: view.toolbar, crosshair: None, loupe: None };
+            return bare;
         }
         let c = view.cursor;
         let crosshair = [
@@ -136,19 +136,9 @@ impl Marks {
         let height = side + 2 * style.frame + label_h;
         let bounds = place_beside(c, (width, height), style.gap, monitor);
         let magnifier = Rect::at(Point::new(bounds.left + (width - side) / 2, bounds.top + style.frame), side, side);
-        let center = Rect::at(
-            Point::new(magnifier.left + MAGNIFIER_REACH * style.zoom, magnifier.top + MAGNIFIER_REACH * style.zoom),
-            style.zoom,
-            style.zoom,
-        );
+        let center = magnifier.inflate(-MAGNIFIER_REACH * style.zoom);
         let label = Rect::new(bounds.left, bounds.bottom - label_h, bounds.right, bounds.bottom);
-        Marks {
-            selection: view.selection,
-            handles,
-            toolbar: view.toolbar,
-            crosshair: Some(crosshair),
-            loupe: Some(Loupe { bounds, magnifier, center, label }),
-        }
+        Marks { crosshair: Some(crosshair), loupe: Some(Loupe { bounds, magnifier, center, label }), ..bare }
     }
 
     /// The frame drawn just outside the selection.
@@ -254,7 +244,7 @@ pub fn icon(size: i32) -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::toolbar::{Entry, Field, Layout, Screen};
+    use crate::toolbar::{Control, Entry, Field, Layout, Screen};
 
     const MONITOR: Rect = Rect::new(-1920, 0, 0, 1080);
 
@@ -400,7 +390,8 @@ mod tests {
         let region = Rect::new(-900, 100, -500, 301);
         let off = Marks::layout(&adjusting_view(-500, 300, region), MONITOR, &s, (100, 16));
         let bar = off.toolbar.expect("a toolbar").layout;
-        let on = Marks::layout(&adjusting_view(bar.capture.left, bar.capture.top, region), MONITOR, &s, (100, 16));
+        let at = bar.rect(Control::Capture).top_left();
+        let on = Marks::layout(&adjusting_view(at.x, at.y, region), MONITOR, &s, (100, 16));
         assert_eq!((on.crosshair, on.loupe), (None, None));
         assert_eq!(on.handles, off.handles);
         let dirty = off.changed(&on, &s);

@@ -265,30 +265,20 @@ impl Session {
     }
 
     pub fn view(&self) -> View {
-        match self.phase {
-            Phase::Dragging { anchor } => View {
-                cursor: self.cursor,
-                selection: Rect::spanning(anchor, self.cursor).intersect(&self.desktop),
-                level: None,
-                toolbar: None,
-            },
+        let (selection, level, toolbar) = match self.phase {
+            Phase::Dragging { anchor } => (Rect::spanning(anchor, self.cursor).intersect(&self.desktop), None, None),
             Phase::Adjusting { region, grab, entry, .. } => {
                 let layout = self.toolbar(region);
                 // While an edge is dragged, the toolbar reacts to nothing.
                 let hover = if grab.is_none() { layout.control_at(self.cursor) } else { None };
-                let toolbar = ToolbarView { layout, region, hover, entry };
-                View { cursor: self.cursor, selection: Some(region), level: None, toolbar: Some(toolbar) }
+                (Some(region), None, Some(ToolbarView { layout, region, hover, entry }))
             }
             Phase::Aiming | Phase::Pressed { .. } | Phase::Clicked { .. } => {
                 let current = self.highlight.current();
-                View {
-                    cursor: self.cursor,
-                    selection: current.map(|l| l.rect),
-                    level: current.map(|l| l.kind),
-                    toolbar: None,
-                }
+                (current.map(|l| l.rect), current.map(|l| l.kind), None)
             }
-        }
+        };
+        View { cursor: self.cursor, selection, level, toolbar }
     }
 
     /// Handle `event`, which happened `now` after the capture started.
@@ -354,9 +344,10 @@ impl Session {
         // What is under the press is decided on the toolbar as it was shown,
         // before an edited size moves it.
         let control = self.toolbar(region).control_at(self.cursor);
+        let field = control.and_then(Control::field);
         let on_toolbar = self.toolbar(region).contains(self.cursor);
         let (region, entry) = match entry {
-            Some(e) if control != Some(e.field.control()) => (self.apply(region, e), None),
+            Some(e) if field != Some(e.field) => (self.apply(region, e), None),
             kept => (region, kept),
         };
         // Before anything else the press could mean: the click that selected a
@@ -377,7 +368,6 @@ impl Session {
                 Some(Control::Cancel) => Step::End(End::Cancelled),
                 Some(Control::Again) => self.select_again(now),
                 Some(Control::Width | Control::Height) | None => {
-                    let field = control.and_then(Control::field);
                     let entry = match (entry, field) {
                         (Some(e), Some(f)) if e.field == f => Some(e),
                         (_, Some(f)) => Some(Entry::new(f, f.of(region))),
@@ -1373,7 +1363,7 @@ mod tests {
         // On the whole screen, the toolbar goes inside: aim where its cancel
         // and select-again buttons will be.
         let inside = Layout::place(LEFT.full, &SCREENS, DESKTOP);
-        for p in [inside.cancel.center(), inside.again.center()] {
+        for p in [inside.rect(Control::Cancel).center(), inside.rect(Control::Again).center()] {
             let on_screen = || {
                 let mut s = adjusting_at(p.x, p.y);
                 s.handle(ms(10), found(p, Stage::Final, &[]));
@@ -1394,7 +1384,7 @@ mod tests {
         let at = pt(-850, 120);
         let mut s = adjusting_on_button();
         click(&mut s, 100, at);
-        let width = bar(&s).width.center();
+        let width = bar(&s).rect(Control::Width).center();
         click(&mut s, 200, width);
         assert_eq!(s.handle(ms(300), Event::LeftDown(at)), Step::REDRAW);
     }
@@ -1426,7 +1416,7 @@ mod tests {
         let t = bar(&s);
         assert_eq!(t.bounds.top, REGION.bottom + 10);
         assert_eq!(s.view().toolbar.and_then(|t| t.hover), None);
-        s.handle(ms(4), Event::Moved(t.again.center()));
+        s.handle(ms(4), Event::Moved(t.rect(Control::Again).center()));
         assert_eq!(s.view().toolbar.and_then(|t| t.hover), Some(Control::Again));
         assert_eq!(bar(&s), t, "pointing moves nothing");
     }
@@ -1435,17 +1425,17 @@ mod tests {
     fn the_capture_edit_and_cancel_buttons_act_on_the_press() {
         let mut s = adjusting();
         let t = bar(&s);
-        assert_eq!(s.handle(ms(4), Event::LeftDown(t.capture.center())), Step::End(End::Take(REGION)));
+        assert_eq!(s.handle(ms(4), Event::LeftDown(t.rect(Control::Capture).center())), Step::End(End::Take(REGION)));
         let mut s = adjusting();
-        assert_eq!(s.handle(ms(4), Event::LeftDown(t.edit.center())), Step::End(End::Edit(REGION)));
+        assert_eq!(s.handle(ms(4), Event::LeftDown(t.rect(Control::Edit).center())), Step::End(End::Edit(REGION)));
         let mut s = adjusting();
-        assert_eq!(s.handle(ms(4), Event::LeftDown(t.cancel.center())), Step::End(End::Cancelled));
+        assert_eq!(s.handle(ms(4), Event::LeftDown(t.rect(Control::Cancel).center())), Step::End(End::Cancelled));
     }
 
     #[test]
     fn select_again_goes_back_to_choosing_without_leaving() {
         let mut s = adjusting();
-        let again = bar(&s).again.center();
+        let again = bar(&s).rect(Control::Again).center();
         assert_eq!(s.handle(ms(4), Event::LeftDown(again)), look(again));
         assert_eq!(s.view(), View { cursor: again, selection: None, level: None, toolbar: None });
         assert_eq!(s.wanted_keys(), Keys::CAPTURE);
@@ -1476,7 +1466,7 @@ mod tests {
     #[test]
     fn typing_a_width_keeps_the_top_left_corner() {
         let mut s = adjusting();
-        let width = bar(&s).width.center();
+        let width = bar(&s).rect(Control::Width).center();
         click(&mut s, 4, width);
         assert_eq!(entry(&s), Some((Field::Width, "101".into(), true)));
         assert_eq!(s.wanted_keys(), Keys::CAPTURE.with(Keys::TAB).with(Keys::TEXT));
@@ -1576,14 +1566,14 @@ mod tests {
     fn a_press_elsewhere_applies_the_typed_size_first() {
         // On the capture button, as it was shown before the size moved it.
         let mut s = adjusting();
-        let capture = bar(&s).capture.center();
+        let capture = bar(&s).rect(Control::Capture).center();
         s.handle(ms(4), key(Key::Tab));
         s.handle(ms(5), key(Key::Digit(6)));
         s.handle(ms(6), key(Key::Digit(0)));
         assert_eq!(s.handle(ms(7), Event::LeftDown(capture)), Step::End(End::Take(Rect::new(100, 100, 160, 151))));
         // On the other field: applied, and that one is edited.
         let mut s = adjusting();
-        let height = bar(&s).height.center();
+        let height = bar(&s).rect(Control::Height).center();
         s.handle(ms(4), key(Key::Tab));
         s.handle(ms(5), key(Key::Digit(6)));
         s.handle(ms(5), key(Key::Digit(0)));
@@ -1591,7 +1581,7 @@ mod tests {
         assert_eq!(s.view().selection, Some(Rect::new(100, 100, 160, 151)));
         assert_eq!(entry(&s), Some((Field::Height, "51".into(), true)));
         // On the same field: still editing what was typed.
-        let height = bar(&s).height.center();
+        let height = bar(&s).rect(Control::Height).center();
         click(&mut s, 8, height);
         s.handle(ms(10), key(Key::Digit(7)));
         s.handle(ms(10), key(Key::Digit(0)));
@@ -1667,7 +1657,7 @@ mod tests {
         let region = Rect::new(500, 0, 901, 1080);
         let t = bar(&s);
         assert!(region.encloses(&t.bounds), "{t:?}");
-        assert_eq!(s.handle(ms(3), Event::LeftDown(t.capture.center())), Step::End(End::Take(region)));
+        assert_eq!(s.handle(ms(3), Event::LeftDown(t.rect(Control::Capture).center())), Step::End(End::Take(region)));
     }
 
     #[test]
