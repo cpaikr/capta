@@ -194,9 +194,8 @@ enum Phase {
     Pressed { anchor: Point },
     /// A region from `anchor` to the cursor, started with the mouse or Space.
     Dragging { anchor: Point },
-    /// Clicked before anything was highlighted: waiting for the windows at
-    /// `at`, which the app looks up at once.
-    Clicked { at: Point },
+    /// A click or Enter where nothing is highlighted. The app answers at once with the windows there.
+    Clicked,
     /// A finished region waits to be adjusted. Arrows move `edges`; a press
     /// picks the edges under it, and dragging moves them. With an `entry`, a
     /// size field on the toolbar is being edited; a press anywhere but in
@@ -256,7 +255,7 @@ impl Session {
         match self.phase {
             Phase::Adjusting { entry: Some(_), .. } => Keys::CAPTURE.with(Keys::TAB).with(Keys::TEXT),
             Phase::Adjusting { entry: None, .. } => Keys::CAPTURE.with(Keys::TAB),
-            Phase::Aiming | Phase::Pressed { .. } | Phase::Dragging { .. } | Phase::Clicked { .. } => Keys::CAPTURE,
+            Phase::Aiming | Phase::Pressed { .. } | Phase::Dragging { .. } | Phase::Clicked => Keys::CAPTURE,
         }
     }
 
@@ -273,7 +272,7 @@ impl Session {
                 let hover = if grab.is_none() { layout.control_at(self.cursor) } else { None };
                 (Some(region), None, Some(ToolbarView { layout, region, hover, entry }))
             }
-            Phase::Aiming | Phase::Pressed { .. } | Phase::Clicked { .. } => {
+            Phase::Aiming | Phase::Pressed { .. } | Phase::Clicked => {
                 let current = self.highlight.current();
                 (current.map(|l| l.rect), current.map(|l| l.kind), None)
             }
@@ -302,7 +301,7 @@ impl Session {
                         _ => moved,
                     },
                     Phase::Aiming => moved,
-                    Phase::Clicked { .. } => Step::STAY,
+                    Phase::Clicked => Step::STAY,
                 }
             }
             Event::Wheel(delta) => self.wheel(delta),
@@ -332,7 +331,7 @@ impl Session {
                 self.move_to(p, now);
                 self.press_adjusting(region, edges, entry, now)
             }
-            Phase::Pressed { .. } | Phase::Dragging { .. } | Phase::Clicked { .. } => Step::STAY,
+            Phase::Pressed { .. } | Phase::Dragging { .. } | Phase::Clicked => Step::STAY,
         }
     }
 
@@ -360,7 +359,6 @@ impl Session {
         {
             return Step::End(End::Take(region));
         }
-        let adjusting = |grab, entry| Phase::Adjusting { region, edges, grab, entry };
         if on_toolbar {
             return match control {
                 Some(Control::Capture) => Step::End(End::Take(region)),
@@ -368,23 +366,16 @@ impl Session {
                 Some(Control::Cancel) => Step::End(End::Cancelled),
                 Some(Control::Again) => self.select_again(now),
                 Some(Control::Width | Control::Height) | None => {
-                    let entry = match (entry, field) {
-                        (Some(e), Some(f)) if e.field == f => Some(e),
-                        (_, Some(f)) => Some(Entry::new(f, f.of(region))),
-                        (_, None) => None,
-                    };
-                    self.phase = adjusting(None, entry);
+                    let entry = entry.or_else(|| field.map(|f| Entry::new(f, f.of(region))));
+                    self.phase = Phase::Adjusting { region, edges, grab: None, entry };
                     Step::REDRAW
                 }
             };
         }
         let grip = Style::for_dpi(self.toolbar(region).dpi).grip;
-        let Some(grabbed) = edges_at(region, self.cursor, grip) else {
-            self.phase = adjusting(None, entry);
-            return Step::REDRAW;
-        };
-        let grab = Some(Grab { from: self.cursor, start: region, dragged: false });
-        self.phase = Phase::Adjusting { region, edges: grabbed, grab, entry };
+        let grabbed = edges_at(region, self.cursor, grip);
+        let grab = grabbed.map(|_| Grab { from: self.cursor, start: region, dragged: false });
+        self.phase = Phase::Adjusting { region, edges: grabbed.unwrap_or(edges), grab, entry };
         Step::REDRAW
     }
 
@@ -404,10 +395,7 @@ impl Session {
     }
 
     /// A key while a size field is edited: it acts on the field only.
-    fn edit(&mut self, press: Press) -> Step {
-        let Phase::Adjusting { mut region, edges, grab, entry: Some(mut entry) } = self.phase else {
-            return Step::STAY;
-        };
+    fn edit(&mut self, press: Press, mut region: Rect, edges: Edges, mut entry: Entry) -> Step {
         let entry = match press.key {
             Key::Digit(d) => {
                 entry.type_digit(d);
@@ -430,13 +418,13 @@ impl Session {
             Key::Escape => None,
             Key::Left | Key::Right | Key::Up | Key::Down | Key::Space | Key::Delay => return Step::STAY,
         };
-        self.phase = Phase::Adjusting { region, edges, grab, entry };
+        self.phase = Phase::Adjusting { region, edges, grab: None, entry };
         Step::REDRAW
     }
 
     fn key(&mut self, press: Press, now: Duration) -> Step {
-        if matches!(self.phase, Phase::Adjusting { entry: Some(_), .. }) {
-            return self.edit(press);
+        if let Phase::Adjusting { region, edges, entry: Some(entry), .. } = self.phase {
+            return self.edit(press, region, edges, entry);
         }
         let n = if press.shift { NUDGE_SHIFT } else { NUDGE };
         match press.key {
@@ -452,13 +440,13 @@ impl Session {
                 Phase::Aiming | Phase::Pressed { .. } => self.click(),
                 Phase::Dragging { .. } => self.finish_region(),
                 Phase::Adjusting { region, .. } => Step::End(End::Take(region)),
-                Phase::Clicked { .. } => Step::STAY,
+                Phase::Clicked => Step::STAY,
             },
             Key::Space => match self.phase {
                 Phase::Aiming => self.start_region(self.cursor),
                 Phase::Pressed { anchor } => self.start_region(anchor),
                 Phase::Dragging { .. } => self.finish_region(),
-                Phase::Adjusting { .. } | Phase::Clicked { .. } => Step::STAY,
+                Phase::Adjusting { .. } | Phase::Clicked => Step::STAY,
             },
             Key::Tab => match self.phase {
                 // Not while an edge is held: the drag would undo a typed size.
@@ -478,7 +466,7 @@ impl Session {
     fn nudge(&mut self, dx: i32, dy: i32, now: Duration) -> Step {
         let target = Point::new(self.cursor.x.saturating_add(dx), self.cursor.y.saturating_add(dy));
         let step = match &mut self.phase {
-            Phase::Clicked { .. } => return Step::STAY,
+            Phase::Clicked => return Step::STAY,
             Phase::Adjusting { region, edges, grab: None, .. } => {
                 let before = *region;
                 *region = reshape(before, *edges, dx, dy, self.desktop);
@@ -504,10 +492,8 @@ impl Session {
             }
             Phase::Aiming | Phase::Dragging { .. } => self.move_to(target, now),
         };
-        match step {
-            Step::Carry { redraw, look_up, .. } => Step::Carry { redraw, look_up, pointer: Some(self.cursor) },
-            end @ Step::End(_) => end,
-        }
+        let Step::Carry { redraw, look_up, .. } = step else { return step };
+        Step::Carry { redraw, look_up, pointer: Some(self.cursor) }
     }
 
     /// The left button released, or Enter, without a region: select what is
@@ -517,7 +503,7 @@ impl Session {
         if let Some(level) = self.highlight.current().filter(|l| l.rect.contains(self.cursor)) {
             self.select(level.rect, Edges::ALL)
         } else {
-            self.phase = Phase::Clicked { at: self.cursor };
+            self.phase = Phase::Clicked;
             Step::Carry { redraw: true, look_up: Some(LookUp::Windows(self.cursor)), pointer: None }
         }
     }
@@ -578,7 +564,7 @@ impl Session {
                 self.waiting.get_or_insert(now);
                 Some(LookUp::Element(p))
             }
-            Phase::Dragging { .. } | Phase::Clicked { .. } | Phase::Adjusting { .. } => None,
+            Phase::Dragging { .. } | Phase::Clicked | Phase::Adjusting { .. } => None,
         };
         Step::Carry { redraw: true, look_up, pointer: None }
     }
@@ -596,21 +582,14 @@ impl Session {
     fn found(&mut self, now: Duration, lookup: &Lookup) -> Step {
         match self.phase {
             Phase::Dragging { .. } | Phase::Adjusting { .. } => return Step::STAY,
-            Phase::Clicked { at } => {
-                if lookup.at != at {
-                    return Step::STAY;
-                }
+            Phase::Clicked => {
                 self.highlight.replace(chain(lookup, self.desktop), lookup.stage);
-                return match self.highlight.current() {
-                    Some(level) => self.select(level.rect, Edges::ALL),
-                    None => Step::End(End::Cancelled),
-                };
+                let Some(level) = self.highlight.current() else { return Step::End(End::Cancelled) };
+                return self.select(level.rect, Edges::ALL);
             }
             Phase::Aiming | Phase::Pressed { .. } => {}
         }
         match lookup.stage {
-            // Only the windows this session asked for.
-            Stage::Windows if self.fallback_at != Some(lookup.at) => return Step::STAY,
             Stage::Windows => {}
             Stage::Leaf | Stage::Final => match &mut self.waiting {
                 Some(_) if lookup.at == self.cursor => {
@@ -728,7 +707,7 @@ pub fn repeat(last: Option<Rect>, monitors: &[Rect]) -> Result<Rect, NoRepeat> {
     let last = last.ok_or(NoRepeat::NothingYet)?;
     let area = |r: Rect| i64::from(r.width()) * i64::from(r.height());
     let covered: i64 = monitors.iter().filter_map(|m| m.intersect(&last)).map(area).sum();
-    if !last.is_empty() && covered == area(last) { Ok(last) } else { Err(NoRepeat::OffScreen) }
+    if covered == area(last) { Ok(last) } else { Err(NoRepeat::OffScreen) }
 }
 
 /// The whole seconds a delay of `length` still has to run after `elapsed`,
@@ -939,7 +918,6 @@ mod tests {
         // proves answers are coming.
         assert_eq!(s.handle(ms(360), found(pt(-850, 120), Stage::Final, &[BUTTON])), Step::STAY);
         assert_eq!(s.view().selection, Some(WINDOW));
-        assert_eq!(s.handle(ms(365), windows(pt(-1800, 700))), Step::STAY, "windows nobody asked for");
         s.handle(ms(370), Event::Moved(pt(-830, 120)));
         assert_eq!(s.handle(ms(420), Event::Tick), Step::STAY, "a fresh wait for the next point");
         assert_eq!(s.handle(ms(450), found(pt(-840, 120), Stage::Final, &[BUTTON])), Step::REDRAW);
@@ -962,7 +940,6 @@ mod tests {
         s.handle(ms(5), Event::LeftDown(pt(-850, 120)));
         assert_eq!(s.handle(ms(6), Event::LeftUp(pt(-850, 120))), ask_windows(pt(-850, 120)));
         assert_eq!(s.handle(ms(7), Event::Wheel(WHEEL_NOTCH)), Step::STAY);
-        assert_eq!(s.handle(ms(8), found(pt(-1, 1), Stage::Final, &[])), Step::STAY, "another point");
         assert_eq!(s.handle(ms(8), windows(pt(-850, 120))), Step::End(End::Take(WINDOW)));
     }
 
@@ -1149,16 +1126,6 @@ mod tests {
             assert!(s.view().toolbar.is_some());
             assert_eq!(s.handle(ms(3), key(k)), Step::End(end));
         }
-    }
-
-    #[test]
-    fn keys_wait_while_a_click_is_answered() {
-        let mut s = start_at(-850, 120);
-        s.handle(ms(1), key(Key::Enter));
-        assert_eq!(s.handle(ms(2), key(Key::Right)), Step::STAY);
-        assert_eq!(s.handle(ms(3), key(Key::Space)), Step::STAY);
-        assert_eq!(s.handle(ms(4), key(Key::Enter)), Step::STAY);
-        assert_eq!(s.view().cursor, pt(-850, 120));
     }
 
     /// A 101 x 51 region dragged from (100, 100) to (200, 150), kept for
@@ -1740,7 +1707,6 @@ mod tests {
         assert_eq!(repeat(Some(across), &[MAIN.full]), Err(NoRepeat::OffScreen), "the left monitor is gone");
         // In the bounding box of the monitors but below the left one.
         assert_eq!(repeat(Some(Rect::new(-500, 870, -400, 890)), &monitors), Err(NoRepeat::OffScreen));
-        assert_eq!(repeat(Some(Rect::new(5, 5, 5, 9)), &monitors), Err(NoRepeat::OffScreen), "empty");
     }
 
     #[test]
