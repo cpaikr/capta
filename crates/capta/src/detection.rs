@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use capta_core::geom::Point;
 use capta_core::highlight::{Lookup, Stage};
-use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 
 use crate::messages::{WM_APP_FOUND, post};
@@ -107,18 +107,16 @@ impl Drop for Detection {
     }
 }
 
-/// What the window manager alone knows at `p`. Returns at once, whatever the
-/// program there is doing, so the UI thread may call it.
-pub fn windows_at(p: Point) -> Lookup {
-    let hit = window::at(p);
-    Lookup {
-        at: p,
-        stage: Stage::Windows,
-        elements: Vec::new(),
-        children: hit.as_ref().map(|h| h.children.clone()).unwrap_or_default(),
-        window: hit.map(|h| h.frame),
-        monitor: screen::monitor(p),
-    }
+/// What the window manager alone knows at `p`, and the top-level window there.
+/// Returns at once, whatever the program there is doing, so the UI thread may
+/// call it.
+pub fn windows_at(p: Point) -> (Lookup, Option<HWND>) {
+    let (top, children, window) = match window::at(p) {
+        Some(hit) => (Some(hit.top), hit.children, Some(hit.frame)),
+        None => (None, Vec::new(), None),
+    };
+    let monitor = screen::monitor(p);
+    (Lookup { at: p, stage: Stage::Windows, elements: Vec::new(), children, window, monitor }, top)
 }
 
 fn run(shared: &Shared, tx: &Sender<Found>) {
@@ -178,16 +176,8 @@ fn run(shared: &Shared, tx: &Sender<Found>) {
 /// up on the parents once `newer_waiting` says a newer point arrived.
 fn answer(uia: Option<&Uia>, p: Point, newer_waiting: &dyn Fn() -> bool, send: &mut dyn FnMut(Lookup, Duration)) {
     let started = Instant::now();
-    let hit = window::at(p);
-    let top = hit.as_ref().map(|h| h.top);
-    let mut lookup = Lookup {
-        at: p,
-        stage: Stage::Final,
-        elements: Vec::new(),
-        children: hit.as_ref().map(|h| h.children.clone()).unwrap_or_default(),
-        window: hit.map(|h| h.frame),
-        monitor: screen::monitor(p),
-    };
+    let (mut lookup, top) = windows_at(p);
+    lookup.stage = Stage::Final;
     // Without UI Automation, over capta's own window, or with the program not
     // answering, the windows are the answer.
     let Some(uia) = uia else {

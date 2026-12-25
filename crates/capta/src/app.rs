@@ -541,7 +541,7 @@ impl App {
             step = match (look_up, pointer_moved) {
                 (Some(LookUp::Windows(p)), _) => {
                     let started = Instant::now();
-                    let windows = detection::windows_at(p);
+                    let (windows, _) = detection::windows_at(p);
                     capture.stats.windows_ms.push(ms_since(started));
                     capture.session.handle(now, Event::Found(windows))
                 }
@@ -623,7 +623,8 @@ impl App {
         if self.capture.is_some() || self.menu_open {
             return;
         }
-        match capture::repeat(self.last_region, &screen::monitors()) {
+        let monitors: Vec<Rect> = screen::screens().into_iter().map(|s| s.rect).collect();
+        match capture::repeat(self.last_region, &monitors) {
             Ok(area) => {
                 self.preview = None;
                 let settings = self.load_settings();

@@ -33,41 +33,16 @@ pub fn virtual_desktop() -> Rect {
     }
 }
 
-/// Every monitor's rectangle.
-pub fn monitors() -> Vec<Rect> {
-    unsafe extern "system" fn add(_: HMONITOR, _: HDC, r: *mut RECT, list: LPARAM) -> BOOL {
-        // SAFETY: `list` is the vector passed to EnumDisplayMonitors below,
-        // which outlives the enumeration, and `r` is the monitor's rectangle
-        // for this call.
-        unsafe {
-            let list = &mut *(list.0 as *mut Vec<Rect>);
-            if let Some(r) = r.as_ref() {
-                list.push(rect_from(*r));
-            }
-        }
-        true.into()
-    }
-    let mut list: Vec<Rect> = Vec::new();
-    // SAFETY: the callback only pushes onto `list`, which lives until
-    // EnumDisplayMonitors returns.
-    unsafe {
-        let _ = EnumDisplayMonitors(None, None, Some(add), LPARAM((&raw mut list) as isize));
-    }
-    list
-}
-
 /// Every monitor with its effective DPI.
 pub fn screens() -> Vec<Screen> {
     unsafe extern "system" fn add(monitor: HMONITOR, _: HDC, r: *mut RECT, list: LPARAM) -> BOOL {
-        // SAFETY: as in `monitors`; the handle is valid for this call.
+        // SAFETY: `list` is the vector passed to EnumDisplayMonitors below,
+        // which outlives the enumeration. `r` is the monitor's rectangle and
+        // `monitor` its handle, both valid for this call.
         unsafe {
             let list = &mut *(list.0 as *mut Vec<Screen>);
             if let Some(r) = r.as_ref() {
-                let (mut dpi, mut unused) = (96, 96);
-                if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi, &raw mut unused).is_err() {
-                    dpi = 96;
-                }
-                list.push(Screen { rect: rect_from(*r), dpi });
+                list.push(Screen { rect: rect_from(*r), dpi: dpi_of(monitor) });
             }
         }
         true.into()
@@ -84,12 +59,15 @@ pub fn screens() -> Vec<Screen> {
 /// The monitor nearest to `p`, and its effective DPI.
 pub fn monitor_at(p: Point) -> (Rect, u32) {
     let (monitor, info) = monitor_info(p);
+    (info.map_or_else(virtual_desktop, |i| rect_from(i.rcMonitor)), dpi_of(monitor))
+}
+
+/// A monitor's effective DPI, or 96 if Windows does not say.
+fn dpi_of(monitor: HMONITOR) -> u32 {
     let (mut dpi, mut unused) = (96, 96);
-    // SAFETY: a monitor handle from MonitorFromPoint and valid out pointers.
-    if unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi, &raw mut unused) }.is_err() {
-        dpi = 96;
-    }
-    (info.map_or_else(virtual_desktop, |i| rect_from(i.rcMonitor)), dpi)
+    // SAFETY: a monitor handle and valid out pointers.
+    let read = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi, &raw mut unused) };
+    if read.is_ok() { dpi } else { 96 }
 }
 
 /// The monitor nearest to `p`, with and without the taskbar.
