@@ -66,10 +66,6 @@ pub enum Key {
 }
 
 impl Key {
-    /// The keys that work in every phase of a capture.
-    pub const CAPTURE: [Key; 8] =
-        [Key::Left, Key::Right, Key::Up, Key::Down, Key::Enter, Key::Space, Key::Escape, Key::Delay];
-
     /// Every key, in the order of [`Key::index`].
     pub const ALL: [Key; 20] = [
         Key::Left,
@@ -147,7 +143,7 @@ pub enum KeyVerdict {
 pub struct Keys(u32);
 
 impl Keys {
-    /// What every capture wants: the keys of [`Key::CAPTURE`].
+    /// What every capture wants: the arrows, Enter, Space, Esc and D.
     pub const CAPTURE: Keys = Keys(0xFF);
     /// Tab, wanted while a region is adjusted with its toolbar.
     pub const TAB: Keys = Keys(1 << 8);
@@ -455,7 +451,8 @@ mod tests {
             bits | k.bit()
         });
         assert_eq!(all, ALL.bits());
-        assert_eq!(Key::CAPTURE.into_iter().collect::<Keys>(), Keys::CAPTURE);
+        let capture = [Key::Left, Key::Right, Key::Up, Key::Down, Key::Enter, Key::Space, Key::Escape, Key::Delay];
+        assert_eq!(capture.into_iter().collect::<Keys>(), Keys::CAPTURE);
         assert_eq!([Key::Tab].into_iter().collect::<Keys>(), Keys::TAB);
         let text: Keys = (0..10).map(Key::Digit).chain([Key::Backspace]).collect();
         assert_eq!(text, Keys::TEXT);

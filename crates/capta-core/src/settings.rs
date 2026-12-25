@@ -4,11 +4,10 @@ use std::fmt;
 use std::time::Duration;
 
 /// Where a capture's pixels come from.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaptureMode {
     /// Copy every monitor when the capture starts and select from that picture.
     /// Menus and tooltips stay in the shot.
-    #[default]
     Frozen,
     /// Keep the screen moving and copy it after the overlay is hidden.
     Live,
@@ -96,8 +95,6 @@ impl fmt::Display for SettingsError {
         }
     }
 }
-
-impl std::error::Error for SettingsError {}
 
 impl Settings {
     /// Read the settings file. A missing key keeps its default; anything

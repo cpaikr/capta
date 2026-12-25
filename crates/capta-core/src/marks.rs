@@ -22,7 +22,6 @@ pub const HANDLE_EDGE: u32 = 0xFF20_2020;
 pub const TOOLBAR_BACKGROUND: u32 = 0xFF20_2020;
 pub const TOOLBAR_EDGE: u32 = 0xFF50_5050;
 pub const TOOLBAR_HOVER: u32 = 0xFF38_3838;
-pub const TOOLBAR_PRESSED: u32 = 0xFF55_5555;
 pub const FIELD_BACKGROUND: u32 = 0xFF33_3333;
 pub const FIELD_EDITING: u32 = 0xFF00_0000;
 /// Behind a size that the next digit replaces.
@@ -35,7 +34,6 @@ pub const MAGNIFIER_REACH: i32 = 7;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Style {
     pub frame: i32,
-    pub crosshair: i32,
     pub zoom: i32,
     pub gap: i32,
     pub padding: i32,
@@ -57,7 +55,7 @@ pub fn scale(px: i32, dpi: u32) -> i32 {
 impl Style {
     pub fn for_dpi(dpi: u32) -> Style {
         let s = |px: i32| scale(px, dpi);
-        Style { frame: s(1), crosshair: 1, zoom: s(8), gap: s(20), padding: s(4), handle: s(8), grip: s(6), dash: s(4) }
+        Style { frame: s(1), zoom: s(8), gap: s(20), padding: s(4), handle: s(8), grip: s(6), dash: s(4) }
     }
 }
 
@@ -90,8 +88,8 @@ pub struct Marks {
     /// being adjusted.
     pub handles: Option<[Rect; 8]>,
     pub toolbar: Option<ToolbarView>,
-    /// Horizontal, then vertical. The crosshair and the loupe are left out
-    /// while the pointer is on the toolbar.
+    /// Horizontal, then vertical, one pixel wide at every scale. The crosshair
+    /// and the loupe are left out while the pointer is on the toolbar.
     pub crosshair: Option<[Rect; 2]>,
     pub loupe: Option<Loupe>,
 }
@@ -120,8 +118,8 @@ impl Marks {
         }
         let c = view.cursor;
         let crosshair = [
-            Rect::new(monitor.left, c.y, monitor.right, c.y + style.crosshair),
-            Rect::new(c.x, monitor.top, c.x + style.crosshair, monitor.bottom),
+            Rect::new(monitor.left, c.y, monitor.right, c.y + 1),
+            Rect::new(c.x, monitor.top, c.x + 1, monitor.bottom),
         ];
         let side = (2 * MAGNIFIER_REACH + 1) * style.zoom;
         let label_h = label_size.1 + 2 * style.padding;
@@ -243,7 +241,7 @@ mod tests {
     fn style_scales_with_dpi() {
         assert_eq!(
             Style::for_dpi(144),
-            Style { frame: 2, crosshair: 1, zoom: 12, gap: 30, padding: 6, handle: 12, grip: 9, dash: 6 }
+            Style { frame: 2, zoom: 12, gap: 30, padding: 6, handle: 12, grip: 9, dash: 6 }
         );
         assert_eq!(Style::for_dpi(0).frame, 1, "nonsense DPI still draws");
     }
