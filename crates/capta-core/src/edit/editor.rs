@@ -168,9 +168,8 @@ impl Grip {
 
     /// `r` with this grip dragged to `p`. Dragging past the other side turns
     /// the rectangle over.
-    fn drag(self, r: Rect, p: Point, square: bool) -> Rect {
+    fn drag(self, r: Rect, mut p: Point, square: bool) -> Rect {
         let [left, top, right, bottom] = self.sides();
-        let mut p = p;
         if square && self.is_corner() {
             let fixed = Point::new(if left { r.right } else { r.left }, if top { r.bottom } else { r.top });
             p = squared(fixed, p);
@@ -547,19 +546,16 @@ impl Editor {
         }
         let points: Vec<Point> = self.doc.marks.iter().enumerate().filter_map(others).collect();
         if let Shape::Sticker { at, .. } = &mut self.doc.marks[index].shape {
-            let (snapped, guides) = Snap::points(&points, p.reach / 2, *at);
-            *at = snapped;
-            self.guides = guides;
+            (*at, self.guides) = Snap::points(&points, p.reach / 2, *at);
         }
     }
 
     fn drag_picture_grip(&mut self, before: &Document, index: usize, grip: Grip, p: Pointer) {
         let picture = before.pictures[index];
         let mut at = p.at;
-        let mut guides = Vec::new();
         if !p.shift {
             let snap = Snap::new(&other_pictures(before, index), p.reach);
-            (at, guides) = snap.point(at);
+            (at, self.guides) = snap.point(at);
         }
         if grip.is_corner() {
             // Scale, keeping the proportions. A snapped side decides the size.
@@ -592,7 +588,6 @@ impl Editor {
             }
             self.doc.pictures[index].clip = clip;
         }
-        self.guides = guides;
     }
 
     /// The button was released.
@@ -822,10 +817,9 @@ impl Editor {
 
     /// Paste an image below what is there, ready to be moved.
     pub fn paste(&mut self, image: ImageId, width: i32, height: i32) {
-        let mut added = 0;
-        self.change(None, |doc| added = doc.add_picture(image, width, height));
+        self.change(None, |doc| doc.add_picture(image, width, height));
         self.set_tool(Tool::Select);
-        self.selected = Some(Item::Picture(added));
+        self.selected = Some(Item::Picture(self.doc.pictures.len() - 1));
     }
 
     /// Whether something is selected that can be taken away. The only picture
@@ -1052,9 +1046,7 @@ impl Editor {
     /// The text of the balloon being typed into, as it now reads.
     pub fn write(&mut self, new: &str) {
         let Some(w) = &self.writing else { return };
-        if let Some(Mark { shape: Shape::Balloon { text, .. }, .. }) = self.doc.marks.get_mut(w.mark)
-            && text != new
-        {
+        if let Some(Mark { shape: Shape::Balloon { text, .. }, .. }) = self.doc.marks.get_mut(w.mark) {
             new.clone_into(text);
         }
     }

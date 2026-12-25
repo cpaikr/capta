@@ -235,9 +235,6 @@ fn seam(from: Rect, to: Rect) -> i32 {
 /// Where `p` lands when `from` is moved and scaled onto `to`.
 fn map(p: Point, from: Rect, to: Rect) -> Point {
     let axis = |v: i32, f0: i32, f1: i32, t0: i32, t1: i32| {
-        if f1 - f0 == t1 - t0 {
-            return v - f0 + t0; // exact when only moved
-        }
         let scale = f64::from(t1 - t0) / f64::from((f1 - f0).max(1));
         round(f64::from(t0) + f64::from(v - f0) * scale)
     };
@@ -375,18 +372,16 @@ impl Mark {
     }
 
     pub fn shift(&mut self, dx: i32, dy: i32) {
-        let point = |p: &mut Point| *p = Point::new(p.x + dx, p.y + dy);
+        let point = |p: Point| Point::new(p.x + dx, p.y + dy);
         match &mut self.shape {
             Shape::Arrow { from, to, .. } => {
-                point(from);
-                point(to);
+                *from = point(*from);
+                *to = point(*to);
             }
-            Shape::Sticker { at, .. } => point(at),
+            Shape::Sticker { at, .. } => *at = point(*at),
             Shape::Balloon { area, tip, .. } => {
                 *area = area.offset(dx, dy);
-                if let Some(tip) = tip {
-                    point(tip);
-                }
+                *tip = tip.map(point);
             }
             Shape::Box { area } | Shape::Highlight { area } | Shape::Redact { area, .. } | Shape::Tear { area, .. } => {
                 *area = area.offset(dx, dy);
@@ -402,11 +397,9 @@ impl Mark {
         let moved = |p: Point| map(p, from, to);
         // Whether each of two ends moves. One that lies on no picture goes
         // along with the other.
-        let ends = |a: Point, b: Point| match (on(a), on(b)) {
-            (Some(a), Some(b)) => (a, b),
-            (Some(a), None) => (a, a),
-            (None, Some(b)) => (b, b),
-            (None, None) => (false, false),
+        let ends = |a: Point, b: Point| {
+            let (a, b) = (on(a), on(b));
+            (a.or(b) == Some(true), b.or(a) == Some(true))
         };
         match &mut self.shape {
             Shape::Box { area } | Shape::Highlight { area } | Shape::Tear { area, .. } => {
@@ -550,8 +543,8 @@ impl Document {
     }
 
     /// Add a picture of `width` by `height` below what is there, on top of the
-    /// other pictures. Returns its place in the list.
-    pub fn add_picture(&mut self, image: ImageId, width: i32, height: i32) -> usize {
+    /// other pictures.
+    pub fn add_picture(&mut self, image: ImageId, width: i32, height: i32) {
         let before = self.clone();
         let at = if self.canvas.is_empty() {
             Point::default()
@@ -560,9 +553,7 @@ impl Document {
         };
         let place = Rect::at(at, width, height);
         self.pictures.push(Picture { image, source: Rect::new(0, 0, width, height), place, clip: place });
-        let index = self.pictures.len() - 1;
-        self.settle(&before, &[Item::Picture(index)]);
-        index
+        self.settle(&before, &[Item::Picture(self.pictures.len() - 1)]);
     }
 
     /// Cut off highlights and black-outs at the edge of the canvas, so they
@@ -618,11 +609,8 @@ impl Document {
                 origins.push(origin);
             }
         }
-        let went = |(i, p): (usize, &Picture)| {
-            let still = Moved::nowhere(i, i, p.clip);
-            if i == index { Moved { from, to, reach: seam(from, to), ..still } } else { still }
-        };
-        let moves: Vec<_> = before.pictures.iter().enumerate().map(went).collect();
+        let mut moves: Vec<_> = before.pictures.iter().enumerate().map(|(i, p)| Moved::nowhere(i, i, p.clip)).collect();
+        moves[index] = Moved { to, reach: seam(from, to), ..moves[index] };
         self.keep_hidden(&before, origins, &moves);
     }
 
@@ -974,15 +962,10 @@ impl Cut {
 }
 
 /// A, B, ... Z, AA, AB, as spreadsheet columns count.
-fn letters(mut n: u32) -> String {
-    let mut out = Vec::new();
-    loop {
-        out.push(char::from_digit(n % 26 + 10, 36).expect("a letter").to_ascii_uppercase());
-        if n < 26 {
-            return out.into_iter().rev().collect();
-        }
-        n = n / 26 - 1;
-    }
+fn letters(n: u32) -> String {
+    let mut out = if n < 26 { String::new() } else { letters(n / 26 - 1) };
+    out.push(char::from_digit(n % 26 + 10, 36).expect("a letter").to_ascii_uppercase());
+    out
 }
 
 #[cfg(test)]
@@ -1206,8 +1189,8 @@ mod tests {
         assert_eq!((d.pictures[0].place, d.pictures[0].source), (d.canvas, d.canvas), "nothing is left to pull out");
         assert_eq!(d.marks, [redact(Rect::new(0, 200, 300, 230))]);
         // The space below is free again: nothing old shows beside a new picture.
-        let pasted = d.add_picture(ImageId(1), 500, 50);
-        assert_eq!(d.pictures[pasted].clip, Rect::new(0, 246, 500, 296));
+        d.add_picture(ImageId(1), 500, 50);
+        assert_eq!(d.pictures[1].clip, Rect::new(0, 246, 500, 296));
         assert_eq!(d.canvas, Rect::new(0, 0, 500, 296), "wide enough for both");
     }
 
