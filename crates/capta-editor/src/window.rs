@@ -562,11 +562,12 @@ impl Window {
                     self.kept.style = style;
                 }
             }
+            Act::Undo => self.editor.undo(),
+            // Also after undoing the paste that brought the first image.
+            Act::Redo => self.editor.redo(),
             // The rest needs an image.
             _ if empty => {}
             Act::Tool(tool) => self.editor.set_tool(tool),
-            Act::Undo => self.editor.undo(),
-            Act::Redo => self.editor.redo(),
             Act::Save => self.save(ctx),
             Act::Copy => self.copy(ctx),
             Act::Delete => self.editor.delete(),

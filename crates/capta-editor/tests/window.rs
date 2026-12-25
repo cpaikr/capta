@@ -349,6 +349,20 @@ fn a_box_is_drawn_copied_and_saved() {
 }
 
 #[test]
+fn undoing_the_paste_of_the_first_image_can_be_redone() {
+    let mut t = Test::pasted("redo");
+    t.key(Key::B);
+    t.drag((-100.0, -50.0), (100.0, 50.0));
+    let image = t.copied();
+    t.ctrl(Key::Z);
+    t.ctrl(Key::Z);
+    assert!(t.harness.query_by_label("400 × 300 px").is_none(), "the window is empty");
+    t.ctrl(Key::Y);
+    t.ctrl(Key::Y);
+    assert_eq!(t.copied(), image);
+}
+
+#[test]
 fn korean_typed_into_a_balloon_is_kept_even_when_closed_midway() {
     let mut t = Test::pasted("korean");
     t.key(Key::T);
