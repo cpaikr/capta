@@ -90,7 +90,7 @@ fn definitions(fonts: &mut Fonts) -> FontDefinitions {
         [("text", &["Segoe UI", "Helvetica Neue"]), ("korean", &["Malgun Gothic", "Apple SD Gothic Neo"])];
     let mut order = Vec::new();
     for (name, families) in wanted {
-        if let Some((bytes, index)) = fonts.file(families, 400.0) {
+        if let Some((bytes, index)) = fonts.file(families) {
             let data = FontData::from_blob(Arc::new(bytes), index);
             all.font_data.insert(name.into(), Arc::new(data));
             order.push(name.to_owned());

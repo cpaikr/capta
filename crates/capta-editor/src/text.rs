@@ -54,13 +54,12 @@ impl Fonts {
         editor
     }
 
-    /// The bytes of the first of `families` that is installed, at the weight
-    /// nearest to `weight`, and its index in a collection file.
-    pub fn file(&mut self, families: &[&str], weight: f32) -> Option<(Vec<u8>, u32)> {
+    /// The bytes of the regular font of the first of `families` that is
+    /// installed, and its index in a collection file.
+    pub fn file(&mut self, families: &[&str]) -> Option<(Vec<u8>, u32)> {
         let collection = &mut self.fonts.collection;
         let family = families.iter().find_map(|name| collection.family_by_name(name))?;
-        let far = |w: FontWeight| (w.value() - weight).abs();
-        let font = family.fonts().iter().min_by(|a, b| far(a.weight()).total_cmp(&far(b.weight())))?;
+        let font = family.default_font()?;
         let blob = font.load(None)?;
         Some((blob.data().to_vec(), font.index()))
     }
