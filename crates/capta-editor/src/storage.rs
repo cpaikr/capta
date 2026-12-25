@@ -252,7 +252,7 @@ fn flatten(painter: &mut Painter, saved: &Saved) -> Result<Image, String> {
     painter.clear();
     let large = || "This capture is too large to add.".to_owned();
     for (id, image) in &saved.images {
-        painter.store(*id, image).map_err(|_| large())?;
+        painter.store(*id, image).ok_or_else(large)?;
     }
     painter.flatten(&saved.doc, saved.doc.canvas).ok_or_else(large)
 }

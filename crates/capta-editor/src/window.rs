@@ -93,14 +93,6 @@ fn window_icon() -> egui::IconData {
     egui::IconData { rgba: rgba.collect(), width: 64, height: 64 }
 }
 
-/// Where the image on screen is kept.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Place {
-    /// Nowhere yet; its first picture makes a new capture.
-    New,
-    Library(CaptureId),
-}
-
 struct News {
     text: String,
     bad: bool,
@@ -133,7 +125,8 @@ pub struct Window {
     clicks: Clicks,
     /// When the caret last moved, from which it blinks.
     typed: f64,
-    place: Place,
+    /// The capture on screen. None until its first picture makes a new one.
+    place: Option<CaptureId>,
     /// The number for the next picture.
     next: u32,
     /// The document as last seen, and since when it is that.
@@ -190,7 +183,7 @@ impl Window {
             panning: false,
             clicks: Clicks::default(),
             typed: 0.0,
-            place: Place::New,
+            place: None,
             next: 0,
             session: 0,
             loading: None,
@@ -311,12 +304,11 @@ impl Window {
                         Ok(saved) => {
                             self.keep();
                             self.painter.clear();
-                            let mut stored = saved.images.iter().map(|(i, image)| self.painter.store(*i, image));
-                            if stored.any(|s| s.is_err()) {
-                                self.show(Document::new(), Place::New, 0);
+                            if saved.images.iter().any(|(i, image)| self.painter.store(*i, image).is_none()) {
+                                self.show(Document::new(), None, 0);
                                 self.tell(ctx, "This capture is too large to show.", true);
                             } else {
-                                self.show(saved.doc, Place::Library(id), saved.next.0);
+                                self.show(saved.doc, Some(id), saved.next.0);
                             }
                         }
                         Err(text) => self.tell(ctx, text, true),
@@ -343,7 +335,7 @@ impl Window {
     fn open(&mut self, ctx: &Context, open: Open) {
         match open {
             Open::Nothing => {}
-            Open::Capture(id) if self.place == Place::Library(id) => self.loading = None,
+            Open::Capture(id) if self.place == Some(id) => self.loading = None,
             Open::Capture(id) => {
                 self.loading = Some(id);
                 self.storage.send(Job::Load(id));
@@ -362,7 +354,7 @@ impl Window {
     }
 
     /// Show another document. The one before must have been kept.
-    fn show(&mut self, doc: Document, place: Place, next: u32) {
+    fn show(&mut self, doc: Document, place: Option<CaptureId>, next: u32) {
         self.session += 1;
         self.editor = Editor::new(doc, *self.editor.looks());
         // As the editor has it: an image without marks takes on the style that
@@ -378,20 +370,20 @@ impl Window {
         self.keep();
         self.loading = None;
         self.painter.clear();
-        self.show(Document::new(), Place::New, 0);
+        self.show(Document::new(), None, 0);
     }
 
     /// Put another picture on the image.
     fn add(&mut self, image: Image) -> Result<(), String> {
         self.end_writing();
         let number = ImageId(self.next);
-        self.painter.store(number, &image).map_err(|_| "This image is too large to edit.")?;
+        self.painter.store(number, &image).ok_or("This image is too large to edit.")?;
         self.next += 1;
         self.editor.paste(number, image.width(), image.height());
         self.view.fit();
         match self.place {
-            Place::New => self.place = Place::Library(self.storage.add(image)),
-            Place::Library(id) => self.storage.send(Job::Write(id, Write::AddPicture(number, image))),
+            None => self.place = Some(self.storage.add(image)),
+            Some(id) => self.storage.send(Job::Write(id, Write::AddPicture(number, image))),
         }
         Ok(())
     }
@@ -428,7 +420,7 @@ impl Window {
     /// Give the edits to the library, if there are new ones, also in the
     /// middle of a text.
     fn store(&mut self) {
-        let Place::Library(id) = self.place else { return };
+        let Some(id) = self.place else { return };
         let mut doc = self.editor.doc().clone();
         if let Some(i) = self.editor.writing()
             && matches!(&doc.marks[i].shape, Shape::Balloon { text, .. } if text.trim().is_empty())
@@ -498,10 +490,7 @@ impl Window {
         let doc = self.editor.doc();
         let part = self.editor.area().filter(|_| self.editor.tool() == Tool::Area);
         let Some(image) = self.painter.flatten(doc, part.unwrap_or(doc.canvas)) else { return };
-        let capture = match self.place {
-            Place::Library(id) if part.is_none() => Some(id),
-            _ => None,
-        };
+        let capture = self.place.filter(|_| part.is_none());
         match self.host.copy(&image, capture) {
             Ok(()) => {
                 self.copied = ctx.input(|i| i.time) + COPIED;
@@ -717,7 +706,7 @@ impl Window {
     /// The point of the balloon's text at `at` on screen.
     fn in_text(&self, at: Pos2) -> Option<(f32, f32)> {
         let area = self.editor.doc().marks.get(self.writing.as_ref()?.mark)?.area()?;
-        let p = self.view.placed().exact(at);
+        let p = self.view.placed.exact(at);
         Some((p.x - to_f32(area.left + PADDING), p.y - to_f32(area.top + PADDING)))
     }
 
@@ -750,13 +739,13 @@ impl Window {
         self.find(ui, room);
 
         let painter = ui.painter_at(rect);
-        let shown = self.view.placed().rect(self.editor.doc().canvas);
+        let shown = self.view.placed.rect(self.editor.doc().canvas);
         painter.rect_stroke(shown, 0.0, egui::Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Outside);
         self.tiles.update(self.editor.doc());
-        self.tiles.paint(&painter, &mut self.painter, self.view.placed());
+        self.tiles.paint(&painter, &mut self.painter, self.view.placed);
         let over = pointer_on(ui, &response);
         let hover = over.filter(|_| !self.panning).map(|at| self.pointer_at(at, false));
-        overlay::paint(&painter, &self.editor, self.view.placed(), hover);
+        overlay::paint(&painter, &self.editor, self.view.placed, hover);
         self.typing(ui, &response, &painter);
         if over.is_some() || self.editor.is_dragging() {
             let inside = hover.filter(|_| self.writing.is_some()).is_some_and(|p| self.over_text(p.at));
@@ -789,7 +778,7 @@ impl Window {
     }
 
     fn pointer_at(&self, at: Pos2, shift: bool) -> Pointer {
-        Pointer { at: self.view.placed().in_image(at), reach: self.view.placed().reach(REACH), shift }
+        Pointer { at: self.view.placed.in_image(at), reach: self.view.placed.reach(REACH), shift }
     }
 
     fn over_text(&self, at: Point) -> bool {
@@ -915,11 +904,11 @@ impl Window {
         });
         let start = Point::new(area.left + PADDING, area.top + PADDING);
         let still = ctx.input(|i| i.focused.then_some(i.time - self.typed));
-        let caret = overlay::typing(painter, writing, self.view.placed(), start, still);
+        let caret = overlay::typing(painter, writing, self.view.placed, start, still);
         ctx.request_repaint_after_secs(0.25);
         let ime = egui::output::IMEOutput {
             purpose: egui::IMEPurpose::Normal,
-            rect: self.view.placed().rect(area),
+            rect: self.view.placed.rect(area),
             cursor_rect: caret,
             should_interrupt_composition: false,
         };
@@ -980,12 +969,8 @@ impl Window {
         if !self.memory.recent && (!empty || self.strip.is_empty()) {
             return;
         }
-        let current = match self.place {
-            Place::Library(id) => Some(id),
-            Place::New => None,
-        };
         docked(Panel::bottom("recent"), strip::HEIGHT, (12, 8))
-            .show(ui, |ui| self.strip.show(ui, &mut self.icons, current, !empty, act));
+            .show(ui, |ui| self.strip.show(ui, &mut self.icons, self.place, !empty, act));
     }
 }
 

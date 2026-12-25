@@ -35,7 +35,7 @@ pub struct Placed {
     /// Where the image's (0, 0) is, in points.
     origin: Pos2,
     /// Points for one pixel of the image.
-    scale: f32,
+    pub scale: f32,
 }
 
 impl Placed {
@@ -67,10 +67,6 @@ impl Placed {
     pub fn reach(&self, points: f32) -> i32 {
         round(f64::from(points / self.scale)).max(1)
     }
-
-    pub const fn scale(&self) -> f32 {
-        self.scale
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -84,7 +80,7 @@ enum Zoom {
 
 pub struct View {
     zoom: Zoom,
-    placed: Placed,
+    pub placed: Placed,
     viewport: egui::Rect,
     pixels_per_point: f32,
 }
@@ -145,10 +141,6 @@ impl View {
         let origin = viewport.center() - middle * scale;
         let snap = |v: f32| (v * pixels_per_point).round() / pixels_per_point;
         (Placed { origin: pos2(snap(origin.x), snap(origin.y)), scale }, middle)
-    }
-
-    pub const fn placed(&self) -> Placed {
-        self.placed
     }
 
     /// Screen pixels for one pixel of the image: 1 is 100 %.

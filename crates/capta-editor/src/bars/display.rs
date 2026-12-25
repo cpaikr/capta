@@ -132,39 +132,36 @@ fn window(painter: &egui::Painter, rect: egui::Rect, layout: Layout) {
     let part =
         |x: f32, y: f32, width: f32, height: f32| egui::Rect::from_min_size(rect.min + vec2(x, y), vec2(width, height));
     let (width, height) = (rect.width(), rect.height());
-    let fill = |part: egui::Rect, corner: f32, color| {
-        painter.rect_filled(part, corner, color);
-    };
     // As many buttons as fit, the first one chosen.
     let buttons = |bar: egui::Rect, side: f32, chosen: bool| {
         let mut x = bar.left() + side;
         while x + side <= bar.right() - side / 2.0 {
             let first = x < bar.left() + side * 1.5;
             let place = egui::Rect::from_center_size(pos2(x + side / 2.0, bar.center().y), Vec2::splat(side));
-            fill(place, 1.0, if chosen && first { ACCENT } else { QUIET });
+            painter.rect_filled(place, 1.0, if chosen && first { ACCENT } else { QUIET });
             x += side * 2.0;
         }
     };
-    fill(rect, 2.0, STAGE);
+    painter.rect_filled(rect, 2.0, STAGE);
     match layout {
         Layout::Rows => {
-            fill(part(0.0, 0.0, width, 21.0), 0.0, BAR);
-            fill(part(0.0, height - 7.0, width, 7.0), 0.0, BAR);
+            painter.rect_filled(part(0.0, 0.0, width, 21.0), 0.0, BAR);
+            painter.rect_filled(part(0.0, height - 7.0, width, 7.0), 0.0, BAR);
             buttons(part(0.0, 0.0, 30.0, 12.0), 4.0, false);
             buttons(part(34.0, 0.0, 68.0, 12.0), 4.0, true);
-            fill(part(width - 20.0, 3.0, 16.0, 7.0), 1.5, ACCENT);
+            painter.rect_filled(part(width - 20.0, 3.0, 16.0, 7.0), 1.5, ACCENT);
             buttons(part(1.0, 12.0, 44.0, 7.0), 3.0, false);
-            fill(part(width / 2.0 - 34.0, 28.0, 68.0, height - 42.0), 0.0, TEXT);
+            painter.rect_filled(part(width / 2.0 - 34.0, 28.0, 68.0, height - 42.0), 0.0, TEXT);
         }
         Layout::Floating => {
-            fill(part(width / 2.0 - 46.0, 8.0, 92.0, height - 22.0), 0.0, TEXT);
+            painter.rect_filled(part(width / 2.0 - 46.0, 8.0, 92.0, height - 22.0), 0.0, TEXT);
             for bar in [part(4.0, 4.0, 32.0, 11.0), part(width - 36.0, 4.0, 32.0, 11.0)] {
-                fill(bar, 3.0, BAR);
+                painter.rect_filled(bar, 3.0, BAR);
             }
             buttons(part(4.0, 4.0, 32.0, 11.0), 4.0, false);
-            fill(part(width - 20.0, 6.0, 14.0, 7.0), 1.5, ACCENT);
+            painter.rect_filled(part(width - 20.0, 6.0, 14.0, 7.0), 1.5, ACCENT);
             let tools = part(width / 2.0 - 36.0, height - 16.0, 72.0, 12.0);
-            fill(tools, 3.0, BAR);
+            painter.rect_filled(tools, 3.0, BAR);
             buttons(tools, 4.0, true);
         }
     }

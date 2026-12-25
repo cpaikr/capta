@@ -50,7 +50,7 @@ fn outline(painter: &Painter, editor: &Editor, placed: Placed, item: Item, line:
             let mark = &doc.marks[i];
             match &mark.shape {
                 Shape::Sticker { at, .. } => {
-                    let radius = placed.scale() * crate::text::to_f32(mark.size) / 2.0;
+                    let radius = placed.scale * crate::text::to_f32(mark.size) / 2.0;
                     painter.circle_stroke(placed.on_screen(*at), radius + 3.0, line);
                 }
                 Shape::Arrow { .. } => {

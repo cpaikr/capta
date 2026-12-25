@@ -7,10 +7,9 @@ use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::kurbo::{Affine, BezPath, Cap, Join, Stroke};
 use vello_cpu::{Pixmap, RenderContext, Resources};
 
-use crate::text::to_f32;
-
-/// Side of the square each outline is drawn in.
-const GRID: i32 = 20;
+/// Side of the square each outline is drawn in, and how large icons are meant
+/// to be, in points.
+pub const GRID: f32 = 20.0;
 const LINE: f64 = 1.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -124,11 +123,6 @@ fn load(ctx: &Context, icon: Icon, pixels: u16) -> TextureHandle {
     let side = usize::from(pixels);
     let image = ColorImage::from_rgba_premultiplied([side, side], icon.draw(pixels).data_as_u8_slice());
     ctx.load_texture(format!("{icon:?}"), image, TextureOptions::LINEAR)
-}
-
-/// The size icons are designed for, in points.
-pub fn size() -> f32 {
-    to_f32(GRID)
 }
 
 #[cfg(test)]

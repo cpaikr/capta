@@ -247,10 +247,10 @@ impl<'a> Bars<'a> {
         let (color, response) = button(ui, size, name, kind, enabled);
         let at = response.rect.center();
         if named {
-            self.icons.paint(ui.painter(), icon, at - vec2(0.0, 7.0), icons::size(), color);
+            self.icons.paint(ui.painter(), icon, at - vec2(0.0, 7.0), icons::GRID, color);
             ui.painter().text(at + vec2(0.0, 14.0), Align2::CENTER_CENTER, name, theme::font(11.0), color);
         } else {
-            self.icons.paint(ui.painter(), icon, at, icons::size(), color);
+            self.icons.paint(ui.painter(), icon, at, icons::GRID, color);
         }
         let tip = if named || tip.starts_with(name) { tip.to_owned() } else { format!("{name}: {tip}") };
         self.ask(response.on_hover_text(tip).clicked(), act);
@@ -644,18 +644,13 @@ fn menu(button: &Response, id: Id, align: RectAlign, closes: PopupCloseBehavior,
     });
 }
 
-/// How large the area with this `id` was when it was last shown.
-fn last_size(ctx: &Context, id: Id) -> Option<Vec2> {
-    ctx.memory(|m| m.area_rect(id)).map(|r| r.size())
-}
-
 /// Show the area with this `id`. It is placed for the size it had before, so
 /// with another one the frame is drawn once more.
 fn in_place(ctx: &Context, id: Id, show: impl FnOnce()) {
-    let before = last_size(ctx, id);
+    let size = || ctx.memory(|m| m.area_rect(id)).map(|r| r.size()).unwrap_or_default();
+    let before = size();
     show();
-    let after = last_size(ctx, id);
-    if (before.unwrap_or_default() - after.unwrap_or_default()).length() > 0.5 {
+    if (before - size()).length() > 0.5 {
         ctx.request_discard("an area over the image has another size");
     }
 }

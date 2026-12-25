@@ -31,10 +31,6 @@ const SHEET: i32 = 4096;
 /// marks.
 const KEPT_BLOCKS: usize = 8;
 
-/// An image is larger than can be shown.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TooLarge;
-
 /// A picture's pixels, and smaller versions for showing it scaled down.
 struct Stored {
     /// Each half the size of the one before.
@@ -69,19 +65,18 @@ pub struct Painter {
 }
 
 impl Painter {
-    /// Keep `image` for the pictures that show `id`.
-    pub fn store(&mut self, id: ImageId, image: &Image) -> Result<(), TooLarge> {
-        let (Ok(width), Ok(height)) = (u16::try_from(image.width()), u16::try_from(image.height())) else {
-            return Err(TooLarge);
-        };
-        let mut pixels = Pixmap::new(width, height);
+    /// Keep `image` for the pictures that show `id`. `None` if it is larger than
+    /// can be shown.
+    #[must_use]
+    pub fn store(&mut self, id: ImageId, image: &Image) -> Option<()> {
+        let mut pixels = Pixmap::new(u16::try_from(image.width()).ok()?, u16::try_from(image.height()).ok()?);
         for (to, from) in pixels.data_mut().iter_mut().zip(image.pixels()) {
             let [b, g, r, a] = from.to_le_bytes();
             *to = PremulRgba8 { r, g, b, a };
         }
         pixels.recompute_may_have_transparency();
         self.pictures.insert(id, Stored { levels: vec![Arc::new(pixels)] });
-        Ok(())
+        Some(())
     }
 
     /// Forget every picture, for opening another document.
@@ -860,6 +855,6 @@ mod tests {
     #[test]
     fn an_image_too_large_to_draw_is_refused() {
         let wide = Image::from_pixels(70_000, 1, vec![0; 70_000]).expect("sizes match");
-        assert_eq!(Painter::default().store(ImageId(0), &wide), Err(TooLarge));
+        assert_eq!(Painter::default().store(ImageId(0), &wide), None);
     }
 }

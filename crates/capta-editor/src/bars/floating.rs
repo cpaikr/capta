@@ -142,7 +142,7 @@ impl Bars<'_> {
     }
 
     fn subject(&self) -> Option<Subject> {
-        let (doc, placed) = (self.editor.doc(), self.view.placed());
+        let (doc, placed) = (self.editor.doc(), self.view.placed);
         let (area, tip) = match self.editor.selected()? {
             Item::Picture(i) => (doc.whole(i).clip, None),
             Item::Mark(i) => {
