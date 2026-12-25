@@ -108,7 +108,6 @@ impl Bars<'_> {
         ctx.memory(|m| m.area_rect(id))
     }
 
-    /// Whether there is anything to set now.
     fn has_settings(&self) -> bool {
         let whole = self.editor.doc().canvas;
         match self.editor.tool() {

@@ -165,7 +165,6 @@ impl View {
         self.zoom = Zoom::Set { zoom, middle };
     }
 
-    /// The next step in or out.
     pub fn step(&mut self, closer: bool, around: Option<Pos2>) {
         let now = self.zoom();
         let next = if closer {

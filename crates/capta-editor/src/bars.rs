@@ -182,7 +182,6 @@ impl<'a> Bars<'a> {
         });
     }
 
-    /// Where images come from.
     fn sources(&mut self, ui: &mut Ui, size: Vec2) {
         let (empty, recent) = (self.is_empty(), Kind::Toggle(self.recent));
         for (icon, name, tip, kind, enabled, act) in [
@@ -275,7 +274,6 @@ impl<'a> Bars<'a> {
         self.ask(response.clicked(), act);
     }
 
-    /// Something that is on or off.
     fn switch(&mut self, ui: &mut Ui, name: &str, tip: &str, on: bool, act: Act) {
         let size = vec2(wide(ui, name, 13.0) + 34.0, 28.0);
         let (color, response) = button(ui, size, name, Kind::Plain, true);
@@ -476,7 +474,6 @@ impl<'a> Bars<'a> {
         }
     }
 
-    /// The line at the bottom.
     pub fn status(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -496,7 +493,6 @@ impl<'a> Bars<'a> {
         });
     }
 
-    /// How large the finished image is.
     fn size(&self) -> String {
         let canvas = self.editor.doc().canvas;
         format!("{} × {} px", canvas.width(), canvas.height())
@@ -576,7 +572,6 @@ fn quiet(ui: &mut Ui, text: &str, size: f32, room: f32, color: Color32) {
     });
 }
 
-/// How wide a word is.
 fn wide(ui: &Ui, text: &str, size: f32) -> f32 {
     ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(size), Color32::PLACEHOLDER).size().x
 }
@@ -652,7 +647,6 @@ fn in_place(ctx: &Context, id: Id, show: impl FnOnce()) {
     }
 }
 
-/// A line between groups.
 fn divider(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(13.0, 24.0), Sense::hover());
     ui.painter().vline(rect.center().x, rect.y_range(), Stroke::new(1.0, LINE));

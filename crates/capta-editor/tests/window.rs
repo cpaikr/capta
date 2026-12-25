@@ -185,7 +185,6 @@ impl Test {
         self.steps();
     }
 
-    /// Where a control is.
     fn place(&self, name: &str) -> Rect {
         self.harness.get_by_label(name).rect()
     }
