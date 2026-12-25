@@ -617,7 +617,9 @@ impl Editor {
             Drag::Move(Item::Mark(index)) if !g.moved && self.tool == Tool::Balloon => self.start_writing(index),
             Drag::Move(_) | Drag::Grip(..) => self.remember(g.before, None),
             Drag::Area | Drag::AreaGrip(..) | Drag::MoveArea(_) => {
-                let chosen = self.area.filter(|a| g.moved && a.width() >= SMALLEST && a.height() >= SMALLEST);
+                // A click beside the choice drops it. One on it changes nothing.
+                let stays = g.moved || g.drag != Drag::Area;
+                let chosen = self.area.filter(|a| stays && a.width() >= SMALLEST && a.height() >= SMALLEST);
                 self.area = match self.tool {
                     Tool::Crop => chosen.or(Some(self.doc.canvas)),
                     _ => chosen,
@@ -1596,6 +1598,23 @@ mod tests {
         assert_eq!((e.tool(), e.area()), (Tool::Crop, Some(whole.canvas)));
         e.cancel();
         assert_eq!((e.tool(), e.area()), (Tool::Select, None));
+    }
+
+    #[test]
+    fn a_click_on_what_is_chosen_keeps_it_and_one_beside_it_drops_it() {
+        let mut e = editor();
+        e.set_tool(Tool::Area);
+        drag(&mut e, at(50, 50), at(150, 130));
+        let chosen = Some(Rect::new(50, 50, 150, 130));
+        assert_eq!(e.area(), chosen);
+        click(&mut e, 100, 90);
+        assert_eq!(e.area(), chosen);
+        // Its edge, pulled by less than what counts as a drag.
+        e.press(at(150, 90));
+        e.release(at(152, 90));
+        assert_eq!(e.area(), chosen);
+        click(&mut e, 300, 250);
+        assert_eq!(e.area(), None);
     }
 
     #[test]
