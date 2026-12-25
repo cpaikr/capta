@@ -514,7 +514,7 @@ mod tests {
     }
 
     fn mark(shape: Shape, Look { color, size }: Look) -> Mark {
-        Mark { shape, color, size }
+        Mark::new(shape, color, size)
     }
 
     fn pixel(image: &Image, x: i32, y: i32) -> u32 {
@@ -680,7 +680,7 @@ mod tests {
         }
         let all = shapes.iter().flat_map(|(shape, sizes)| sizes.iter().map(move |size| (shape, *size)));
         for ((shape, size), style) in all.flat_map(|one| STYLES.map(|style| (one, style))) {
-            let marks = vec![Mark { shape: shape.clone(), color: RED, size }];
+            let marks = vec![Mark::new(shape.clone(), RED, size)];
             let doc = Document { marks, style, ..plain.clone() };
             let drawn = p.flatten(&doc, doc.canvas).expect("an image");
             let bounds = doc.marks[0].bounds();

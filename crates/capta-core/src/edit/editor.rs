@@ -386,7 +386,7 @@ impl Editor {
             Tool::Select | Tool::Crop | Tool::Area | Tool::CutOut => return Drag::Nothing,
         };
         let look = self.looks.of(self.tool).unwrap_or(Look { color: Color(0), size: 0 });
-        self.doc.marks.push(Mark { shape, color: look.color, size: look.size });
+        self.doc.marks.push(Mark::new(shape, look.color, look.size));
         let index = self.doc.marks.len() - 1;
         self.selected = Some(Item::Mark(index));
         Drag::Draw(index)
@@ -801,6 +801,11 @@ impl Editor {
                     let whole = before.whole(i);
                     doc.pictures.retain(|p| p.image != whole.image);
                     doc.marks.retain(|m| !matches!(m.shape, Shape::Tear { area, .. } if before.joins(area, &whole)));
+                    // Black that was there for it alone now is for what lies
+                    // under it.
+                    for mark in &mut doc.marks {
+                        mark.hides.take_if(|images| images[..] == [whole.image]);
+                    }
                 }
             }
             doc.settle(before, &[]);

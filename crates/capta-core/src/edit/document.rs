@@ -56,6 +56,11 @@ pub struct Mark {
     /// Line width of a box, diameter of a sticker, or text size of a balloon. An
     /// arrow's line is thinner than this. The other shapes ignore it.
     pub size: i32,
+    /// The images a black-out hides a part of, noted when a picture moves: it
+    /// is not there for one that gets under it later. Without a note, and so
+    /// again once it is changed itself, it hides whatever lies under it.
+    #[serde(default)]
+    pub hides: Option<Vec<ImageId>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -232,6 +237,10 @@ pub fn round(v: f64) -> i32 {
 }
 
 impl Mark {
+    pub const fn new(shape: Shape, color: Color, size: i32) -> Mark {
+        Mark { shape, color, size, hides: None }
+    }
+
     /// The rectangle a rectangular mark covers.
     pub const fn area(&self) -> Option<Rect> {
         match self.shape {
@@ -494,6 +503,11 @@ impl Document {
 
     /// Bring the canvas up to date after changing `items` of `before`.
     pub(super) fn settle(&mut self, before: &Document, items: &[Item]) {
+        for item in items {
+            if let Item::Mark(i) = *item {
+                self.marks[i].hides = None;
+            }
+        }
         if before.is_tight() {
             self.canvas = self.content(self.style).unwrap_or(self.canvas);
         } else {
@@ -578,6 +592,12 @@ impl Document {
         self.pictures.windows(2).any(|p| p[0].image != p[1].image)
     }
 
+    /// The images a black-out hides a part of.
+    fn hidden_by(&self, mark: &Mark, area: Rect) -> Vec<ImageId> {
+        let under = || self.pictures.iter().filter(|p| p.place.intersect(&area).is_some()).map(|p| p.image).collect();
+        mark.hides.clone().unwrap_or_else(under)
+    }
+
     /// Whether the seam at `area` joins the parts of `whole`.
     pub(super) fn joins(&self, area: Rect, whole: &Picture) -> bool {
         let mut parts = self.pictures.iter().filter(|p| p.image == whole.image);
@@ -590,6 +610,9 @@ impl Document {
         let before = self.clone();
         let whole = before.whole(index);
         let from = whole.clip;
+        if from == to {
+            return;
+        }
         for part in self.pictures.iter_mut().filter(|p| p.image == whole.image) {
             (part.place, part.clip) = (mapped(part.place, from, to), mapped(part.clip, from, to));
         }
@@ -597,8 +620,10 @@ impl Document {
         let mut origins = Vec::with_capacity(before.marks.len());
         for (origin, mark) in before.marks.iter().enumerate() {
             if let Shape::Redact { area, cover } = mark.shape {
-                for area in before.move_cover(area, &whole, to) {
-                    self.marks.push(Mark { shape: Shape::Redact { area, cover }, ..mark.clone() });
+                let (areas, hides) = before.move_cover(area, before.hidden_by(mark, area), &whole, to);
+                for area in areas {
+                    let (shape, hides) = (Shape::Redact { area, cover }, Some(hides.clone()));
+                    self.marks.push(Mark { shape, hides, ..*mark });
                     origins.push(origin);
                 }
             } else {
@@ -623,18 +648,22 @@ impl Document {
         self.keep_hidden(&before, origins, &moves);
     }
 
-    /// What a black-out of `area` becomes when a picture goes to `to`. One
-    /// that is on this picture alone goes along. Of one that others lie under
-    /// too, what they need stays; `keep_hidden` adds what has moved.
-    fn move_cover(&self, area: Rect, &Picture { image, place, clip, .. }: &Picture, to: Rect) -> Vec<Rect> {
-        let Some(over) = area.intersect(&place) else { return vec![area] };
-        let others = || self.pictures.iter().filter(|p| p.image != image).map(|p| p.place);
-        if others().any(|p| p.intersect(&over).is_some()) {
-            vec![area]
-        } else if others().any(|p| p.intersect(&area).is_some()) {
-            area.subtract(&place)
+    /// What becomes of a black-out of `area` that hides a part of these images,
+    /// when a picture goes to `to`. One that is there for this picture alone
+    /// goes along. Of one that is there for others too, what they need stays, for
+    /// them alone; `keep_hidden` adds what has moved.
+    fn move_cover(&self, area: Rect, mut hides: Vec<ImageId>, whole: &Picture, to: Rect) -> (Vec<Rect>, Vec<ImageId>) {
+        let &Picture { image, place, clip, .. } = whole;
+        let Some(over) = area.intersect(&place).filter(|_| hides.contains(&image)) else { return (vec![area], hides) };
+        hides.retain(|i| *i != image);
+        let others =
+            |r: Rect| self.pictures.iter().any(|p| hides.contains(&p.image) && p.place.intersect(&r).is_some());
+        if others(over) {
+            (vec![area], hides)
+        } else if others(area) {
+            (area.subtract(&place), hides)
         } else {
-            vec![mapped(area, clip, to).inflate(seam(clip, to))]
+            (vec![mapped(area, clip, to).inflate(seam(clip, to))], vec![image])
         }
     }
 
@@ -646,11 +675,14 @@ impl Document {
     fn keep_hidden(&mut self, before: &Document, mut origins: Vec<usize>, moves: &[Moved]) {
         for (index, mark) in before.marks.iter().enumerate() {
             let Some((area, _)) = mark.hiding() else { continue };
+            let hides = before.hidden_by(mark, area);
             for m in moves {
-                if let Some(over) = area.intersect(&before.pictures[m.before].place) {
+                let Picture { image, place, .. } = before.pictures[m.before];
+                if let Some(over) = area.intersect(&place).filter(|_| hides.contains(&image)) {
                     let now = mapped(over, m.from, m.to).inflate(m.reach);
                     if let Some(now) = now.intersect(&self.pictures[m.after].place.inflate(m.reach)) {
-                        self.hide(now, (index, mark), 0, &mut origins);
+                        let like = Mark { hides: Some(vec![image]), ..mark.clone() };
+                        self.hide(now, (index, &like), 0, &mut origins);
                     }
                 }
             }
@@ -662,7 +694,10 @@ impl Document {
                     && let Some(new) = self.marks[at].words()
                     && let Some(now) = over.offset(new.left - old.left, new.top - old.top).intersect(&new)
                 {
-                    self.hide(now, (index, mark), at + 1, &mut origins);
+                    // For the picture that the words go along with.
+                    let image = before.picture_at(old.center()).map(|i| before.pictures[i].image);
+                    let like = Mark { hides: Some(image.into_iter().collect()), ..mark.clone() };
+                    self.hide(now, (index, &like), at + 1, &mut origins);
                 }
             }
         }
@@ -670,19 +705,22 @@ impl Document {
 
     /// Cover `area` in the way of `like`, the mark that was at `origin`, as far
     /// as the black-outs from `above` on do not cover it yet. Those below hide
-    /// nothing of what is there.
+    /// nothing of what is there, and one that is there for other pictures would
+    /// not go along with this one.
     fn hide(&mut self, area: Rect, (origin, like): (usize, &Mark), above: usize, origins: &mut Vec<usize>) {
         let Some((_, cover)) = like.hiding() else { return };
         let as_good = |c: Cover| c == cover || c == Cover::Black;
+        let same = |m: &Mark| m.hides.as_ref().is_none_or(|all| like.hides.iter().flatten().all(|i| all.contains(i)));
+        let covers = self.marks[above..].iter().filter(|m| same(m)).filter_map(Mark::hiding);
         let mut open = vec![area];
-        for (covered, _) in self.marks[above..].iter().filter_map(Mark::hiding).filter(|(_, c)| as_good(*c)) {
+        for (covered, _) in covers.filter(|(_, c)| as_good(*c)) {
             open = open.iter().flat_map(|o| o.subtract(&covered)).collect();
         }
         if open.is_empty() {
             return;
         }
         // Off by a little, from rounding: widen that one instead.
-        for mark in &mut self.marks[above..] {
+        for mark in self.marks[above..].iter_mut().filter(|m| same(m)) {
             if let Shape::Redact { area: covered, cover: c } = &mut mark.shape
                 && *c == cover
                 && covered.inflate(3).encloses(&area)
@@ -774,7 +812,7 @@ impl Document {
             for area in seams {
                 let shape = Shape::Tear { area: cut.rect(area), axis };
                 // Under the other marks, which may cross it.
-                self.marks.insert(0, Mark { shape, color: Color(0x009E_9E9E), size: 0 });
+                self.marks.insert(0, Mark::new(shape, Color(0x009E_9E9E), 0));
             }
         }
         self.note_crop(&before);
@@ -969,11 +1007,11 @@ mod tests {
     const RED: Color = Color(0x00E5_3935);
 
     fn mark(shape: Shape) -> Mark {
-        Mark { shape, color: RED, size: 4 }
+        Mark::new(shape, RED, 4)
     }
 
     fn sticker(x: i32, y: i32, label: Label) -> Mark {
-        Mark { shape: Shape::Sticker { at: Point::new(x, y), label }, color: RED, size: 28 }
+        Mark::new(Shape::Sticker { at: Point::new(x, y), label }, RED, 28)
     }
 
     fn redact(area: Rect) -> Mark {
@@ -1027,7 +1065,7 @@ mod tests {
     fn a_box_along_the_edge_moves_in_until_its_line_shows() {
         let canvas = one().canvas;
         for size in [2, 3, 10, 20] {
-            let mut m = Mark { shape: Shape::Box { area: Rect::new(-3, 1, 407, 150) }, color: RED, size };
+            let mut m = Mark::new(Shape::Box { area: Rect::new(-3, 1, 407, 150) }, RED, size);
             m.keep_on(canvas, 6, None);
             let [pen, solid] = [Style::Pen, Style::Solid].map(|style| m.extent(style).expect("a line"));
             let line = pen.union(&solid);
@@ -1037,18 +1075,18 @@ mod tests {
         // Further out it is meant to be there, and how far depends on the zoom.
         let beside = Rect::new(-15, 100, 200, 130);
         for (reach, left) in [(6, -15), (20, 5)] {
-            let mut m = Mark { shape: Shape::Box { area: beside }, color: RED, size: 3 };
+            let mut m = Mark::new(Shape::Box { area: beside }, RED, 3);
             m.keep_on(canvas, reach, None);
             assert_eq!(m.area(), Some(Rect { left, ..beside }));
         }
         // Pulling one side leaves the others where they are.
-        let mut m = Mark { shape: Shape::Box { area: Rect::new(1, 2, 399, 90) }, color: RED, size: 3 };
+        let mut m = Mark::new(Shape::Box { area: Rect::new(1, 2, 399, 90) }, RED, 3);
         m.keep_on(canvas, 6, Some(Rect::new(1, 2, 200, 90)));
         assert_eq!(m.area(), Some(Rect::new(1, 2, 395, 90)));
         // Where one would lose most of its size it stays as it was drawn.
         let (corner, row) = (Rect::new(390, 290, 402, 302), Rect::new(0, 0, 400, 25));
         for (size, area, kept) in [(3, corner, corner), (10, row, Rect { left: 16, right: 384, ..row })] {
-            let mut m = Mark { shape: Shape::Box { area }, color: RED, size };
+            let mut m = Mark::new(Shape::Box { area }, RED, size);
             m.keep_on(canvas, 6, None);
             assert_eq!(m.area(), Some(kept));
         }
@@ -1124,7 +1162,7 @@ mod tests {
         d.settle(&before, &[Item::Picture(1)]);
         assert_eq!(d.canvas, Rect::new(0, 0, 600, 300), "no empty space left below");
         assert_eq!(d.marks[0], before.marks[0]);
-        assert_eq!(d.marks[1], redact(Rect::new(420, 14, 460, 34)));
+        assert_eq!(d.marks[1].area(), Some(Rect::new(420, 14, 460, 34)));
         assert_eq!(d.marks[2], arrow((300, 200), (500, 44), Bend::Right), "each end stays on its own picture");
     }
 
@@ -1161,6 +1199,56 @@ mod tests {
         let areas: Vec<_> = d.marks.iter().filter_map(Mark::area).collect();
         assert!(areas.contains(&cover), "the picture below is still covered: {areas:?}");
         assert!(areas.contains(&cover.offset(400, 0)), "and so is the one that moved: {areas:?}");
+    }
+
+    #[test]
+    fn a_picture_that_is_moved_about_over_another_gets_no_more_black() {
+        let mut dice = 7_u64;
+        let mut by = move || {
+            dice = dice.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            i32::try_from((dice >> 33) % 61).expect("small") - 30
+        };
+        // Blacked out before it is moved there, and only after that.
+        for (first, kept) in [(true, 1), (false, 2)] {
+            for run in 0..100 {
+                let mut d = one();
+                d.marks = vec![redact(Rect::new(250, 40, 380, 60))];
+                d.add_picture(ImageId(1), 300, 200);
+                let secret = Rect::new(40, 30, 140, 50);
+                let there = |d: &Document| secret.offset(d.pictures[1].place.left, d.pictures[1].place.top);
+                if !first {
+                    d.fit_picture(1, Rect::new(60, 50, 360, 250));
+                }
+                d.marks.push(redact(there(&d)));
+                let mut to = Rect::new(60, 50, 360, 250);
+                for step in 0..20 {
+                    to = to.offset(by(), by());
+                    d.fit_picture(1, to);
+                    let black: Vec<_> = d.marks.iter().filter_map(Mark::hiding).map(|(area, _)| area).collect();
+                    assert!(black.contains(&there(&d)), "run {run}, step {step}: {black:?}");
+                    assert_eq!(black.len(), 1 + kept, "run {run}, step {step}: {black:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_black_out_that_is_left_behind_is_there_for_what_it_was_moved_to() {
+        let mut d = one();
+        d.add_picture(ImageId(1), 300, 200);
+        d.fit_picture(1, Rect::new(0, 0, 300, 200));
+        let cover = Rect::new(20, 20, 60, 40);
+        d.marks = vec![redact(cover)];
+        // It stays for the picture below, and there is another for this one.
+        let before = d.clone();
+        d.fit_picture(1, Rect::new(100, 0, 400, 200));
+        let areas = |d: &Document| d.marks.iter().filter_map(Mark::area).collect::<Vec<_>>();
+        assert_eq!(areas(&d), [cover, cover.offset(100, 0)]);
+        // Moved by hand it hides what is under it now, and goes along with it.
+        d.marks[0].shift(200, 0);
+        d.settle(&before, &[Item::Mark(0)]);
+        d.fit_picture(1, Rect::new(100, 100, 400, 300));
+        assert!(areas(&d).contains(&cover.offset(200, 100)), "{:?}", areas(&d));
     }
 
     #[test]
@@ -1264,11 +1352,7 @@ mod tests {
         assert_eq!(
             d.marks,
             [
-                Mark {
-                    shape: Shape::Tear { area: Rect::new(0, 100, 400, 114), axis: Axis::Rows },
-                    color: Color(0x009E_9E9E),
-                    size: 0
-                },
+                Mark::new(Shape::Tear { area: Rect::new(0, 100, 400, 114), axis: Axis::Rows }, Color(0x009E_9E9E), 0),
                 sticker(20, 50, Label::Number),
                 sticker(20, 164, Label::Number),
                 redact(Rect::new(0, 90, 400, 134)),
@@ -1307,7 +1391,7 @@ mod tests {
     fn balloons_follow_their_text_and_grow_away_from_the_tip() {
         let balloon = |area, tip, line| {
             let shape = Shape::Balloon { area, tip, text: "text".into(), line };
-            Mark { shape, color: RED, size: 16 }
+            Mark::new(shape, RED, 16)
         };
         let mut d = one();
         d.marks = vec![
@@ -1341,7 +1425,7 @@ mod tests {
     fn words_under_a_black_out_stay_hidden_when_their_picture_changes() {
         let note = |area, tip| {
             let shape = Shape::Balloon { area, tip, text: "1,234".into(), line: None };
-            Mark { shape, color: RED, size: 16 }
+            Mark::new(shape, RED, 16)
         };
         let area = Rect::new(200, 100, 300, 140);
         let mut d = one();
@@ -1381,7 +1465,7 @@ mod tests {
         let mut d = one();
         let area = Rect::new(300, 100, 380, 140);
         let shape = Shape::Balloon { area, tip: Some(Point::new(395, 290)), text: "1".into(), line: None };
-        d.marks = vec![Mark { shape, color: RED, size: 16 }, redact(Rect::new(300, 100, 380, 120))];
+        d.marks = vec![Mark::new(shape, RED, 16), redact(Rect::new(300, 100, 380, 120))];
         let canvas = d.canvas;
         d.fit_balloons(|_, _, _| (200, 60));
         d.keep_inside(0, canvas);
@@ -1484,9 +1568,7 @@ mod tests {
                         let axis = if random(2) == 0 { Axis::Rows } else { Axis::Columns };
                         d.cut_out(axis, area, random(2) == 0);
                     }
-                    _ => {
-                        d.add_picture(ImageId(9), 50, 50);
-                    }
+                    _ => d.add_picture(ImageId(9 + step), 50, 50),
                 }
                 for (id, at) in &hidden {
                     for spot in shown(&d, *id, *at) {

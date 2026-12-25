@@ -306,7 +306,7 @@ mod tests {
         let Saved { mut doc, next, .. } = library.load(id).expect("load");
         assert_eq!(next, ImageId(1));
         doc.add_picture(ImageId(1), 30, 30);
-        doc.marks.push(Mark { shape: Shape::Box { area: Rect::new(1, 2, 30, 40) }, color: Color(0xE5_3935), size: 3 });
+        doc.marks.push(Mark::new(Shape::Box { area: Rect::new(1, 2, 30, 40) }, Color(0xE5_3935), 3));
         library.add_picture(id, ImageId(1), &second).expect("add a picture");
         library.keep(id, &doc, &first).expect("keep");
         // As another process would see it.

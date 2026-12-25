@@ -38,7 +38,7 @@ fn paint_sample(ui: &Ui, painter: &mut Painter, style: Style, rect: egui::Rect) 
 fn sample(painter: &mut Painter, style: Style, scale: f64, size: Vec2) -> Document {
     let px = |v: f64| round(v * scale);
     let at = |x: f64, y: f64| Point::new(px(x), px(y));
-    let mark = |shape, size: f64| Mark { shape, color: RED, size: px(size) };
+    let mark = |shape, size: f64| Mark::new(shape, RED, px(size));
     let text = "Note";
     let (width, height) = painter.fonts.measure(text, px(13.0), MAX_LINE);
     let note = Rect::at(at(84.0, 38.0), width + 2 * PADDING, height + 2 * PADDING);
