@@ -205,15 +205,6 @@ enum Phase {
     Adjusting { region: Rect, edges: Edges, grab: Option<Grab>, entry: Option<Entry> },
 }
 
-/// The newest point sent for an element lookup and not yet answered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Waiting {
-    at: Point,
-    /// Since when some point has been waiting. Moving on keeps the time, so a
-    /// stuck lookup still falls back while the cursor moves.
-    since: Duration,
-}
-
 #[derive(Clone, Debug)]
 pub struct Session {
     desktop: Rect,
@@ -223,7 +214,10 @@ pub struct Session {
     cursor: Point,
     phase: Phase,
     highlight: Highlight,
-    waiting: Option<Waiting>,
+    /// Since when some point has been waiting for the answer to an element
+    /// lookup. The newest such point is the cursor. Moving on keeps the time,
+    /// so a stuck lookup still falls back while the cursor moves.
+    waiting: Option<Duration>,
     /// The point whose windows were asked for because its answer was late.
     fallback_at: Option<Point>,
     /// Wheel movement short of a whole notch.
@@ -248,7 +242,7 @@ impl Session {
             cursor,
             phase: Phase::Aiming,
             highlight: Highlight::default(),
-            waiting: Some(Waiting { at: cursor, since: now }),
+            waiting: Some(now),
             fallback_at: None,
             wheel_rest: 0,
             last_input: now,
@@ -342,10 +336,7 @@ impl Session {
                 let moved = self.move_to(p, now);
                 self.phase = Phase::Pressed { anchor: self.cursor };
                 self.last_press = Some((now, self.cursor));
-                match moved {
-                    Step::Carry { look_up, .. } => Step::Carry { redraw: true, look_up, pointer: None },
-                    end @ Step::End(_) => end,
-                }
+                moved
             }
             Phase::Adjusting { region, edges, entry, .. } => {
                 self.move_to(p, now);
@@ -416,7 +407,7 @@ impl Session {
     fn select_again(&mut self, now: Duration) -> Step {
         self.phase = Phase::Aiming;
         self.highlight = Highlight::default();
-        self.waiting = Some(Waiting { at: self.cursor, since: now });
+        self.waiting = Some(now);
         self.fallback_at = None;
         self.wheel_rest = 0;
         Step::Carry { redraw: true, look_up: Some(LookUp::Element(self.cursor)), pointer: None }
@@ -503,11 +494,8 @@ impl Session {
                 *region = reshape(before, *edges, dx, dy, self.desktop);
                 // The pointer moves as far as the edge did, so it stays on an
                 // edge it was on when the edge stops.
-                let moved = |old: i32, new: i32, moves: bool| if moves { new - old } else { 0 };
-                let mx = moved(before.left, region.left, edges.left)
-                    + moved(before.right, region.right, edges.right && !edges.left);
-                let my = moved(before.top, region.top, edges.top)
-                    + moved(before.bottom, region.bottom, edges.bottom && !edges.top);
+                let mx = if edges.left { region.left - before.left } else { region.right - before.right };
+                let my = if edges.top { region.top - before.top } else { region.bottom - before.bottom };
                 self.cursor = clamp(Point::new(self.cursor.x + mx, self.cursor.y + my), self.desktop);
                 Step::REDRAW
             }
@@ -547,8 +535,6 @@ impl Session {
     /// The highlight gives way to a region, and nothing more is looked up.
     fn start_region(&mut self, anchor: Point) -> Step {
         self.phase = Phase::Dragging { anchor };
-        self.waiting = None;
-        self.fallback_at = None;
         // The press that started a drag is no first click.
         self.last_press = None;
         Step::REDRAW
@@ -599,8 +585,7 @@ impl Session {
         }
         let look_up = match self.phase {
             Phase::Aiming | Phase::Pressed { .. } => {
-                let since = self.waiting.map_or(now, |w| w.since);
-                self.waiting = Some(Waiting { at: p, since });
+                self.waiting.get_or_insert(now);
                 Some(LookUp::Element(p))
             }
             Phase::Dragging { .. } | Phase::Clicked { .. } | Phase::Adjusting { .. } => None,
@@ -638,18 +623,18 @@ impl Session {
             Stage::Windows if self.fallback_at != Some(lookup.at) => return Step::STAY,
             Stage::Windows => {}
             Stage::Leaf | Stage::Final => match &mut self.waiting {
-                Some(w) if w.at == lookup.at => {
+                Some(_) if lookup.at == self.cursor => {
                     self.waiting = None;
                     self.fallback_at = None;
                 }
-                Some(w) => {
+                Some(since) => {
                     // Answers are still coming, so the next point gets its
                     // own time before falling back: a busy app that answers
                     // late goes back to elements once the cursor moves on.
-                    w.since = now;
+                    *since = now;
                     // But a late answer for an older point must not replace
                     // the windows already shown for the newest one.
-                    if self.fallback_at == Some(w.at) {
+                    if self.fallback_at == Some(self.cursor) {
                         return Step::STAY;
                     }
                 }
@@ -663,19 +648,15 @@ impl Session {
 
     /// Ask for the windows at the newest point once its answer is late.
     fn fallback_due(&mut self, now: Duration) -> Option<LookUp> {
-        match self.phase {
-            Phase::Aiming | Phase::Pressed { .. } => {
-                let w = self.waiting?;
-                if now.saturating_sub(w.since) >= FALLBACK_AFTER && self.fallback_at != Some(w.at) {
-                    self.fallback_at = Some(w.at);
-                    Some(LookUp::Windows(w.at))
-                } else {
-                    None
-                }
-            }
-            // A click's windows are asked for once; the app answers at once.
-            Phase::Clicked { .. } | Phase::Dragging { .. } | Phase::Adjusting { .. } => None,
+        if !matches!(self.phase, Phase::Aiming | Phase::Pressed { .. }) {
+            return None;
         }
+        let since = self.waiting?;
+        if now.saturating_sub(since) < FALLBACK_AFTER || self.fallback_at == Some(self.cursor) {
+            return None;
+        }
+        self.fallback_at = Some(self.cursor);
+        Some(LookUp::Windows(self.cursor))
     }
 }
 
@@ -848,7 +829,7 @@ mod tests {
     #[test]
     fn drag_takes_the_region_including_both_corner_pixels() {
         let mut s = start_at(-100, -100);
-        assert_eq!(s.handle(ms(1), Event::LeftDown(pt(-100, -100))), Step::REDRAW);
+        assert_eq!(s.handle(ms(1), Event::LeftDown(pt(-100, -100))), Step::STAY);
         assert_eq!(s.view().selection, None, "not a drag yet, and nothing highlighted");
         assert_eq!(s.handle(ms(2), Event::Moved(pt(-50, -60))), Step::REDRAW, "dragging looks nothing up");
         assert_eq!(
@@ -1319,7 +1300,7 @@ mod tests {
     #[test]
     fn with_adjusting_on_a_click_keeps_the_highlight_to_be_adjusted() {
         let mut s = adjusting_on_button();
-        assert_eq!(s.handle(ms(20), Event::LeftDown(pt(-850, 120))), Step::REDRAW);
+        assert_eq!(s.handle(ms(20), Event::LeftDown(pt(-850, 120))), Step::STAY);
         assert_eq!(s.view().toolbar, None, "only once the button is released");
         assert_eq!(s.handle(ms(30), Event::LeftUp(pt(-850, 120))), Step::REDRAW);
         assert_eq!(s.view().selection, Some(BUTTON));
@@ -1364,7 +1345,7 @@ mod tests {
     fn a_double_click_on_a_highlight_copies_it() {
         let at = pt(-850, 120);
         let mut s = adjusting_on_button();
-        assert_eq!(click(&mut s, 100, at), Step::REDRAW);
+        assert_eq!(click(&mut s, 100, at), Step::STAY);
         assert_eq!(s.handle(ms(600), Event::LeftDown(pt(-848, 122))), Step::End(End::Take(BUTTON)));
         // Too slow or too far: an ordinary click inside the region, which
         // copies it on the release.
@@ -1431,9 +1412,6 @@ mod tests {
     /// Press and release the left button at `p`.
     fn click(s: &mut Session, t: u64, p: Point) -> Step {
         let down = s.handle(ms(t), Event::LeftDown(p));
-        if let Step::End(_) = down {
-            return down;
-        }
         s.handle(ms(t + 1), Event::LeftUp(p));
         down
     }
