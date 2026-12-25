@@ -66,7 +66,6 @@ impl Rect {
         p.x >= self.left && p.x < self.right && p.y >= self.top && p.y < self.bottom
     }
 
-    /// Whether `inner` lies wholly inside this rectangle.
     pub const fn encloses(&self, inner: &Rect) -> bool {
         inner.left >= self.left && inner.top >= self.top && inner.right <= self.right && inner.bottom <= self.bottom
     }

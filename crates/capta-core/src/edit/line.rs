@@ -111,7 +111,6 @@ impl Line {
         self.points().map(near).fold(span(self.from, self.to), |all, p| all.union(&span(p, p)))
     }
 
-    /// How far `p` is from the line.
     pub(super) fn distance(&self, p: Point) -> f64 {
         let points: Vec<_> = self.points().collect();
         let nearest = points.array_windows().map(|[a, b]| distance((f64::from(p.x), f64::from(p.y)), *a, *b));

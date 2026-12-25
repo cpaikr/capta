@@ -495,7 +495,6 @@ impl Editor {
         }
     }
 
-    /// Line a sticker up with the other stickers.
     fn snap_sticker(&mut self, index: usize, p: Pointer) {
         let others = |(i, m): (usize, &Mark)| match m.shape {
             Shape::Sticker { at, .. } if i != index => Some(at),
@@ -550,7 +549,6 @@ impl Editor {
         }
     }
 
-    /// The button was released.
     pub fn release(&mut self, p: Pointer) {
         self.moved(p);
         self.guides.clear();
@@ -653,7 +651,6 @@ impl Editor {
         })
     }
 
-    /// The balloon under the pointer.
     pub fn balloon_at(&self, at: Point) -> Option<usize> {
         self.doc.marks.iter().rposition(|m| matches!(m.shape, Shape::Balloon { area, .. } if area.contains(at)))
     }
@@ -937,7 +934,6 @@ impl Editor {
         });
     }
 
-    /// Rows or columns, for the cut-out tool.
     pub fn set_axis(&mut self, axis: Axis) {
         self.looks.axis = axis;
         self.area = None;
@@ -1030,7 +1026,6 @@ impl Editor {
     }
 }
 
-/// The tool that draws this kind of mark.
 fn tool_of(mark: &Mark) -> Tool {
     match mark.shape {
         Shape::Box { .. } => Tool::Box,

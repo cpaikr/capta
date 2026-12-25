@@ -4,9 +4,6 @@
 //! pixels, so a rectangle from 0 to 10 covers pixels 0 to 9. They can be
 //! negative: pasting or drawing left of or above the first picture moves the
 //! canvas's edge, not everything else.
-//!
-//! Pictures lie below all marks. A black-out can therefore never end up under
-//! a picture, and pasting never covers a mark.
 
 use serde::{Deserialize, Serialize};
 
@@ -232,7 +229,6 @@ fn map(p: Point, from: Rect, to: Rect) -> Point {
     Point::new(axis(p.x, from.left, from.right, to.left, to.right), axis(p.y, from.top, from.bottom, to.top, to.bottom))
 }
 
-/// The nearest whole pixel.
 #[expect(clippy::cast_possible_truncation, reason = "clamped to what fits")]
 pub fn round(v: f64) -> i32 {
     v.round().clamp(-1e9, 1e9) as i32
@@ -739,8 +735,7 @@ impl Document {
         self.note_crop(&before);
     }
 
-    /// Give every balloon the size its text needs. `measure` returns the size
-    /// of a text wrapped at a line length.
+    /// Give every balloon the size its text needs.
     pub(super) fn fit_balloons(&mut self, mut measure: impl FnMut(&str, i32, i32) -> (i32, i32)) {
         for i in 0..self.marks.len() {
             let blacked_out = self.is_blacked_out(i);

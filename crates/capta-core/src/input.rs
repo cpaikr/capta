@@ -31,9 +31,7 @@ pub enum Input {
     Up(Button),
     /// The vertical wheel, by how much; positive is away from the person.
     Wheel(i32),
-    /// The horizontal wheel.
     SideWheel,
-    /// Anything else the hook sees.
     Other,
 }
 
@@ -56,16 +54,12 @@ pub enum Key {
     Right,
     Up,
     Down,
-    /// Acts as the mouse button: takes the highlight, or finishes a region.
     Enter,
-    /// Sets a corner of a region from the keyboard.
     Space,
     Escape,
     /// Leaves capture and starts it again after the delay (the D key).
     Delay,
-    /// Moves between the toolbar's size fields.
     Tab,
-    /// Deletes a digit in a size field.
     Backspace,
     /// A digit, 0 to 9, typed into a size field.
     Digit(u8),
@@ -149,7 +143,6 @@ pub enum KeyVerdict {
     Swallow(Option<Press>),
 }
 
-/// A set of keys.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Keys(u32);
 

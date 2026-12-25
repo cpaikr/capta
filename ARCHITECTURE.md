@@ -210,13 +210,9 @@ memory while idle.
 ## Editing
 
 Keep the captured pixels unchanged. A `Document` lists the pictures and the marks
-over them. A picture has a `source`, the part of its image that can still be
-shown; a `place`, where that part lies; and a `clip`, how much of it is visible.
-Crop and cut-out narrow `source`, and nothing widens it. Trimming narrows only
-`clip`. It is small, so undo keeps
-whole earlier copies of it, and drags work from the copy made at the press.
-Sticker numbers come from the order of the stickers, so they stay right when
-one is deleted. The canvas follows its content until it is cropped.
+over them; the fields of `Picture` say what can still be shown and what is trimmed.
+A document is small, so undo keeps whole earlier copies of it, and drags work from
+the copy made at the press. The canvas follows its content until it is cropped.
 
 `Editor` turns presses, drags and commands into a changed `Document`. The window
 draws the result and never changes it on its own. Text sizes are the one thing

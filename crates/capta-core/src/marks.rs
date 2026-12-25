@@ -19,7 +19,6 @@ pub const CENTER_LIGHT: u32 = 0xFFFF_FFFF;
 pub const DASH_LIGHT: u32 = 0xFFFF_FFFF;
 pub const HANDLE_FILL: u32 = 0xFFFF_FFFF;
 pub const HANDLE_EDGE: u32 = 0xFF20_2020;
-/// The toolbar.
 pub const TOOLBAR_BACKGROUND: u32 = 0xFF20_2020;
 pub const TOOLBAR_EDGE: u32 = 0xFF50_5050;
 pub const TOOLBAR_HOVER: u32 = 0xFF38_3838;
@@ -56,7 +55,6 @@ pub fn scale(px: i32, dpi: u32) -> i32 {
 }
 
 impl Style {
-    /// `dpi` is the monitor's effective DPI; 96 is 100 % scaling.
     pub fn for_dpi(dpi: u32) -> Style {
         let s = |px: i32| scale(px, dpi);
         Style { frame: s(1), crosshair: 1, zoom: s(8), gap: s(20), padding: s(4), handle: s(8), grip: s(6), dash: s(4) }

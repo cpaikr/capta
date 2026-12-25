@@ -149,7 +149,6 @@ fn redo_all(e: &mut Editor) {
     }
 }
 
-/// The other style and back again.
 fn there_and_back(mut e: Editor, seed: u64) {
     e.finish();
     let before = e.doc().clone();

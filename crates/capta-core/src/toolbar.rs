@@ -1,12 +1,5 @@
 //! The small toolbar shown with a region that is being adjusted: where it
 //! goes, what is under a point on it, and typing a size into its fields.
-//!
-//! From left to right it holds a capture button, a button to edit the capture,
-//! the width and height fields with a "×" between them, a button to select
-//! again and a cancel button. It
-//! sits just below the region, above it when there is no room below, and
-//! inside it when there is no room above either, always on the monitor that
-//! holds most of the region and sized for that monitor's scale.
 
 use crate::geom::{Point, Rect};
 use crate::marks::scale;
@@ -59,7 +52,6 @@ impl Control {
     }
 }
 
-/// A size field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Width,

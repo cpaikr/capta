@@ -52,9 +52,7 @@ pub enum Event {
     /// The vertical wheel turned; positive is away from the person.
     /// [`WHEEL_NOTCH`] is one notch, and precise wheels send less.
     Wheel(i32),
-    /// A capture key went down.
     Key(Press),
-    /// What the app found at a point it was asked to look up.
     Found(Lookup),
     /// The right button was released, or the PC sleeps or shuts down.
     Cancel,
@@ -125,20 +123,17 @@ pub struct View {
     pub toolbar: Option<ToolbarView>,
 }
 
-/// The toolbar of a region being adjusted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ToolbarView {
     pub layout: Layout,
     /// The region it belongs to, whose size the fields show. Kept here so a
     /// new size repaints the toolbar even when the toolbar stays put.
     pub region: Rect,
-    /// The control under the pointer.
     pub hover: Option<Control>,
     /// The size field being edited, which shows this text instead of the size.
     pub entry: Option<Entry>,
 }
 
-/// What a capture is set up with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
     /// A press becomes a drag once the mouse moves this many pixels on either
@@ -213,7 +208,6 @@ pub struct Session {
     fallback_at: Option<Point>,
     /// Wheel movement short of a whole notch.
     wheel_rest: i32,
-    /// When the person last did something.
     last_input: Duration,
     /// When and where a press on a highlight went down, while a second one
     /// there would make a double-click.
@@ -327,10 +321,7 @@ impl Session {
         }
     }
 
-    /// A press on a region being adjusted, at the cursor: the second press of
-    /// a double-click copies the region, a toolbar control acts at once, and
-    /// anything else grabs the edges under it. Inside the region that is all
-    /// of them, and a release without a drag copies it.
+    /// A press on a region being adjusted, at the cursor.
     fn press_adjusting(&mut self, region: Rect, edges: Edges, entry: Option<Entry>, now: Duration) -> Step {
         // What is under the press is decided on the toolbar as it was shown,
         // before an edited size moves it.
@@ -1358,7 +1349,6 @@ mod tests {
         s.view().toolbar.expect("adjusting").layout
     }
 
-    /// Press and release the left button at `p`.
     fn click(s: &mut Session, t: u64, p: Point) -> Step {
         let down = s.handle(ms(t), Event::LeftDown(p));
         s.handle(ms(t + 1), Event::LeftUp(p));
