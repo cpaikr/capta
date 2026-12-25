@@ -66,9 +66,7 @@ impl Writing {
     /// Keep the syllable being composed as it is. Do this before anything
     /// that moves the caret, or the syllable is lost.
     pub fn settle(&mut self, fonts: &mut Fonts) {
-        if self.editor.is_composing() {
-            self.drive(fonts, |d| d.finish_compose());
-        }
+        self.drive(fonts, |d| d.finish_compose());
     }
 
     pub fn insert(&mut self, fonts: &mut Fonts, text: &str) {
@@ -109,11 +107,9 @@ impl Writing {
     }
 
     fn compose(&mut self, fonts: &mut Fonts, ime: &ImeEvent) {
-        let composing = self.editor.is_composing();
         match ime {
             // An empty one also arrives when nothing is being composed, and
-            // must not clear the selection then.
-            ImeEvent::Preedit { text, .. } if text.is_empty() && !composing => {}
+            // changes nothing then.
             ImeEvent::Preedit { text, .. } if text.is_empty() => self.drive(fonts, |d| d.clear_compose()),
             ImeEvent::Preedit { text, .. } => {
                 // The caret goes after the syllable. Microsoft's Korean input
@@ -121,9 +117,7 @@ impl Writing {
                 self.drive(fonts, |d| d.set_compose(text, Some((text.len(), text.len()))));
             }
             ImeEvent::Commit(text) => self.drive(fonts, |d| {
-                if composing {
-                    d.clear_compose();
-                }
+                d.clear_compose();
                 if !text.is_empty() && text != "\n" && text != "\r" {
                     d.insert_or_replace_selection(text);
                 }

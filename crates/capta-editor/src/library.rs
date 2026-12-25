@@ -141,7 +141,6 @@ impl Library {
             match fs::create_dir(dir.join(id.to_string())) {
                 Ok(()) => return Ok(CaptureId(id)),
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => id += 1,
-                Err(e) if e.kind() == ErrorKind::NotFound => fs::create_dir_all(dir).map_err(|e| unwritable(&e))?,
                 Err(e) => return Err(unwritable(&e)),
             }
         }

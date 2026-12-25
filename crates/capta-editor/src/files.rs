@@ -88,18 +88,13 @@ pub fn is_image(path: &Path) -> bool {
 fn encode(path: &Path, image: &Image, jpeg: bool) -> Result<(), image::ImageError> {
     let mut out = BufWriter::new(File::create(path)?);
     let size = (image.width().unsigned_abs(), image.height().unsigned_abs());
+    // Only finished images are saved as JPEG, and those are opaque.
+    let opaque = image.pixels().iter().all(|p| p >> 24 == 255);
+    let (take, kind) = if opaque { (3, ExtendedColorType::Rgb8) } else { (4, ExtendedColorType::Rgba8) };
+    let px: Vec<u8> = image.pixels().iter().flat_map(|p| straight(*p).into_iter().take(take)).collect();
     if jpeg {
-        let px: Vec<u8> = image.pixels().iter().flat_map(|p| straight(*p, true).into_iter().take(3)).collect();
-        JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY).write_image(
-            &px,
-            size.0,
-            size.1,
-            ExtendedColorType::Rgb8,
-        )?;
+        JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY).write_image(&px, size.0, size.1, kind)?;
     } else {
-        let opaque = image.pixels().iter().all(|p| p >> 24 == 255);
-        let (take, kind) = if opaque { (3, ExtendedColorType::Rgb8) } else { (4, ExtendedColorType::Rgba8) };
-        let px: Vec<u8> = image.pixels().iter().flat_map(|p| straight(*p, false).into_iter().take(take)).collect();
         PngEncoder::new(&mut out).write_image(&px, size.0, size.1, kind)?;
     }
     out.flush()?;
@@ -107,13 +102,9 @@ fn encode(path: &Path, image: &Image, jpeg: bool) -> Result<(), image::ImageErro
     Ok(())
 }
 
-/// Red, green, blue and alpha of a premultiplied pixel, over white if asked.
-fn straight(pixel: u32, over_white: bool) -> [u8; 4] {
+/// Red, green, blue and alpha of a premultiplied pixel.
+fn straight(pixel: u32) -> [u8; 4] {
     let [b, g, r, a] = pixel.to_le_bytes();
-    if over_white {
-        let on = |c: u8| c.saturating_add(255 - a);
-        return [on(r), on(g), on(b), 255];
-    }
     let of = |c: u8| match a {
         0 => 0,
         _ => u8::try_from((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).unwrap_or(255),
@@ -154,14 +145,14 @@ mod tests {
     }
 
     #[test]
-    fn a_jpeg_is_close_and_has_white_behind_it() {
+    fn a_jpeg_is_close() {
         let dir = scratch("close");
         let path = dir.join("close.JPG");
-        let half = Image::from_pixels(16, 16, vec![0x8080_0000; 256]).expect("the sizes agree");
-        write(&path, &half).expect("save");
+        let image = Image::from_pixels(16, 16, vec![0xFF80_4020; 256]).expect("the sizes agree");
+        write(&path, &image).expect("save");
         assert_eq!(&fs::read(&path).expect("read")[..3], &[0xFF, 0xD8, 0xFF], "a JPEG file");
         let [b, g, r, a] = read(&path).expect("open").pixels()[0].to_le_bytes();
-        assert!(r > 250 && (120..136).contains(&g) && (120..136).contains(&b) && a == 255, "{r} {g} {b} {a}");
+        assert!(r.abs_diff(0x80) < 8 && g.abs_diff(0x40) < 8 && b.abs_diff(0x20) < 8 && a == 255, "{r} {g} {b} {a}");
     }
 
     #[test]
