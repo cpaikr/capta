@@ -33,6 +33,12 @@ fn main() {
     let dpi_aware = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 
     let to_edit = editor::requested(std::env::args().skip(1));
+    // Held until the process ends. Taken before the log is opened, because
+    // that may move away the file that the running tray writes to.
+    let _only = to_edit.is_none().then(|| match editor::claim(w!("Local\\capta-tray")) {
+        Ok(Some(claim)) => claim,
+        _ => fatal("capta is already running. Look for its icon in the notification area."),
+    });
     let name = if to_edit.is_some() { "editor" } else { "capta" };
     let log_ready = files::data_dir().and_then(|dir| log::init(&dir, name));
     std::panic::set_hook(Box::new(|info| log::error(format_args!("panic: {info}"))));
@@ -50,11 +56,6 @@ fn main() {
         }
         return;
     }
-
-    let Ok(Some(_only)) = editor::claim(w!("Local\\capta-tray")) else {
-        log::info("another capta is already running; exiting");
-        fatal("capta is already running. Look for its icon in the notification area.");
-    };
 
     if let Err(e) = watchdog::start() {
         log::error(format_args!("could not start the watchdog: {e}"));
