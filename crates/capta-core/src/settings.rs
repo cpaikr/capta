@@ -170,27 +170,12 @@ mod tests {
             Ok(Settings { adjust_region: true, delay: Duration::from_secs(10), ..Settings::default() })
         );
         assert_eq!(Settings::parse("delay_seconds = 60").map(|s| s.delay), Ok(Duration::from_mins(1)));
-        for bad in ["0", "61", "-3", "2.5", "\"3\""] {
-            assert_eq!(
-                Settings::parse(&format!("delay_seconds = {bad}")).map_err(|e| e.to_string()),
-                Err("\"delay_seconds\" must be a whole number from 1 to 60".into()),
-                "{bad}"
-            );
-        }
-        assert_eq!(
-            Settings::parse("adjust_region = 1").map_err(|e| e.to_string()),
-            Err("\"adjust_region\" must be true or false".into())
-        );
     }
 
     #[test]
     fn the_preview_can_be_set_and_turned_off() {
         assert_eq!(Settings::parse("preview_seconds = 0").map(|s| s.preview), Ok(Duration::ZERO));
         assert_eq!(Settings::parse("preview_seconds = 12").map(|s| s.preview), Ok(Duration::from_secs(12)));
-        assert_eq!(
-            Settings::parse("preview_seconds = -1").map_err(|e| e.to_string()),
-            Err("\"preview_seconds\" must be a whole number from 0 to 60".into())
-        );
     }
 
     #[test]
@@ -209,15 +194,21 @@ mod tests {
 
     #[test]
     fn mistakes_are_reported_by_key() {
-        assert_eq!(Settings::parse("captur = \"live\""), Err(SettingsError::UnknownKey("captur".into())));
-        assert_eq!(
-            Settings::parse("capture = \"Live\"").map_err(|e| e.to_string()),
-            Err("\"capture\" must be \"frozen\" or \"live\"".into())
-        );
-        assert_eq!(
-            Settings::parse("include_cursor = \"yes\"").map_err(|e| e.to_string()),
-            Err("\"include_cursor\" must be true or false".into())
-        );
+        let delay = "\"delay_seconds\" must be a whole number from 1 to 60";
+        for (text, problem) in [
+            ("captur = \"live\"", "unknown setting \"captur\""),
+            ("capture = \"Live\"", "\"capture\" must be \"frozen\" or \"live\""),
+            ("include_cursor = \"yes\"", "\"include_cursor\" must be true or false"),
+            ("adjust_region = 1", "\"adjust_region\" must be true or false"),
+            ("delay_seconds = 0", delay),
+            ("delay_seconds = 61", delay),
+            ("delay_seconds = -3", delay),
+            ("delay_seconds = 2.5", delay),
+            ("delay_seconds = \"3\"", delay),
+            ("preview_seconds = -1", "\"preview_seconds\" must be a whole number from 0 to 60"),
+        ] {
+            assert_eq!(Settings::parse(text).map_err(|e| e.to_string()), Err(problem.into()), "{text}");
+        }
         let syntax = Settings::parse("# comment\ncapture = frozen").expect_err("bare word");
         assert!(matches!(syntax, SettingsError::Syntax { line: 2, .. }), "{syntax:?}");
         let shown = syntax.to_string();

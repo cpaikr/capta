@@ -1115,8 +1115,7 @@ mod tests {
         d.settle(&cropped, &[]);
         assert_eq!(d, cropped);
         // Without that mark there is nothing left to remember.
-        d.marks.remove(0);
-        d.marks.remove(0);
+        d.marks.clear();
         d.settle(&cropped, &[]);
         assert_eq!((d.canvas, d.cropped), (area, false));
         // Where a crop took nothing of the solid lines, there still is room to
@@ -1155,13 +1154,8 @@ mod tests {
     #[test]
     fn a_black_out_over_two_pictures_still_covers_both_after_one_moves() {
         let mut d = one();
-        d.pictures.push(Picture {
-            image: ImageId(1),
-            source: Rect::new(0, 0, 400, 300),
-            place: Rect::new(400, 0, 800, 300),
-            clip: Rect::new(400, 0, 800, 300),
-        });
-        d.canvas = Rect::new(0, 0, 800, 300);
+        d.add_picture(ImageId(1), 400, 300);
+        d.fit_picture(1, Rect::new(400, 0, 800, 300));
         d.marks = vec![redact(Rect::new(350, 100, 500, 120))];
         d.fit_picture(1, Rect::new(400, 400, 800, 700));
         let areas: Vec<_> = d.marks.iter().filter_map(Mark::area).collect();
@@ -1171,12 +1165,8 @@ mod tests {
     #[test]
     fn where_pictures_overlap_a_black_out_stays_and_goes() {
         let mut d = one();
-        d.pictures.push(Picture {
-            image: ImageId(1),
-            source: Rect::new(0, 0, 100, 100),
-            place: Rect::new(100, 100, 200, 200),
-            clip: Rect::new(100, 100, 200, 200),
-        });
+        d.add_picture(ImageId(1), 100, 100);
+        d.fit_picture(1, Rect::new(100, 100, 200, 200));
         let cover = Rect::new(110, 110, 150, 130);
         d.marks = vec![redact(cover)];
         d.fit_picture(1, Rect::new(500, 100, 600, 200));
@@ -1323,35 +1313,33 @@ mod tests {
         let mut d = one();
         d.add_picture(ImageId(1), 400, 300);
         d.marks = vec![note(area, None), redact(area), note(Rect::new(210, 105, 260, 135), None)];
-        let covered = |d: &Document| {
-            let words = d.marks[0].area().expect("the first note");
+        let covered = |d: &Document, first: usize| {
+            let words = d.marks[first].area().expect("the first note");
             let mut open = vec![words];
-            for (c, _) in d.marks[1..].iter().filter_map(Mark::hiding) {
+            for (c, _) in d.marks[first + 1..].iter().filter_map(Mark::hiding) {
                 open = open.iter().flat_map(|o| o.subtract(&c)).collect();
             }
             open.is_empty()
         };
         let mut smaller = d.clone();
         smaller.fit_picture(0, Rect::new(0, 0, 200, 150));
-        assert!(covered(&smaller), "text keeps its size where the picture shrinks: {:?}", smaller.marks);
+        assert!(covered(&smaller, 0), "text keeps its size where the picture shrinks: {:?}", smaller.marks);
         let last = smaller.marks.last().expect("the second note");
         assert!(matches!(last.shape, Shape::Balloon { .. }), "what was written on the black stays above it");
         let mut cropped = d.clone();
         cropped.crop(Rect::new(0, 0, 250, 300));
         cropped.add_picture(ImageId(2), 100, 100);
-        assert!(covered(&cropped), "{:?}", cropped.marks);
+        assert!(covered(&cropped, 0), "{:?}", cropped.marks);
         // Black that was there before the note hides nothing of it.
         let mut older = d.clone();
         older.marks.insert(0, redact(Rect::new(0, 0, 400, 300)));
         older.marks[1] = note(area, Some(Point::new(20, 320)));
         older.cut_out(Axis::Rows, 90, 150, false);
-        let words = older.marks[1].area().expect("the first note");
-        let above = older.marks[2..].iter().filter_map(Mark::hiding);
-        assert!(above.fold(vec![words], |open, (c, _)| open.iter().flat_map(|o| o.subtract(&c)).collect()).is_empty());
+        assert!(covered(&older, 1), "{:?}", older.marks);
         // A note beside the picture that is taken out while its tip stays.
         d.marks = vec![note(area, Some(Point::new(20, 20))), redact(area)];
         d.cut_out(Axis::Rows, 90, 150, false);
-        assert!(covered(&d), "{:?}", d.marks);
+        assert!(covered(&d, 0), "{:?}", d.marks);
     }
 
     #[test]
@@ -1380,18 +1368,12 @@ mod tests {
             let black = Rect::new(150, 100, 211, 160);
             d.marks = vec![redact(black)];
             // The columns of the image that the black-out covers in full.
-            let on = |d: &Document, v: i32| {
+            let covers = |d: &Document, v: i32| {
                 let (s, p) = (d.pictures[0].source, d.pictures[0].place);
                 let scale = f64::from(p.width()) / f64::from(s.width());
-                (
-                    f64::from(p.left) + f64::from(v - s.left) * scale,
-                    f64::from(p.left) + f64::from(v + 1 - s.left) * scale,
-                )
-            };
-            let covers = |d: &Document, v: i32| {
-                let (from, to) = on(d, v);
+                let at = |x: i32| f64::from(p.left) + f64::from(x - s.left) * scale;
                 let mut black = d.marks.iter().filter_map(Mark::hiding);
-                black.any(|(a, _)| f64::from(a.left) <= from + 0.01 && f64::from(a.right) >= to - 0.01)
+                black.any(|(a, _)| f64::from(a.left) <= at(v) + 0.01 && f64::from(a.right) >= at(v + 1) - 0.01)
             };
             let hidden: Vec<i32> = (0..400).filter(|v| covers(&d, *v)).collect();
             for step in 1..6 {
@@ -1432,11 +1414,8 @@ mod tests {
             let mut hidden: Vec<(ImageId, Point)> = Vec::new();
             for step in 0..8 {
                 let c = d.canvas;
-                let mut part = |least: i32| {
-                    let (w, h) = (least + random(c.width() / 2), least + random(c.height() / 2));
-                    Rect::at(Point::new(c.left + random(c.width()), c.top + random(c.height())), w, h)
-                };
-                let area = part(12);
+                let (wide, high) = (12 + random(c.width() / 2), 12 + random(c.height() / 2));
+                let area = Rect::at(Point::new(c.left + random(c.width()), c.top + random(c.height())), wide, high);
                 let what = random(9);
                 let sizes = [(400, 300), (300, 200)];
                 match what {
@@ -1444,8 +1423,7 @@ mod tests {
                         d.marks.push(redact(area));
                         for (id, (w, h)) in (0..).map(ImageId).zip(sizes) {
                             let spots = (0..60).map(|_| (id, Point::new(random(w), random(h))));
-                            let spots: Vec<_> = spots.collect();
-                            hidden.extend(spots.into_iter().filter(|(id, at)| {
+                            hidden.extend(spots.filter(|(id, at)| {
                                 let places = shown(&d, *id, *at);
                                 !places.is_empty() && places.iter().all(|p| within(area.inflate(-1), *p))
                             }));
@@ -1467,9 +1445,7 @@ mod tests {
                         let place = d.pictures[i].place;
                         d.pictures[i].clip = place.intersect(&area).filter(|_| random(2) == 0).unwrap_or(place);
                     }
-                    6 => {
-                        d.crop(area);
-                    }
+                    6 => d.crop(area),
                     7 => {
                         let axis = if random(2) == 0 { Axis::Rows } else { Axis::Columns };
                         let (from, to) =
