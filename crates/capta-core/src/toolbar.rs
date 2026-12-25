@@ -145,27 +145,21 @@ impl Layout {
 
 /// The monitor holding most of `region`; of two holding as much, the first.
 pub fn screen_of(region: Rect, screens: &[Screen]) -> Option<Screen> {
-    let area = |r: Rect| i64::from(r.width()) * i64::from(r.height());
-    let mut best: Option<(i64, Screen)> = None;
-    for s in screens {
-        let shared = s.rect.intersect(&region).map_or(0, area);
-        if shared > 0 && best.is_none_or(|(most, _)| shared > most) {
-            best = Some((shared, *s));
-        }
-    }
-    best.map(|(_, s)| s)
+    let shared = |s: &Screen| s.rect.intersect(&region).map(|r| i64::from(r.width()) * i64::from(r.height()));
+    // Reversed, because `max_by_key` takes the last of equals.
+    screens.iter().rev().copied().filter(|s| shared(s).is_some()).max_by_key(shared)
 }
 
-/// The most digits a size field holds: enough for any desktop.
-pub const MAX_DIGITS: usize = 5;
+/// The largest size a field holds: five digits, enough for any desktop.
+const MAX_SIZE: i32 = 99_999;
 
 /// A size field being edited.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub field: Field,
-    digits: [u8; MAX_DIGITS],
-    len: u8,
-    /// The text is still the size the field started with, shown selected:
+    /// The number in the field; `None` while it is empty.
+    number: Option<i32>,
+    /// The number is still the size the field started with, shown selected:
     /// the next digit replaces it, and Backspace clears it.
     pub fresh: bool,
 }
@@ -173,51 +167,32 @@ pub struct Entry {
 impl Entry {
     /// Start editing `field`, which shows `value`.
     pub fn new(field: Field, value: i32) -> Entry {
-        let mut entry = Entry { field, digits: [0; MAX_DIGITS], len: 0, fresh: true };
-        for c in value.clamp(0, 99_999).to_string().bytes() {
-            entry.push(c - b'0');
-        }
-        entry
+        Entry { field, number: Some(value.clamp(0, MAX_SIZE)), fresh: true }
     }
 
-    fn push(&mut self, digit: u8) {
-        let len = usize::from(self.len);
-        if len < MAX_DIGITS {
-            self.digits[len] = digit % 10;
-            self.len += 1;
-        }
-    }
-
-    /// Type a digit. A leading zero is replaced, and digits past
-    /// [`MAX_DIGITS`] are ignored.
+    /// Type a digit, from 0 to 9. A sixth one is ignored.
     pub fn type_digit(&mut self, digit: u8) {
-        if self.fresh || (self.len == 1 && self.digits[0] == 0) {
-            self.len = 0;
+        let before = if self.fresh { 0 } else { self.number.unwrap_or(0) };
+        let longer = before * 10 + i32::from(digit);
+        if longer <= MAX_SIZE {
+            self.number = Some(longer);
         }
         self.fresh = false;
-        self.push(digit);
     }
 
     pub fn backspace(&mut self) {
-        if self.fresh {
-            self.len = 0;
-        }
+        self.number = self.number.filter(|n| !self.fresh && *n > 9).map(|n| n / 10);
         self.fresh = false;
-        self.len = self.len.saturating_sub(1);
     }
 
     pub fn text(&self) -> String {
-        self.digits[..usize::from(self.len)].iter().map(|d| char::from(b'0' + d)).collect()
+        self.number.map_or_else(String::new, |n| n.to_string())
     }
 
     /// The size typed, or `None` when nothing was typed, or the field is
     /// empty or zero, which leaves the size as it was.
     pub fn value(&self) -> Option<i32> {
-        if self.fresh {
-            return None;
-        }
-        let v = self.digits[..usize::from(self.len)].iter().fold(0, |v, d| v * 10 + i32::from(*d));
-        (v > 0).then_some(v)
+        self.number.filter(|n| !self.fresh && *n > 0)
     }
 }
 

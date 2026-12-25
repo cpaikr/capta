@@ -157,12 +157,9 @@ impl Highlight {
             self.queued = self.queued.saturating_add(steps);
             return false;
         }
-        let last = i64::try_from(self.levels.len()).unwrap_or(i64::MAX).saturating_sub(1).max(0);
-        let target = (i64::try_from(self.index).unwrap_or(0) + i64::from(steps)).clamp(0, last);
-        let target = usize::try_from(target).unwrap_or(0);
-        let changed = target != self.index;
-        self.index = target;
-        changed
+        let last = self.levels.len().saturating_sub(1);
+        let target = self.index.saturating_add_signed(isize::try_from(steps).unwrap_or(0)).min(last);
+        std::mem::replace(&mut self.index, target) != target
     }
 
     /// Take the levels from a new lookup.

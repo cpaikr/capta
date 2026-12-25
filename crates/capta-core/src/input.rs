@@ -20,13 +20,7 @@ pub enum Button {
 
 impl Button {
     const fn bit(self) -> u8 {
-        match self {
-            Button::Left => 1,
-            Button::Right => 2,
-            Button::Middle => 4,
-            Button::X1 => 8,
-            Button::X2 => 16,
-        }
+        1 << self as u8
     }
 }
 
