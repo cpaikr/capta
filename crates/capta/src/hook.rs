@@ -29,10 +29,8 @@ use windows::Win32::System::Threading::{
     GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VIRTUAL_KEY, VK_0, VK_1, VK_2, VK_3, VK_4, VK_5, VK_6, VK_7, VK_8, VK_9, VK_BACK, VK_CONTROL,
-    VK_D, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_LWIN, VK_MENU, VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4,
-    VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE,
-    VK_TAB, VK_UP,
+    GetAsyncKeyState, VIRTUAL_KEY, VK_0, VK_BACK, VK_CONTROL, VK_D, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_LWIN, VK_MENU,
+    VK_NUMPAD0, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
@@ -125,9 +123,9 @@ pub fn decode_wheel(wparam: WPARAM) -> i32 {
     wparam.0 as isize as i32
 }
 
-/// The virtual keys the hooks look at, and the key each one is. The digits
-/// on the number pad count as digits.
-const KEY_CODES: [(VIRTUAL_KEY, Key); 30] = [
+/// The virtual keys the hooks look at, and the key each one is, apart from the
+/// digits; see [`key_codes`].
+const KEY_CODES: [(VIRTUAL_KEY, Key); 10] = [
     (VK_LEFT, Key::Left),
     (VK_RIGHT, Key::Right),
     (VK_UP, Key::Up),
@@ -138,30 +136,16 @@ const KEY_CODES: [(VIRTUAL_KEY, Key); 30] = [
     (VK_D, Key::Delay),
     (VK_TAB, Key::Tab),
     (VK_BACK, Key::Backspace),
-    (VK_0, Key::Digit(0)),
-    (VK_1, Key::Digit(1)),
-    (VK_2, Key::Digit(2)),
-    (VK_3, Key::Digit(3)),
-    (VK_4, Key::Digit(4)),
-    (VK_5, Key::Digit(5)),
-    (VK_6, Key::Digit(6)),
-    (VK_7, Key::Digit(7)),
-    (VK_8, Key::Digit(8)),
-    (VK_9, Key::Digit(9)),
-    (VK_NUMPAD0, Key::Digit(0)),
-    (VK_NUMPAD1, Key::Digit(1)),
-    (VK_NUMPAD2, Key::Digit(2)),
-    (VK_NUMPAD3, Key::Digit(3)),
-    (VK_NUMPAD4, Key::Digit(4)),
-    (VK_NUMPAD5, Key::Digit(5)),
-    (VK_NUMPAD6, Key::Digit(6)),
-    (VK_NUMPAD7, Key::Digit(7)),
-    (VK_NUMPAD8, Key::Digit(8)),
-    (VK_NUMPAD9, Key::Digit(9)),
 ];
 
+/// All of them. The digits on the number pad count as digits.
+fn key_codes() -> impl Iterator<Item = (VIRTUAL_KEY, Key)> {
+    let digits = |first: VIRTUAL_KEY| (first.0..).map(VIRTUAL_KEY).zip((0..10).map(Key::Digit));
+    KEY_CODES.into_iter().chain(digits(VK_0)).chain(digits(VK_NUMPAD0))
+}
+
 fn key_of(vk: u32) -> Option<Key> {
-    KEY_CODES.iter().find(|(code, _)| u32::from(code.0) == vk).map(|(_, key)| *key)
+    key_codes().find(|(code, _)| u32::from(code.0) == vk).map(|(_, key)| key)
 }
 
 /// Tell the keyboard hook which keys the capture wants now. The others pass
@@ -370,7 +354,7 @@ fn run_hook_thread(tx: &mpsc::Sender<Result<u32, String>>, gave_up: &AtomicBool)
                 // shows here as down and is let through, or is not down yet
                 // and is the capture's: either way each press and its release
                 // go to the same place.
-                let held = KEY_CODES.into_iter().filter(|(vk, _)| pressed(*vk)).map(|(_, k)| k).collect();
+                let held = key_codes().filter(|(vk, _)| pressed(*vk)).map(|(_, k)| k).collect();
                 let owed = Keys::from_bits(OWED_KEYS.load(Ordering::Acquire));
                 FILTER.with(|f| f.set(Filter::new(held, owed)));
                 // Send first, then check: either the installer gets our id after
@@ -478,7 +462,7 @@ mod tests {
         assert_eq!(key_of(0x44), Some(Key::Delay), "D");
         assert_eq!(key_of(u32::from(VK_RETURN.0)), Some(Key::Enter));
         assert_eq!(key_of(0x37), Some(Key::Digit(7)));
-        assert_eq!(key_of(u32::from(VK_NUMPAD7.0)), Some(Key::Digit(7)));
+        assert_eq!(key_of(0x69), Some(Key::Digit(9)), "9 on the number pad");
         assert_eq!(key_of(u32::from(VK_TAB.0)), Some(Key::Tab));
         assert_eq!(key_of(u32::from(VK_BACK.0)), Some(Key::Backspace));
         assert_eq!(key_of(0x41), None, "A");
