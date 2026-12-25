@@ -17,9 +17,8 @@ const CORNER: i32 = 16;
 const GAP: i32 = 2;
 
 /// Which way an arrow bends, seen along its direction.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Bend {
-    #[default]
     Straight,
     Left,
     Right,

@@ -68,7 +68,6 @@ pub enum Shape {
         from: Point,
         to: Point,
         /// Which way a pen bends it.
-        #[serde(default)]
         bend: Bend,
     },
     Sticker {
@@ -123,10 +122,9 @@ pub enum Axis {
 
 /// How boxes, arrows, stickers and balloons are drawn. The other marks look the
 /// same in every style.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Style {
     /// Lines as from a pen, and text without a box around it.
-    #[default]
     Pen,
     /// Filled shapes with a white edge, and text on white cards.
     Solid,
@@ -163,11 +161,9 @@ pub struct Document {
     pub first_number: i32,
     /// A thin line around the canvas.
     pub border: bool,
-    #[serde(default)]
     pub style: Style,
     /// A crop or cut-out left the canvas with more or less than its content,
     /// such as half a mark. Another style must not make it follow again.
-    #[serde(default)]
     pub cropped: bool,
 }
 
@@ -1411,14 +1407,7 @@ mod tests {
             }),
             arrow((1, 2), (30, 40), Bend::Left),
         ];
-        let read = |stored: &str| serde_json::from_str::<Document>(stored).expect("reads back");
         let stored = serde_json::to_string(&d).expect("serialises");
-        assert_eq!(read(&stored), d);
-        // From before there were styles.
-        let older = stored.replace(r#","style":"Solid""#, "").replace(r#","bend":"Left""#, "");
-        d.style = Style::Pen;
-        d.marks[2] = arrow((1, 2), (30, 40), Bend::Straight);
-        assert!(older.len() < stored.len() - 25);
-        assert_eq!(read(&older), d);
+        assert_eq!(serde_json::from_str::<Document>(&stored).expect("reads back"), d);
     }
 }
