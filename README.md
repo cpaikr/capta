@@ -54,6 +54,9 @@ tray menu.
 | Cut out | X | Take rows or columns out of the middle |
 | Copy part | P | Copy only a part of the image, with Enter or Ctrl+C |
 
+Ctrl and the wheel zoom. The middle button, or Space and the left one, moves the
+zoomed image.
+
 Paste or drop more images to arrange several as one. Copy (Ctrl+C) takes the
 finished image, and Ctrl+S saves it as PNG or JPEG. Edits are kept by themselves,
 and R shows earlier captures, which open with everything still editable.

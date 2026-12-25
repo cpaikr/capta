@@ -100,12 +100,22 @@ first. See milestone 8.
   edge hides, and can be taken back at any time.
 - **What a black-out hid stays hidden.** After anything moves, capta compares
   with the state before and adds black where something hidden would show. It may
-  cover a pixel too much, and never one too little. Only undo, or moving or
-  deleting the black-out itself, uncovers something; and in a balloon that is
-  partly blacked out, typing more or making the text larger can push words out
-  from under it, which the user sees. The price is black that is not needed: a
-  picture with a black-out that is dragged across another leaves black on the
-  other one each time it is dropped there.
+  cover a pixel too much, and never one too little. Undo uncovers something, and
+  so does moving or deleting the black-out itself. A mark of your own is not kept
+  under it, as the owner decided on 2026-12-25: moved or duplicated, a text can
+  come out from under a black-out, and in a balloon that is partly blacked out,
+  typing more or making the text larger can push words out. The user sees both.
+- **A black-out remembers which pictures it hides a part of,** from the moment one
+  of them moves. So a picture that is moved about gets no more black, wherever it
+  passes. Two things still leave black that is not needed. A black-out that hid
+  a part of two pictures stays on the one that did not move. And a text that
+  comes under a black-out of another picture gets one of its own.
+- **The parts of a cut-out stay one picture,** also beside another one (owner,
+  2026-12-25). They move, scale and go together, with their seam. Trimming takes
+  the parts that end at that side. A cut that goes through two pictures leaves a
+  seam on each.
+- **What a crop cut off a mark stays hidden** when an image is pasted there later
+  (owner, 2026-12-25). Changing the mark itself brings all of it back.
 - **Edits are saved by themselves,** also while typing. What the library refuses
   is kept and tried again every two seconds, and closing the window with
   something unsaved warns once.
@@ -116,8 +126,9 @@ first. See milestone 8.
   capture for this, in a clipboard format only capta reads.
 - **The preview shows for 5 s,** set by `preview_seconds`; 0 turns it off.
 - **Copy always takes the whole image,** also while a mark is selected, because
-  a mark stays selected after it is drawn. The copy tool takes a part, and
-  Ctrl+D duplicates a mark.
+  a mark stays selected after it is drawn. The copy tool takes a part, with Copy
+  or Enter, and Enter does nothing while no part is chosen. Ctrl+D duplicates a
+  mark.
 - **`vello_cpu` draws the marks and `parley` lays out the text,** in one bitmap
   that is both shown and exported, instead of Direct2D as first proposed. Both
   are portable, so the drawing can be tested anywhere, and `vello_cpu` is
@@ -235,6 +246,8 @@ first. See milestone 8.
   and a click inside are the fast way to finish, and the step stays
   optional. The toolbar is part of the overlay, so it is never in the shot.
   A pencil button that opens the region in the editor came with the editor.
+  Its colours are the four of `DESIGN.md`, with a near-black camera on the orange
+  button (owner, 2026-12-25).
   Later the toolbar gets a scrolling button (milestone 7). No video button: recording is
   out of scope. The corner preview stays until both have been used.
 - **A forgotten capture ends after 60 s without input,** and any capture after

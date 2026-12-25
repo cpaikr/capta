@@ -211,8 +211,10 @@ memory while idle.
 
 Keep the captured pixels unchanged. A `Document` lists the pictures and the marks
 over them; the fields of `Picture` say what can still be shown and what is trimmed.
-A document is small, so undo keeps whole earlier copies of it, and drags work from
-the copy made at the press. The canvas follows its content until it is cropped.
+Pictures that show the same image are the parts that a cut-out left of one, and are
+changed together (`Document::whole`). A document is small, so undo keeps whole
+earlier copies of it, and drags work from the copy made at the press. The canvas
+follows its content until it is cropped.
 
 `Editor` turns presses, drags and commands into a changed `Document`. The window
 draws the result and never changes it on its own. Text sizes are the one thing
