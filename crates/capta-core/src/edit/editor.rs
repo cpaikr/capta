@@ -638,7 +638,8 @@ impl Editor {
             Shape::Balloon { area, .. } => area.contains(p.at) || line(m, PADDING),
             Shape::Highlight { area } | Shape::Redact { area, .. } | Shape::Tear { area, .. } => area.contains(p.at),
         };
-        let mark = self.doc.marks.iter().rposition(on).map(Item::Mark);
+        let shows = |m: &Mark| m.kept.is_none_or(|r| r.contains(p.at));
+        let mark = self.doc.marks.iter().rposition(|m| shows(m) && on(m)).map(Item::Mark);
         mark.or_else(|| self.doc.picture_at(p.at).map(Item::Picture))
     }
 
@@ -1704,16 +1705,15 @@ mod tests {
         e.cancel();
         assert_eq!(*e.doc(), empty);
         assert!(!e.can_undo());
-        // Nor above an image that was cropped just over an arrow, whose bow the
-        // canvas holds again while the text box is there.
-        e.set_tool(Tool::Arrow);
-        drag(&mut e, at(50, 200), at(350, 200));
+        // Nor beside the white that a crop left at an image, which the canvas
+        // holds for the text box alone while that is there.
+        e.paste(ImageId(1), 500, 50);
         e.set_tool(Tool::Crop);
-        drag(&mut e, at(0, 190), at(400, 300));
+        drag(&mut e, at(500, 366), at(450, 300));
         e.apply_area();
         let cropped = e.doc().clone();
         e.set_tool(Tool::Balloon);
-        click(&mut e, 200, 120);
+        click(&mut e, 470, 280);
         e.fit_balloons(measure);
         assert_eq!((cropped.cropped, e.doc().cropped), (true, false));
         e.cancel();

@@ -61,6 +61,10 @@ pub struct Mark {
     /// again once it is changed itself, it hides whatever lies under it.
     #[serde(default)]
     pub hides: Option<Vec<ImageId>>,
+    /// The part that a crop kept, if it cut something off. It is all there again once it
+    /// is changed itself.
+    #[serde(default)]
+    pub kept: Option<Rect>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,7 +242,7 @@ pub fn round(v: f64) -> i32 {
 
 impl Mark {
     pub const fn new(shape: Shape, color: Color, size: i32) -> Mark {
-        Mark { shape, color, size, hides: None }
+        Mark { shape, color, size, hides: None, kept: None }
     }
 
     /// The rectangle a rectangular mark covers.
@@ -301,13 +305,14 @@ impl Mark {
     /// What must stay on the canvas for the mark to be readable, or `None`
     /// for marks that only colour what is under them.
     pub fn extent(&self, style: Style) -> Option<Rect> {
-        match &self.shape {
+        let all = match &self.shape {
             Shape::Box { area } => Some(area.inflate(self.rim(style))),
             Shape::Arrow { .. } => self.line(style).map(|line| line.bounds().inflate(self.size)),
             Shape::Sticker { at, .. } => Some(span(*at, *at).inflate(self.size / 2 + 2)),
             Shape::Balloon { area, tip, .. } => Some(tip.map_or(*area, |t| area.union(&span(t, t))).inflate(1)),
             Shape::Highlight { .. } | Shape::Redact { .. } | Shape::Tear { .. } => None,
-        }
+        };
+        all.and_then(|all| all.intersect(&self.kept.unwrap_or(all)))
     }
 
     /// Move a side of a box that is at the edge of `canvas`, or up to `reach`
@@ -359,7 +364,7 @@ impl Mark {
     fn words(&self) -> Option<Rect> {
         match &self.shape {
             Shape::Balloon { area, .. } => Some(*area),
-            Shape::Sticker { .. } => self.extent(Style::Pen),
+            Shape::Sticker { .. } => Mark { kept: None, ..self.clone() }.extent(Style::Pen),
             _ => None,
         }
     }
@@ -505,7 +510,7 @@ impl Document {
     pub(super) fn settle(&mut self, before: &Document, items: &[Item]) {
         for item in items {
             if let Item::Mark(i) = *item {
-                self.marks[i].hides = None;
+                (self.marks[i].hides, self.marks[i].kept) = (None, None);
             }
         }
         if before.is_tight() {
@@ -633,6 +638,9 @@ impl Document {
                 };
                 let mut mark = mark.clone();
                 mark.follow(from, to, on);
+                if mark != before.marks[origin] {
+                    mark.kept = mark.kept.map(|r| mapped(r, from, to));
+                }
                 self.marks.push(mark);
                 origins.push(origin);
             }
@@ -757,7 +765,12 @@ impl Document {
             Shape::Highlight { area: a } | Shape::Redact { area: a, .. } | Shape::Tear { area: a, .. } => {
                 a.intersect(&area).map(|inside| *a = inside).is_some()
             }
-            _ => m.extent(before.style).is_some_and(|shown| shown.intersect(&area).is_some()),
+            _ => m.extent(before.style).is_some_and(|shown| {
+                if !area.encloses(&shown) {
+                    m.kept = m.kept.unwrap_or(area).intersect(&area);
+                }
+                shown.intersect(&area).is_some()
+            }),
         });
         self.keep_hidden(&before, origins, &moves);
         self.note_crop(&before);
@@ -963,6 +976,10 @@ impl Cut {
     /// Move a mark along with what it lies on. Returns whether it is still
     /// there: marks on the removed part go with it.
     fn apply(self, mark: &mut Mark) -> bool {
+        mark.kept = mark.kept.map(|r| self.rect(r));
+        if mark.kept.is_some_and(|r| r.is_empty()) {
+            return false;
+        }
         let inside = |v: i32| v > self.from && v < self.to;
         match &mut mark.shape {
             Shape::Box { area } | Shape::Highlight { area } | Shape::Redact { area, .. } | Shape::Tear { area, .. } => {

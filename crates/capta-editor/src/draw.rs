@@ -129,7 +129,9 @@ impl Painter {
         for (i, mark) in doc.marks.iter().enumerate() {
             if mark.bounds().intersect(&area).is_some() {
                 let blocks = self.blocks_under(doc, i);
+                ctx.push_clip_rect(&rect(mark.kept.unwrap_or(area)));
                 self.mark(&mut ctx, doc.style, mark, labels[i].as_deref(), blocks.as_ref());
+                ctx.pop_clip();
             }
         }
         if doc.border {
@@ -483,7 +485,7 @@ fn tear(area: Rect, axis: Axis) -> [BezPath; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use capta_core::edit::{Bend, Editor, Item, Look, Looks, Pointer, RED, YELLOW};
+    use capta_core::edit::{Bend, Editor, Item, Look, Looks, Pointer, RED, Tool, YELLOW};
 
     const STYLES: [Style; 2] = [Style::Pen, Style::Solid];
 
@@ -755,6 +757,43 @@ mod tests {
             let flat = painter.flatten(&doc, doc.canvas).expect("pixels");
             assert!(!has_red(&flat), "at {width} x {height}");
         }
+    }
+
+    #[test]
+    fn what_a_crop_cut_off_a_mark_does_not_show_again_when_an_image_is_pasted() {
+        let (image, below) = (noise(400, 300), noise(200, 100));
+        let mut painter = painter(&image);
+        painter.store(ImageId(1), &below).expect("small enough");
+        let mut doc = Document::new();
+        doc.add_picture(ImageId(0), 400, 300);
+        let arrow = Shape::Arrow { from: Point::new(100, 50), to: Point::new(100, 290), bend: Bend::Straight };
+        doc.marks = vec![mark(arrow, Looks::default().arrow)];
+        let mut editor = Editor::new(doc, Looks::default());
+        let at = |x, y| Pointer { at: Point::new(x, y), reach: 3, shift: true };
+        editor.set_tool(Tool::Crop);
+        editor.press(at(200, 300));
+        editor.release(at(200, 200));
+        editor.apply_area();
+        let left = Rect::new(0, 0, 400, 200);
+        assert_eq!(editor.doc().canvas, left);
+        let cropped = painter.flatten(editor.doc(), left);
+
+        editor.paste(ImageId(1), 200, 100);
+        let new = Rect::new(0, 216, 200, 316);
+        assert_eq!((editor.doc().canvas.bottom, editor.doc().pictures[1].clip), (316, new));
+        assert_eq!(painter.flatten(editor.doc(), left), cropped);
+        assert_eq!(painter.flatten(editor.doc(), new).as_ref(), Some(&below));
+        let gap = painter.flatten(editor.doc(), Rect::new(0, 200, 400, 216)).expect("pixels");
+        assert!(gap.pixels().iter().all(|p| *p == 0xFFFF_FFFF));
+        assert_eq!(editor.hit(at(100, 260)), Some(Item::Picture(1)), "nor can it be taken hold of there");
+        let mut without = editor.clone();
+        without.delete();
+        assert_eq!(without.doc().canvas, left);
+        // Once it is moved itself, all of it is there.
+        editor.press(at(100, 100));
+        editor.release(at(100, 100));
+        editor.nudge(1, 0);
+        assert_ne!(painter.flatten(editor.doc(), new), Some(below));
     }
 
     #[test]
