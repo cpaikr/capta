@@ -221,6 +221,9 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
             }
             Verdict::Swallow { report } => {
                 if report {
+                    // The next move is posted behind the button, or a move
+                    // already on its way would hide where the drag went.
+                    MOVE_PENDING.store(false, Ordering::Release);
                     match input {
                         Input::Down(button) => post(WM_APP_BUTTON, encode_button(button, true), point_lparam(at)),
                         Input::Up(button) => post(WM_APP_BUTTON, encode_button(button, false), point_lparam(at)),
