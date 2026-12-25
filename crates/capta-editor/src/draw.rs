@@ -116,9 +116,6 @@ impl Painter {
     pub fn paint(&mut self, doc: &Document, area: Rect) -> Pixmap {
         let side = |v: i32| u16::try_from(v).expect("callers draw in sheets");
         let (width, height) = (side(area.width()), side(area.height()));
-        // What the pixelated areas show is drawn first, on its own.
-        let blocks: HashMap<usize, Squares> =
-            (0..doc.marks.len()).filter_map(|i| Some((i, self.blocks_under(doc, i, area)?))).collect();
 
         self.parts.retain(|(image, source, _)| doc.pictures.iter().any(|p| p.image == *image && p.source == *source));
         let mut ctx = RenderContext::new(width, height);
@@ -131,7 +128,8 @@ impl Painter {
         let labels = doc.labels();
         for (i, mark) in doc.marks.iter().enumerate() {
             if mark.bounds().intersect(&area).is_some() {
-                self.mark(&mut ctx, doc.style, mark, labels[i].as_deref(), blocks.get(&i));
+                let blocks = self.blocks_under(doc, i);
+                self.mark(&mut ctx, doc.style, mark, labels[i].as_deref(), blocks.as_ref());
             }
         }
         if doc.border {
@@ -224,7 +222,7 @@ impl Painter {
                     // Two and three digits still fit the same circle.
                     let scale = [0.58, 0.58, 0.5, 0.39][text.len().min(3)];
                     let weight = if style == Style::Pen { 600.0 } else { 700.0 };
-                    let layout = self.fonts.lay_out(text, narrow(size * scale), weight, None);
+                    let layout = self.fonts.lay_out(text, to_f32(mark.size) * scale, weight, None);
                     let middle = Vec2::new(f64::from(layout.width()), f64::from(layout.height())) / 2.0;
                     self.text(ctx, &layout, at - middle, ink, 0.0);
                 }
@@ -304,13 +302,11 @@ impl Painter {
         }
     }
 
-    /// The squares for the pixelated or blurred black-out at `index`, if it is
-    /// one and shows in `area`.
-    fn blocks_under(&mut self, doc: &Document, index: usize, area: Rect) -> Option<Squares> {
+    /// The squares for the black-out at `index`, if it is pixelated or blurred.
+    fn blocks_under(&mut self, doc: &Document, index: usize) -> Option<Squares> {
         let Shape::Redact { area: covered, cover: Cover::Pixelate | Cover::Blur } = doc.marks[index].shape else {
             return None;
         };
-        covered.intersect(&area)?;
         let under =
             Document { canvas: Rect::default(), marks: doc.marks[..index].to_vec(), border: false, ..doc.clone() };
         if let Some(kept) = self.blocks.iter().find(|b| b.area == covered && b.under == under) {
@@ -456,12 +452,6 @@ pub fn point(p: Point) -> kurbo::Point {
 
 fn rect(r: Rect) -> kurbo::Rect {
     kurbo::Rect::new(f64::from(r.left), f64::from(r.top), f64::from(r.right), f64::from(r.bottom))
-}
-
-/// Sizes of marks, which `f32` holds exactly enough.
-#[expect(clippy::cast_possible_truncation, reason = "see above")]
-const fn narrow(v: f64) -> f32 {
-    v as f32
 }
 
 /// The two torn edges of a cut-out's seam.

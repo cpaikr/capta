@@ -2,8 +2,8 @@
 //! exported image.
 
 use parley::{
-    Alignment, FontContext, FontFamily, FontWeight, Layout, LayoutContext, LineHeight, OverflowWrap, PlainEditor,
-    StyleProperty, WordBreak,
+    FontContext, FontFamily, FontWeight, Layout, LayoutContext, LineHeight, OverflowWrap, PlainEditor, StyleProperty,
+    WordBreak,
 };
 
 /// Colours are chosen when the text is drawn, not while it is laid out.
@@ -32,7 +32,6 @@ impl Fonts {
             builder.push_default(style);
         }
         let mut layout = builder.build(text);
-        layout.set_alignment(Alignment::Start, parley::AlignmentOptions::default());
         layout.break_all_lines(line);
         layout
     }

@@ -138,12 +138,8 @@ struct Worker<F> {
 impl<F: FnMut(Done)> Worker<F> {
     fn run(&mut self, inbox: &Receiver<Job>) {
         loop {
-            let job = if self.owed.is_empty() {
-                inbox.recv().map_err(|_| RecvTimeoutError::Disconnected)
-            } else {
-                inbox.recv_timeout(AGAIN)
-            };
-            match job {
+            let wait = if self.owed.is_empty() { Duration::MAX } else { AGAIN };
+            match inbox.recv_timeout(wait) {
                 Ok(job) => self.carry_out(job),
                 Err(RecvTimeoutError::Timeout) => _ = self.settle(),
                 Err(RecvTimeoutError::Disconnected) => {
@@ -230,14 +226,12 @@ impl<F: FnMut(Done)> Worker<F> {
                     Write::AddPicture(number, image) => library.add_picture(*id, *number, image),
                     Write::Keep(doc, small) => library.keep(*id, doc, small),
                 };
-                let failed = written.is_err();
-                if failed {
-                    stuck.push(*id);
-                    if result.is_ok() {
-                        result = written;
-                    }
+                let Err(text) = written else { return false };
+                stuck.push(*id);
+                if result.is_ok() {
+                    result = Err(text);
                 }
-                failed
+                true
             }),
         }
         self.owed = owed;
