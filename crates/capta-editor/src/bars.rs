@@ -303,9 +303,6 @@ impl<'a> Bars<'a> {
 
     /// The settings of the selected mark, or of what the tool will draw.
     pub fn settings(&mut self, ui: &mut Ui) {
-        if self.is_empty() {
-            return;
-        }
         ui.spacing_mut().item_spacing = vec2(3.0, 0.0);
         let layout = egui::Layout::left_to_right(egui::Align::Center);
         let mut row = ui.max_rect();

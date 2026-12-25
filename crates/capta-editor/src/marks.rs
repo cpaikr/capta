@@ -13,10 +13,7 @@ use crate::draw::{INK, Rgba, WHITE, point};
 pub fn frame(ctx: &mut RenderContext, style: Style, area: Rect, size: f64, color: Rgba) {
     match style {
         Style::Pen => stroke(ctx, &around(area, size), color, size * 0.85, 1.25),
-        Style::Solid => {
-            let corner = (area.width().min(area.height()) / 2.0).min(style.corner());
-            stroke(ctx, &RoundedRect::from_rect(area, corner).to_path(0.1), color, size, 1.75);
-        }
+        Style::Solid => stroke(ctx, &RoundedRect::from_rect(area, style.corner()).to_path(0.1), color, size, 1.75),
     }
 }
 

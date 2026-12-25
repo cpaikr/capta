@@ -905,9 +905,7 @@ impl Window {
     fn typing(&mut self, ui: &Ui, response: &egui::Response, painter: &egui::Painter) {
         let ctx = ui.ctx();
         let Some(writing) = &self.writing else { return };
-        let Some(area) = self.editor.doc().marks.get(writing.mark).and_then(capta_core::edit::Mark::area) else {
-            return;
-        };
+        let area = self.editor.doc().marks[writing.mark].area().expect("a balloon has an area");
         ctx.memory_mut(|m| {
             if !m.has_focus(response.id) {
                 m.request_focus(response.id);

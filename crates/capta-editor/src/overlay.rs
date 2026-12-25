@@ -47,7 +47,7 @@ fn outline(painter: &Painter, editor: &Editor, placed: Placed, item: Item, line:
     match item {
         Item::Picture(i) => around(doc.whole(i).clip, 0.0),
         Item::Mark(i) => {
-            let Some(mark) = doc.marks.get(i) else { return };
+            let mark = &doc.marks[i];
             match &mark.shape {
                 Shape::Sticker { at, .. } => {
                     let radius = placed.scale() * crate::text::to_f32(mark.size) / 2.0;
@@ -125,9 +125,6 @@ pub fn typing(painter: &Painter, w: &Writing, placed: Placed, start: Point, stil
 
 pub fn cursor(editor: &Editor, hover: Option<Pointer>) -> CursorIcon {
     let Some(p) = hover else { return CursorIcon::Default };
-    if editor.doc().canvas.is_empty() {
-        return CursorIcon::Default;
-    }
     if let Some(grip) = editor.grip_under(p) {
         return match grip {
             Grip::TopLeft | Grip::BottomRight => CursorIcon::ResizeNwSe,

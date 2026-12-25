@@ -93,9 +93,6 @@ impl Painter {
 
     /// The finished pixels of `area`, for copying or saving.
     pub fn flatten(&mut self, doc: &Document, area: Rect) -> Option<Image> {
-        if area.is_empty() {
-            return None;
-        }
         let count = |v: i32| usize::try_from(v).unwrap_or(0);
         let mut out = vec![0; count(area.width()) * count(area.height())];
         for sheet in sheets(area, SHEET) {

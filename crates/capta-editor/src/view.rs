@@ -250,10 +250,9 @@ impl Tiles {
                         self.tiles.insert((column, row), (texture, true));
                     }
                 }
-                if let Some((texture, _)) = self.tiles.get(&(column, row)) {
-                    let all = egui::Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-                    screen.image(texture.id(), placed.rect(area), all, Color32::WHITE);
-                }
+                let (texture, _) = &self.tiles[&(column, row)];
+                let all = egui::Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+                screen.image(texture.id(), placed.rect(area), all, Color32::WHITE);
             }
         }
         drawn
