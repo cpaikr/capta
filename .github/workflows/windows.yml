@@ -1,0 +1,44 @@
+name: Windows
+
+# The tests on Windows, then capta and its editor on a real desktop. On a Mac
+# the Windows code is only compiled and linted. By hand only, because each run
+# costs money:
+#   gh workflow run windows.yml --ref BRANCH
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: github.actor == 'sjunepark' && github.triggering_actor == 'sjunepark'
+    runs-on: blacksmith-2vcpu-windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Installs the version and components in rust-toolchain.toml.
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+      - run: cargo test --locked --no-fail-fast
+      # The rest also runs when a test failed, because it shows other things.
+      - if: ${{ !cancelled() }}
+        run: cargo build --locked
+      - if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./scripts/windows-check.ps1 -Isolated
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: .tmp/windows
+          include-hidden-files: true
+          retention-days: 7
