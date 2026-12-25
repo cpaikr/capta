@@ -105,8 +105,9 @@ pub fn read(bytes: &[u8]) -> Option<Image> {
     let data = bytes.get(start..start + stride * rows)?;
 
     let [red, green, blue, alpha] = masks.map(Mask);
+    let little_endian = |bytes: &[u8]| bytes.iter().rev().fold(0, |v, b| v << 8 | u32::from(*b));
     let pixel = |row: &[u8], x: usize| -> u32 {
-        let whole = |n: usize| row[x * n..(x + 1) * n].iter().rev().fold(0, |v, b| v << 8 | u32::from(*b));
+        let whole = |n: usize| little_endian(&row[x * n..(x + 1) * n]);
         match bits {
             32 => whole(4),
             24 => whole(3),
@@ -116,9 +117,7 @@ pub fn read(bytes: &[u8]) -> Option<Image> {
                 let shift = 8 - usize::from(bits) * (x % per + 1);
                 let index = usize::from(row[x / per] >> shift) & ((1 << bits) - 1);
                 // An index past the palette is black.
-                colors
-                    .get(index * 4..index * 4 + 3)
-                    .map_or(0, |c| c.iter().rev().fold(0, |v, b| v << 8 | u32::from(*b)))
+                colors.get(index * 4..index * 4 + 3).map_or(0, little_endian)
             }
         }
     };

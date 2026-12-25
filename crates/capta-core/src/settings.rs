@@ -81,7 +81,7 @@ pub enum SettingsError {
     },
     UnknownKey(String),
     Invalid {
-        key: &'static str,
+        key: String,
         expected: &'static str,
     },
 }
@@ -111,35 +111,23 @@ impl Settings {
         })?;
         let mut settings = Settings::default();
         for (key, value) in &table {
+            let invalid = |expected| SettingsError::Invalid { key: key.clone(), expected };
+            let flag = || value.as_bool().ok_or_else(|| invalid("true or false"));
             match key.as_str() {
                 "capture" => {
                     settings.capture = match value.as_str() {
                         Some("frozen") => CaptureMode::Frozen,
                         Some("live") => CaptureMode::Live,
-                        _ => return Err(SettingsError::Invalid { key: "capture", expected: "\"frozen\" or \"live\"" }),
+                        _ => return Err(invalid("\"frozen\" or \"live\"")),
                     }
                 }
-                "include_cursor" => {
-                    settings.include_cursor = value
-                        .as_bool()
-                        .ok_or(SettingsError::Invalid { key: "include_cursor", expected: "true or false" })?;
-                }
-                "adjust_region" => {
-                    settings.adjust_region = value
-                        .as_bool()
-                        .ok_or(SettingsError::Invalid { key: "adjust_region", expected: "true or false" })?;
-                }
+                "include_cursor" => settings.include_cursor = flag()?,
+                "adjust_region" => settings.adjust_region = flag()?,
                 "delay_seconds" => {
-                    settings.delay = seconds(value, 1).ok_or(SettingsError::Invalid {
-                        key: "delay_seconds",
-                        expected: "a whole number from 1 to 60",
-                    })?;
+                    settings.delay = seconds(value, 1).ok_or_else(|| invalid("a whole number from 1 to 60"))?;
                 }
                 "preview_seconds" => {
-                    settings.preview = seconds(value, 0).ok_or(SettingsError::Invalid {
-                        key: "preview_seconds",
-                        expected: "a whole number from 0 to 60",
-                    })?;
+                    settings.preview = seconds(value, 0).ok_or_else(|| invalid("a whole number from 0 to 60"))?;
                 }
                 other => return Err(SettingsError::UnknownKey(other.to_owned())),
             }

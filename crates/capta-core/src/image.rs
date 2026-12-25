@@ -28,8 +28,7 @@ impl Image {
     /// An image from top-down pixels. Returns `None` when the sizes disagree or
     /// either side is not positive.
     pub fn from_pixels(width: i32, height: i32, px: Vec<u32>) -> Option<Image> {
-        (width > 0 && height > 0 && usize::try_from(width).ok()? * usize::try_from(height).ok()? == px.len())
-            .then_some(Image { width, height, px })
+        (width > 0 && height > 0 && len(width, height) == px.len()).then_some(Image { width, height, px })
     }
 
     pub fn width(&self) -> i32 {
@@ -62,17 +61,10 @@ impl Image {
         if area.is_empty() {
             return None;
         }
-        let mut out = vec![BLACK; len(area.width(), area.height())];
-        let own = Rect::at(origin, self.width, self.height);
-        if let Some(shared) = own.intersect(&area) {
-            let w = to_usize(shared.width());
-            for y in shared.top..shared.bottom {
-                let src = self.index(shared.left - origin.x, y - origin.y);
-                let dst = to_usize(y - area.top) * to_usize(area.width()) + to_usize(shared.left - area.left);
-                out[dst..dst + w].copy_from_slice(&self.px[src..src + w]);
-            }
-        }
-        Image::from_pixels(area.width(), area.height(), out)
+        let (width, height) = (area.width(), area.height());
+        let mut out = vec![BLACK; len(width, height)];
+        Canvas::new(&mut out, width, height)?.draw(self, Point::new(origin.x - area.left, origin.y - area.top));
+        Image::from_pixels(width, height, out)
     }
 
     fn index(&self, x: i32, y: i32) -> usize {
@@ -190,11 +182,10 @@ impl<'a> Canvas<'a> {
     pub fn draw(&mut self, image: &Image, at: Point) {
         let place = Rect::at(at, image.width, image.height);
         let Some(shared) = place.intersect(&self.bounds()) else { return };
-        let w = to_usize(shared.width());
         for y in shared.top..shared.bottom {
             let src = image.index(shared.left - at.x, y - at.y);
-            let dst = to_usize(y) * to_usize(self.width) + to_usize(shared.left);
-            self.px[dst..dst + w].copy_from_slice(&image.px[src..src + w]);
+            let row = self.row(shared, y);
+            self.px[row.clone()].copy_from_slice(&image.px[src..src + row.len()]);
         }
     }
 

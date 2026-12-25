@@ -227,29 +227,23 @@ impl Filter {
             }
             return KeyVerdict::Pass;
         }
-        match (k.down, self.keys_swallowed & bit != 0) {
-            (true, true) if self.keys_silent & bit != 0 => KeyVerdict::Swallow(None),
-            // Auto-repeat of a press the capture took, whatever else is held.
-            (true, true) => KeyVerdict::Swallow(Some(Press { key: k.key, shift: k.shift, repeat: true })),
-            (true, false) if k.other_modifiers || !wanted.has(k.key) => {
-                self.keys_theirs |= bit;
-                KeyVerdict::Pass
-            }
-            (true, false) => {
-                self.keys_swallowed |= bit;
-                KeyVerdict::Swallow(Some(Press { key: k.key, shift: k.shift, repeat: false }))
-            }
-            (false, true) => {
-                self.keys_swallowed &= !bit;
-                self.keys_silent &= !bit;
-                KeyVerdict::Swallow(None)
-            }
-            (false, false) => KeyVerdict::Pass,
+        // A release, and a key still owed from the last capture, go as after a capture.
+        if !k.down || self.keys_silent & bit != 0 {
+            return self.drain_key(k);
         }
+        // Auto-repeat of a press the capture took is reported, whatever else is held.
+        let repeat = self.keys_swallowed & bit != 0;
+        if !repeat && (k.other_modifiers || !wanted.has(k.key)) {
+            self.keys_theirs |= bit;
+            return KeyVerdict::Pass;
+        }
+        self.keys_swallowed |= bit;
+        KeyVerdict::Swallow(Some(Press { key: k.key, shift: k.shift, repeat }))
     }
 
-    /// After capture ends: swallow only the repeats and release of a key whose
-    /// press was swallowed, so that key never reaches an app half pressed.
+    /// Swallow only the repeats and release of a key whose press was
+    /// swallowed, so that key never reaches an app half pressed. After capture
+    /// ends, every key is decided here.
     pub fn drain_key(&mut self, k: KeyInput) -> KeyVerdict {
         let bit = k.key.bit();
         if self.keys_swallowed & bit == 0 {
