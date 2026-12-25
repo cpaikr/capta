@@ -747,11 +747,11 @@ impl Editor {
         }
     }
 
-    /// Change the document as one step.
-    fn change(&mut self, tag: Option<Tag>, edit: impl FnOnce(&mut Document)) {
+    /// Change the document as one step. `edit` also gets it as it was before.
+    fn change(&mut self, tag: Option<Tag>, edit: impl FnOnce(&mut Document, &Document)) {
         self.finish();
         let before = self.doc.clone();
-        edit(&mut self.doc);
+        edit(&mut self.doc, &before);
         self.remember(before, tag);
     }
 
@@ -794,7 +794,7 @@ impl Editor {
 
     /// Paste an image below what is there, ready to be moved.
     pub fn paste(&mut self, image: ImageId, width: i32, height: i32) {
-        self.change(None, |doc| doc.add_picture(image, width, height));
+        self.change(None, |doc, _| doc.add_picture(image, width, height));
         self.set_tool(Tool::Select);
         self.selected = Some(Item::Picture(self.doc.pictures.len() - 1));
     }
@@ -811,13 +811,12 @@ impl Editor {
 
     pub fn delete(&mut self) {
         let Some(item) = self.settled().filter(|_| self.can_delete()) else { return };
-        self.change(None, |doc| {
-            let before = doc.clone();
+        self.change(None, |doc, before| {
             match item {
                 Item::Mark(i) => drop(doc.marks.remove(i)),
                 Item::Picture(i) => drop(doc.pictures.remove(i)),
             }
-            doc.settle(&before, &[]);
+            doc.settle(before, &[]);
         });
         self.selected = None;
     }
@@ -827,10 +826,9 @@ impl Editor {
         self.finish();
         let Some(mut copy) = self.selected_mark().cloned() else { return };
         copy.shift(GAP, GAP);
-        self.change(None, |doc| {
-            let before = doc.clone();
+        self.change(None, |doc, before| {
             doc.marks.push(copy);
-            doc.settle(&before, &[Item::Mark(doc.marks.len() - 1)]);
+            doc.settle(before, &[Item::Mark(doc.marks.len() - 1)]);
         });
         self.selected = Some(Item::Mark(self.doc.marks.len() - 1));
     }
@@ -846,8 +844,7 @@ impl Editor {
             self.doc = before;
             self.redo.clear();
         }
-        self.change(Some(Tag::Nudge(item, by)), |doc| {
-            let start = doc.clone();
+        self.change(Some(Tag::Nudge(item, by)), |doc, start| {
             match item {
                 Item::Mark(i) => doc.marks[i].shift(by.x, by.y),
                 Item::Picture(i) if doc.pictures.len() > 1 => {
@@ -856,7 +853,7 @@ impl Editor {
                 }
                 Item::Picture(_) => {}
             }
-            doc.settle(&start, &[item]);
+            doc.settle(start, &[item]);
         });
     }
 
@@ -864,7 +861,7 @@ impl Editor {
     pub fn raise(&mut self, to_top: bool) {
         let Some(Item::Picture(i)) = self.settled() else { return };
         let to = if to_top { self.doc.pictures.len() - 1 } else { 0 };
-        self.change(None, |doc| {
+        self.change(None, |doc, _| {
             let picture = doc.pictures.remove(i);
             doc.pictures.insert(to, picture);
         });
@@ -876,8 +873,8 @@ impl Editor {
         let Some(area) = self.area else { return };
         let Looks { axis, tear, .. } = self.looks;
         match self.tool {
-            Tool::Crop => self.change(None, |doc| doc.crop(area)),
-            Tool::CutOut => self.change(None, |doc| doc.cut_out(axis, area, tear)),
+            Tool::Crop => self.change(None, |doc, _| doc.crop(area)),
+            Tool::CutOut => self.change(None, |doc, _| doc.cut_out(axis, area, tear)),
             _ => return,
         }
         self.set_tool(Tool::Select);
@@ -892,10 +889,9 @@ impl Editor {
             edit(&mut self.doc.marks[w.mark]);
             self.doc.settle(&w.before, &[Item::Mark(w.mark)]);
         } else if let Some(Item::Mark(i)) = self.settled() {
-            self.change(None, |doc| {
-                let before = doc.clone();
+            self.change(None, |doc, before| {
                 edit(&mut doc.marks[i]);
-                doc.settle(&before, &[Item::Mark(i)]);
+                doc.settle(before, &[Item::Mark(i)]);
             });
         }
     }
@@ -924,13 +920,13 @@ impl Editor {
             self.doc = first.before;
             self.redo.clear();
         }
-        self.change(tag, |doc| {
-            let (before, canvas) = (doc.clone(), doc.canvas_without(i));
+        self.change(tag, |doc, before| {
+            let canvas = doc.canvas_without(i);
             let mark = &mut doc.marks[i];
             if mark.size != size {
                 mark.size = size;
                 mark.keep_on(canvas, 0, None);
-                doc.settle(&before, &[Item::Mark(i)]);
+                doc.settle(before, &[Item::Mark(i)]);
             }
         });
     }
@@ -973,11 +969,11 @@ impl Editor {
     }
 
     pub fn set_first_number(&mut self, first: i32) {
-        self.change(Some(Tag::FirstNumber), |doc| doc.first_number = first);
+        self.change(Some(Tag::FirstNumber), |doc, _| doc.first_number = first);
     }
 
     pub fn set_border(&mut self, border: bool) {
-        self.change(None, |doc| doc.border = border);
+        self.change(None, |doc, _| doc.border = border);
     }
 
     /// Draw the marks in another style, also those of the next images. This is
