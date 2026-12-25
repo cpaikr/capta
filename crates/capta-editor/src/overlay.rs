@@ -3,7 +3,7 @@
 
 use capta_core::edit::{Editor, Grip, Item, Pointer, Shape, Tool};
 use capta_core::geom::{Point, Rect};
-use eframe::egui::{self, Color32, CursorIcon, Painter, Pos2, Stroke, StrokeKind, vec2};
+use eframe::egui::{self, Color32, CursorIcon, Painter, Stroke, StrokeKind, vec2};
 use parley::BoundingBox;
 
 use crate::theme::{ACCENT, DIM};
@@ -91,19 +91,10 @@ fn grips(painter: &Painter, grips: &[(Grip, Point)], placed: Placed, picture: bo
 /// What the crop, copy and cut-out tools have chosen.
 fn area(painter: &Painter, editor: &Editor, placed: Placed) {
     let Some(area) = editor.area() else { return };
-    let (canvas, chosen) = (placed.rect(editor.doc().canvas), placed.rect(area));
-    if editor.tool() == Tool::CutOut {
-        painter.rect_filled(chosen, 0.0, DIM);
-    } else {
-        let sides = [
-            egui::Rect::from_min_max(canvas.min, egui::pos2(canvas.max.x, chosen.min.y)),
-            egui::Rect::from_min_max(egui::pos2(canvas.min.x, chosen.max.y), canvas.max),
-            egui::Rect::from_min_max(egui::pos2(canvas.min.x, chosen.min.y), egui::pos2(chosen.min.x, chosen.max.y)),
-            egui::Rect::from_min_max(egui::pos2(chosen.max.x, chosen.min.y), egui::pos2(canvas.max.x, chosen.max.y)),
-        ];
-        for side in sides {
-            painter.rect_filled(side, 0.0, DIM);
-        }
+    let chosen = placed.rect(area);
+    let dim = if editor.tool() == Tool::CutOut { vec![area] } else { editor.doc().canvas.subtract(&area) };
+    for part in dim {
+        painter.rect_filled(placed.rect(part), 0.0, DIM);
     }
     painter.rect_stroke(chosen, 0.0, Stroke::new(1.5, ACCENT), StrokeKind::Outside);
     grips(painter, &editor.area_grips(), placed, true);
@@ -113,10 +104,8 @@ fn area(painter: &Painter, editor: &Editor, placed: Placed) {
 /// starts at `start`. `still` is how long the caret has not moved, in seconds,
 /// or `None` without the keyboard. Returns where the caret is.
 pub fn typing(painter: &Painter, w: &Writing, placed: Placed, start: Point, still: Option<f64>) -> egui::Rect {
-    let start = placed.on_screen(start);
-    #[expect(clippy::cast_possible_truncation, reason = "positions in a balloon")]
     let place = |b: BoundingBox| {
-        let at = |x: f64, y: f64| -> Pos2 { start + vec2(x as f32, y as f32) * placed.scale() };
+        let at = |x: f64, y: f64| placed.exactly((f64::from(start.x) + x, f64::from(start.y) + y));
         egui::Rect::from_min_max(at(b.x0, b.y0), at(b.x1, b.y1))
     };
     for part in w.selection() {
@@ -127,7 +116,7 @@ pub fn typing(painter: &Painter, w: &Writing, placed: Placed, start: Point, stil
         let part = place(part);
         painter.hline(part.x_range(), part.bottom() - 1.0, Stroke::new(1.0, ink));
     }
-    let caret = w.caret().map_or(egui::Rect::from_min_size(start, vec2(1.0, 16.0)), place);
+    let caret = w.caret().map_or(egui::Rect::from_min_size(placed.on_screen(start), vec2(1.0, 16.0)), place);
     if still.is_some_and(|s| s.rem_euclid(1.0) < 0.55) {
         painter.vline(caret.center().x, caret.y_range(), Stroke::new(1.5, ink));
     }

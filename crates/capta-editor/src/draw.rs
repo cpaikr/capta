@@ -464,21 +464,14 @@ fn tear(area: Rect, axis: Axis) -> [BezPath; 2] {
         Axis::Columns => (area.top, area.bottom, [area.left, area.right]),
     };
     [(edges[0], 1), (edges[1], -5)].map(|(edge, inside)| {
-        let mut path = BezPath::new();
         let teeth = (from - TOOTH..=to + TOOTH).step_by(7).enumerate();
-        for (i, along) in teeth {
+        marks::through(teeth.map(|(i, along)| {
             let out = f64::from(edge + inside) + if i % 2 == 0 { 0.5 } else { 3.5 };
-            let at = match axis {
+            match axis {
                 Axis::Rows => kurbo::Point::new(f64::from(along), out),
                 Axis::Columns => kurbo::Point::new(out, f64::from(along)),
-            };
-            if i == 0 {
-                path.move_to(at);
-            } else {
-                path.line_to(at);
             }
-        }
-        path
+        }))
     })
 }
 

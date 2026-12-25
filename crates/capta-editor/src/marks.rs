@@ -6,7 +6,7 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 
 use capta_core::edit::{Line, Style};
 use vello_cpu::RenderContext;
-use vello_cpu::kurbo::{BezPath, Cap, Circle, Join, Point, Rect, RoundedRect, Shape as _, Stroke, Vec2};
+use vello_cpu::kurbo::{BezPath, Cap, Circle, Join, PathEl, Point, Rect, RoundedRect, Shape as _, Stroke, Vec2};
 
 use crate::draw::{INK, Rgba, WHITE, point};
 
@@ -69,10 +69,7 @@ pub fn balloon(ctx: &mut RenderContext, style: Style, body: Rect, line: Option<L
     ctx.set_paint(INK.with_alpha(0.18));
     ctx.fill_blurred_rounded_rect(&(body + Vec2::new(0.0, 2.0)), 6.0, 4.0);
     if let Some(line) = line {
-        let mut path = BezPath::new();
-        path.move_to(point(line.from));
-        path.line_to(point(line.to));
-        stroke(ctx, &path, color, 1.75 * scale, 1.4);
+        stroke(ctx, &through([point(line.from), point(line.to)]), color, 1.75 * scale, 1.4);
     }
     let card = RoundedRect::from_rect(body, 6.0).to_path(0.1);
     fill(ctx, &card, WHITE);
@@ -116,11 +113,8 @@ fn solid_arrow(ctx: &mut RenderContext, from: Point, to: Point, size: f64, color
     let across = Vec2::new(-along.y, along.x);
     let neck = to - along * size * 2.7;
     let (shaft, wing) = (across * size * 0.23, across * size * 1.35);
-    let mut path = BezPath::new();
-    path.move_to(from + shaft);
-    for corner in [neck + shaft, neck + wing, to, neck - wing, neck - shaft, from - shaft] {
-        path.line_to(corner);
-    }
+    let corners = [from + shaft, neck + shaft, neck + wing, to, neck - wing, neck - shaft, from - shaft];
+    let mut path = through(corners);
     path.close_path();
     // The stroke rounds its corners.
     stroke(ctx, &path, color, size * 0.3, 1.75);
@@ -154,30 +148,25 @@ fn around(area: Rect, size: f64) -> BezPath {
     path
 }
 
+/// Straight lines from one point to the next.
+pub fn through(points: impl IntoIterator<Item = Point>) -> BezPath {
+    let element = |(i, p): (usize, Point)| if i == 0 { PathEl::MoveTo(p) } else { PathEl::LineTo(p) };
+    points.into_iter().enumerate().map(element).collect()
+}
+
 /// A little more than one turn, drifting outwards like [`around`].
 fn ring(at: Point, size: f64) -> BezPath {
     const STEPS: u8 = 60;
     let unit = size / 28.0;
-    let mut path = BezPath::new();
-    for step in 0..=STEPS {
+    through((0..=STEPS).map(|step| {
         let way = f64::from(step) / f64::from(STEPS);
         let direction = Vec2::from_angle((way * 1.13 - 0.3) * TAU);
-        let to = at + direction * (11.5 + 2.7 * way * way) * unit;
-        if step == 0 {
-            path.move_to(to);
-        } else {
-            path.line_to(to);
-        }
-    }
-    path
+        at + direction * (11.5 + 2.7 * way * way) * unit
+    }))
 }
 
 fn tick(at: Point, size: f64) -> BezPath {
-    let mut path = BezPath::new();
-    path.move_to(at + Vec2::new(-0.21, 0.02) * size);
-    path.line_to(at + Vec2::new(-0.06, 0.17) * size);
-    path.line_to(at + Vec2::new(0.22, -0.15) * size);
-    path
+    through([(-0.21, 0.02), (-0.06, 0.17), (0.22, -0.15)].map(|(x, y)| at + Vec2::new(x, y) * size))
 }
 
 /// A line with white of width `edge` on both sides, which keeps it apart from
