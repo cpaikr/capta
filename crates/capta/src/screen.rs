@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use capta_core::geom::{Point, Rect};
 use capta_core::highlight::Monitor;
-use capta_core::image::Image;
+use capta_core::image::{Canvas, Image};
 use capta_core::toolbar::Screen;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
@@ -215,12 +215,10 @@ impl Dib {
         }
     }
 
-    pub fn width(&self) -> i32 {
-        self.width
-    }
-
-    pub fn height(&self) -> i32 {
-        self.height
+    /// The pixels, to draw on.
+    pub fn canvas(&mut self) -> Canvas<'_> {
+        let (width, height) = (self.width, self.height);
+        Canvas::new(self.pixels(), width, height).expect("a bitmap holds width * height pixels")
     }
 
     /// The pixels, after waiting for GDI to finish drawing into them.

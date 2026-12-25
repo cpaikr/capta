@@ -129,7 +129,6 @@ impl<'a> Canvas<'a> {
     /// repainting part of a dashed line continues it seamlessly.
     pub fn fill_dashed(&mut self, r: Rect, dash: i32, a: u32, b: u32) {
         let Some(r) = r.intersect(&self.bounds()) else { return };
-        let dash = dash.max(1);
         for y in r.top..r.bottom {
             let row = self.row(r, y);
             for (x, p) in (r.left..).zip(&mut self.px[row]) {
@@ -182,7 +181,6 @@ impl<'a> Canvas<'a> {
 
     /// Draw `source` enlarged `zoom` times with its top-left corner at `at`.
     pub fn magnify(&mut self, source: &Image, at: Point, zoom: i32) {
-        let zoom = zoom.max(1);
         for sy in 0..source.height {
             for sx in 0..source.width {
                 let cell = Rect::at(Point::new(at.x + sx * zoom, at.y + sy * zoom), zoom, zoom);
@@ -205,11 +203,10 @@ impl<'a> Canvas<'a> {
 
     /// A rectangle outline `thickness` pixels wide, drawn inside `r`.
     pub fn outline(&mut self, r: Rect, thickness: i32, color: u32) {
-        let t = thickness.max(1);
-        self.fill(Rect::new(r.left, r.top, r.right, r.top + t), color);
-        self.fill(Rect::new(r.left, r.bottom - t, r.right, r.bottom), color);
-        self.fill(Rect::new(r.left, r.top + t, r.left + t, r.bottom - t), color);
-        self.fill(Rect::new(r.right - t, r.top + t, r.right, r.bottom - t), color);
+        self.fill(Rect::new(r.left, r.top, r.right, r.top + thickness), color);
+        self.fill(Rect::new(r.left, r.bottom - thickness, r.right, r.bottom), color);
+        self.fill(Rect::new(r.left, r.top + thickness, r.left + thickness, r.bottom - thickness), color);
+        self.fill(Rect::new(r.right - thickness, r.top + thickness, r.right, r.bottom - thickness), color);
     }
 
     /// The pixels of row `y` within the horizontal span of `r`, which must

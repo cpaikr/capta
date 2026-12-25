@@ -5,14 +5,13 @@
 //! destroyed, and gone from the screen, before the capture starts.
 
 use capta_core::geom::{Point, Rect};
-use capta_core::image::Canvas;
 use capta_core::marks::{ACCENT, LOUPE_FRAME, scale};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, MA_NOACTIVATE, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONUP,
     WM_MOUSEACTIVATE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
-use windows::core::{Error, PCWSTR, Result, w};
+use windows::core::{PCWSTR, Result, w};
 
 use crate::messages::{WM_APP_COUNTDOWN_CLICKED, post};
 use crate::overlay::{create_font, create_window, draw_text, release_font, show_on_top, update_layered};
@@ -75,19 +74,12 @@ impl Countdown {
     }
 
     fn draw(&mut self, seconds: u64) -> Result<()> {
-        let (w, h) = (self.surface.width(), self.surface.height());
-        {
-            let mut canvas = Canvas::new(self.surface.pixels(), w, h).ok_or_else(Error::empty)?;
-            let all = canvas.bounds();
-            canvas.fill(all, LOUPE_FRAME);
-            canvas.outline(all, (w / 28).max(1), ACCENT);
-        }
+        let mut canvas = self.surface.canvas();
+        let all = canvas.bounds();
+        canvas.fill(all, LOUPE_FRAME);
+        canvas.outline(all, (all.width() / 28).max(1), ACCENT);
         let text: Vec<u16> = seconds.to_string().encode_utf16().collect();
-        draw_text(self.surface.dc, self.font, &text, Rect::new(0, 0, w, h), 0x00FF_FFFF);
-        if let Some(mut canvas) = Canvas::new(self.surface.pixels(), w, h) {
-            // GDI leaves alpha at zero where it drew text.
-            canvas.make_opaque(Rect::new(0, 0, w, h));
-        }
+        draw_text(&mut self.surface, self.font, &text, all, 0x00FF_FFFF);
         update_layered(self.hwnd, self.surface.dc, self.area, None)?;
         self.shown = seconds;
         Ok(())

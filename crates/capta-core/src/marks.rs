@@ -11,7 +11,6 @@ use crate::image::{Canvas, Image};
 /// screen behind the overlay instead of the frozen picture.
 pub const ACCENT: u32 = 0xFFFF_8C00;
 pub const LOUPE_FRAME: u32 = 0xFF20_2020;
-pub const LABEL_BACKGROUND: u32 = 0xFF20_2020;
 pub const CENTER_DARK: u32 = 0xFF00_0000;
 pub const CENTER_LIGHT: u32 = 0xFFFF_FFFF;
 /// The frame of a region being adjusted alternates these, and its handles
@@ -107,18 +106,6 @@ pub struct Loupe {
     /// The cell showing the pixel under the cursor.
     pub center: Rect,
     pub label: Rect,
-}
-
-impl Loupe {
-    #[must_use]
-    pub const fn offset(&self, dx: i32, dy: i32) -> Loupe {
-        Loupe {
-            bounds: self.bounds.offset(dx, dy),
-            magnifier: self.magnifier.offset(dx, dy),
-            center: self.center.offset(dx, dy),
-            label: self.label.offset(dx, dy),
-        }
-    }
 }
 
 impl Marks {

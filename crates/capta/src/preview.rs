@@ -5,8 +5,8 @@
 //! and is destroyed before the next capture starts.
 
 use capta_core::geom::{Point, Rect};
-use capta_core::image::{Canvas, Image};
-use capta_core::marks::{ACCENT, LOUPE_FRAME, scale};
+use capta_core::image::Image;
+use capta_core::marks::{ACCENT, LOUPE_FRAME, TOOLBAR_EDGE, scale};
 use capta_core::preview::Layout;
 use capta_editor::library::shrink;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -14,15 +14,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, MA_NOACTIVATE, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONUP,
     WM_MOUSEACTIVATE, WM_RBUTTONUP, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
-use windows::core::{Error, PCWSTR, Result, w};
+use windows::core::{PCWSTR, Result, w};
 
 use crate::messages::{WM_APP_PREVIEW_CLICKED, post};
 use crate::overlay::{create_font, create_window, draw_text, release_font, show_on_top, update_layered};
 use crate::screen::{self, Dib};
 
 const CLASS: PCWSTR = w!("capta.preview");
-/// The bar's edge, as on the capture toolbar.
-const EDGE: u32 = 0xFF50_5050;
 /// Behind a picture that does not fill its room.
 const ROOM: u32 = 0xFF2E_2E2E;
 /// GDI colours, `0x00BBGGRR`.
@@ -56,7 +54,7 @@ impl Preview {
         let layout = Layout::place(screen::monitor(near).work, dpi, small.width(), small.height());
         let area = layout.bounds;
         let mut surface = Dib::new(area.width(), area.height())?;
-        draw(&mut surface, &layout, dpi, small)?;
+        draw(&mut surface, &layout, dpi, small);
         let style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
         let hwnd = create_window(CLASS, Some(preview_proc), w!("capta preview"), style, area)?;
         // SAFETY: our own window.
@@ -78,31 +76,24 @@ impl Preview {
     }
 }
 
-fn draw(surface: &mut Dib, layout: &Layout, dpi: u32, small: &Image) -> Result<()> {
-    let (w, h) = (surface.width(), surface.height());
+fn draw(surface: &mut Dib, layout: &Layout, dpi: u32, small: &Image) {
     let picture = shrink(small, layout.picture.width().max(layout.picture.height()));
-    {
-        let mut canvas = Canvas::new(surface.pixels(), w, h).ok_or_else(Error::empty)?;
-        let all = canvas.bounds();
-        canvas.fill(all, LOUPE_FRAME);
-        canvas.fill(Rect::new(0, 0, w, layout.caption.top), ROOM);
-        canvas.draw(&picture, layout.picture.top_left());
-        canvas.outline(all, scale(1, dpi), EDGE);
-        // An orange line under the picture ties it to the caption that says
-        // what a click does.
-        canvas.fill(Rect::new(0, layout.caption.top, w, layout.caption.top + scale(1, dpi)), ACCENT);
-    }
+    let mut canvas = surface.canvas();
+    let all = canvas.bounds();
+    canvas.fill(all, LOUPE_FRAME);
+    canvas.fill(Rect::new(0, 0, all.right, layout.caption.top), ROOM);
+    canvas.draw(&picture, layout.picture.top_left());
+    canvas.outline(all, scale(1, dpi), TOOLBAR_EDGE);
+    // An orange line under the picture ties it to the caption that says
+    // what a click does.
+    canvas.fill(Rect::new(0, layout.caption.top, all.right, layout.caption.top + scale(1, dpi)), ACCENT);
     let font = create_font(scale(12, dpi));
-    let write = |text: &str, area, color| {
-        draw_text(surface.dc, font, &text.encode_utf16().collect::<Vec<_>>(), area, color);
+    let mut write = |text: &str, area, color| {
+        draw_text(surface, font, &text.encode_utf16().collect::<Vec<_>>(), area, color);
     };
     write("Copied. Click to edit", layout.caption, TEXT);
     write("\u{d7}", layout.close, QUIET);
     release_font(surface.dc, font);
-    // GDI leaves alpha at zero where it drew text.
-    let mut canvas = Canvas::new(surface.pixels(), w, h).ok_or_else(Error::empty)?;
-    canvas.make_opaque(Rect::new(0, 0, w, h));
-    Ok(())
 }
 
 impl Drop for Preview {
