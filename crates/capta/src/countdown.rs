@@ -6,7 +6,7 @@
 
 use capta_core::geom::{Point, Rect};
 use capta_core::image::Canvas;
-use capta_core::marks::{ACCENT, LOUPE_FRAME};
+use capta_core::marks::{ACCENT, LOUPE_FRAME, scale};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -29,8 +29,9 @@ const MARGIN: i32 = 16;
 
 unsafe extern "system" fn countdown_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
-        #[expect(clippy::cast_possible_wrap, reason = "small constant")]
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        // Where hovering activates windows (a mouse setting), Windows asks
+        // this and overlooks WS_EX_NOACTIVATE.
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE.cast_signed() as isize),
         WM_LBUTTONUP => {
             post(WM_APP_COUNTDOWN_CLICKED, WPARAM(0), LPARAM(0));
             LRESULT(0)
@@ -73,10 +74,9 @@ impl Countdown {
     /// at `near`.
     pub fn show(near: Point, seconds: u64) -> Result<Countdown> {
         let (_, dpi) = screen::monitor_at(near);
-        let scale = |px: i32| (px * i32::try_from(dpi).unwrap_or(96) + 48) / 96;
         let work = screen::monitor(near).work;
-        let side = scale(SIDE);
-        let area = Rect::at(Point::new(work.right - scale(MARGIN) - side, work.top + scale(MARGIN)), side, side);
+        let (side, margin) = (scale(SIDE, dpi), scale(MARGIN, dpi));
+        let area = Rect::at(Point::new(work.right - margin - side, work.top + margin), side, side);
         let surface = Dib::new(side, side)?;
         // SAFETY: a window of our own class; destroyed in Drop, or below if
         // drawing it fails.

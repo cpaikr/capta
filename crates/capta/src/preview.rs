@@ -34,8 +34,7 @@ const QUIET: u32 = 0x00B8_B8B8;
 
 unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
-        #[expect(clippy::cast_possible_wrap, reason = "small constant")]
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE.cast_signed() as isize),
         WM_LBUTTONUP | WM_RBUTTONUP => {
             let right = WPARAM((msg == WM_RBUTTONUP).into());
             post(WM_APP_PREVIEW_CLICKED, right, LPARAM(0));
