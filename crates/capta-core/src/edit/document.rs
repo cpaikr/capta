@@ -175,12 +175,6 @@ pub struct Document {
 }
 
 impl Picture {
-    /// Move and scale the picture so its visible part fills `to`.
-    #[must_use]
-    pub fn fitted(&self, to: Rect) -> Picture {
-        Picture { place: mapped(self.place, self.clip, to), clip: to, ..*self }
-    }
-
     /// Give up what lies outside `area` for good. `None` if nothing visible
     /// is left.
     fn cut_to(&self, area: Rect) -> Option<Picture> {
@@ -584,8 +578,9 @@ impl Document {
     /// on it goes with it, so a black-out stays over what it hides.
     pub(super) fn fit_picture(&mut self, index: usize, to: Rect) {
         let before = self.clone();
-        let from = self.pictures[index].clip;
-        self.pictures[index] = self.pictures[index].fitted(to);
+        let picture = &mut self.pictures[index];
+        let from = picture.clip;
+        (picture.place, picture.clip) = (mapped(picture.place, from, to), to);
         self.marks.clear();
         let mut origins = Vec::with_capacity(before.marks.len());
         for (origin, mark) in before.marks.iter().enumerate() {

@@ -65,14 +65,6 @@ pub enum Event {
     DisplayChanged,
 }
 
-impl Event {
-    /// Whether the person did something, which keeps the capture from ending
-    /// for want of input.
-    fn is_input(&self) -> bool {
-        matches!(self, Event::Moved(_) | Event::LeftDown(_) | Event::LeftUp(_) | Event::Wheel(_) | Event::Key(_))
-    }
-}
-
 /// A lookup the app should start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LookUp {
@@ -285,7 +277,7 @@ impl Session {
         if now >= CAPTURE_LIMIT || now.saturating_sub(self.last_input) >= IDLE_LIMIT {
             return Step::End(End::TimedOut);
         }
-        if event.is_input() {
+        if matches!(event, Event::Moved(_) | Event::LeftDown(_) | Event::LeftUp(_) | Event::Wheel(_) | Event::Key(_)) {
             self.last_input = now;
         }
         let step = match event {
@@ -344,7 +336,7 @@ impl Session {
         // before an edited size moves it.
         let control = self.toolbar(region).control_at(self.cursor);
         let field = control.and_then(Control::field);
-        let on_toolbar = self.toolbar(region).contains(self.cursor);
+        let on_toolbar = self.toolbar(region).bounds.contains(self.cursor);
         let (region, entry) = match entry {
             Some(e) if field != Some(e.field) => (self.apply(region, e), None),
             kept => (region, kept),

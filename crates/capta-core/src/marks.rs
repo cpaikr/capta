@@ -61,11 +61,6 @@ impl Style {
         let s = |px: i32| scale(px, dpi);
         Style { frame: s(1), crosshair: 1, zoom: s(8), gap: s(20), padding: s(4), handle: s(8), grip: s(6), dash: s(4) }
     }
-
-    /// Side length of the magnified square, without its frame.
-    pub fn magnifier_side(&self) -> i32 {
-        (2 * MAGNIFIER_REACH + 1) * self.zoom
-    }
 }
 
 /// The desktop pixels the magnifier enlarges, centred on the cursor.
@@ -122,7 +117,7 @@ impl Marks {
     pub fn layout(view: &View, monitor: Rect, style: &Style, label_size: (i32, i32)) -> Marks {
         let handles = view.selection.zip(view.toolbar).map(|(s, t)| handles(s, &Style::for_dpi(t.layout.dpi)));
         let bare = Marks { selection: view.selection, handles, toolbar: view.toolbar, crosshair: None, loupe: None };
-        if view.toolbar.is_some_and(|t| t.layout.contains(view.cursor)) {
+        if view.toolbar.is_some_and(|t| t.layout.bounds.contains(view.cursor)) {
             return bare;
         }
         let c = view.cursor;
@@ -130,7 +125,7 @@ impl Marks {
             Rect::new(monitor.left, c.y, monitor.right, c.y + style.crosshair),
             Rect::new(c.x, monitor.top, c.x + style.crosshair, monitor.bottom),
         ];
-        let side = style.magnifier_side();
+        let side = (2 * MAGNIFIER_REACH + 1) * style.zoom;
         let label_h = label_size.1 + 2 * style.padding;
         let width = (side + 2 * style.frame).max(label_size.0 + 2 * style.padding);
         let height = side + 2 * style.frame + label_h;

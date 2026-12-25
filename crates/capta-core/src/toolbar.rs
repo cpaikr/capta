@@ -136,10 +136,6 @@ impl Layout {
         self.controls[control as usize]
     }
 
-    pub fn contains(&self, p: Point) -> bool {
-        self.bounds.contains(p)
-    }
-
     /// The control under `p`, if any. The bar between controls is part of
     /// the toolbar but does nothing.
     pub fn control_at(&self, p: Point) -> Option<Control> {
@@ -327,10 +323,8 @@ mod tests {
             assert_eq!(t.control_at(r.top_left()), Some(c));
             assert_eq!(t.control_at(Point::new(r.right - 1, r.bottom - 1)), Some(c));
         }
-        assert!(t.contains(t.bounds.top_left()));
         assert_eq!(t.control_at(t.bounds.top_left()), None, "the bar itself");
         assert_eq!(t.control_at(t.times.top_left()), None, "the ×");
-        assert!(!t.contains(Point::new(t.bounds.right, t.bounds.top)));
     }
 
     fn typed(start: i32, keys: &str) -> Entry {
