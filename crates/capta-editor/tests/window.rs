@@ -417,6 +417,21 @@ fn a_click_elsewhere_keeps_the_syllable_and_a_double_click_types_again() {
 }
 
 #[test]
+fn a_text_that_is_clicked_and_at_once_dragged_is_not_opened() {
+    let mut t = Test::pasted("quick-drag");
+    t.key(Key::T);
+    t.click(-100.0, 0.0);
+    t.send(Event::Text("a text".into()));
+    t.key(Key::Escape);
+    t.key(Key::V);
+    t.click(-80.0, 18.0);
+    t.drag((-80.0, 18.0), (20.0, 60.0));
+    // It goes to the text box, and not to its text.
+    t.key(Key::Delete);
+    assert!(t.close()[0].doc.marks.is_empty());
+}
+
+#[test]
 fn copy_while_typing_takes_the_text_and_not_the_image() {
     let mut t = Test::pasted("text");
     t.key(Key::T);

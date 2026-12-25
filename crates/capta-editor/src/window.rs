@@ -872,7 +872,9 @@ impl Window {
             let point = self.pointer_at(at, held.shift);
             if released {
                 self.editor.release(point);
-                self.double_click(point);
+                if self.clicks.at.distance(at) < DOUBLE.1 {
+                    self.double_click(point);
+                }
                 ctx.request_repaint();
             } else if down {
                 self.editor.moved(point);
