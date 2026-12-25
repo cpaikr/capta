@@ -685,7 +685,7 @@ impl Document {
             Shape::Highlight { area: a } | Shape::Redact { area: a, .. } | Shape::Tear { area: a, .. } => {
                 a.intersect(&area).map(|inside| *a = inside).is_some()
             }
-            _ => m.bounds().intersect(&area).is_some(),
+            _ => m.extent(before.style).is_some_and(|shown| shown.intersect(&area).is_some()),
         });
         self.keep_hidden(&before, origins, &moves);
         self.note_crop(&before);
@@ -1142,7 +1142,9 @@ mod tests {
     #[test]
     fn cropping_drops_what_is_outside_for_good() {
         let mut d = one();
-        d.marks = vec![redact(Rect::new(0, 200, 400, 260)), sticker(50, 280, Label::Number)];
+        // The second sticker is near enough for its shadow, but does not show.
+        let stickers = [sticker(50, 280, Label::Number), sticker(320, 100, Label::Number)];
+        d.marks = [&[redact(Rect::new(0, 200, 400, 260))], &stickers[..]].concat();
         d.crop(Rect::new(-50, -50, 300, 230));
         assert_eq!(d.canvas, Rect::new(0, 0, 300, 230));
         assert_eq!(d.pictures[0].clip, d.canvas);
