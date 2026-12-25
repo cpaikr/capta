@@ -115,7 +115,11 @@ $window.Runspace = $space
 Until 'the window to capture' { $target.at }
 $at = $target.at
 $x, $y = ($at.X + 100), ($at.Y + 50)
-$button = "copied 200 x 100 at $($at.X), $($at.Y) "
+# What the log says about a copy.
+function Copy-Of([int]$left, [int]$top, [int]$width, [int]$height) {
+  "copied Rect { left: $left, top: $top, right: $($left + $width), bottom: $($top + $height) } "
+}
+$button = Copy-Of $at.X $at.Y 200 100
 
 # After every way out of a capture, clicks reach the programs again.
 function Free {
@@ -163,7 +167,7 @@ try {
   Finish 'Enter, with the preview still there' { Keys '{ENTER}' } $button
   Preview
   Start-Capture
-  Finish 'a drag' { [Win]::Drag(150, 120, 349, 269) } 'copied 200 x 150 at 150, 120 '
+  Finish 'a drag' { [Win]::Drag(150, 120, 349, 269) } (Copy-Of 150 120 200 150)
   Start-Capture
   Finish 'Esc' { Keys '{ESC}' } 'capture ended: Cancelled'
   Start-Capture
@@ -189,12 +193,12 @@ try {
   Settings "capture = `"live`"`nadjust_region = true"
   Start-Capture
   [Win]::Drag(150, 120, 349, 269)
-  Finish 'a typed size, live' { Keys '{TAB}300{TAB}210{ENTER}{ENTER}' } 'copied 300 x 210 at 150, 120 '
+  Finish 'a typed size, live' { Keys '{TAB}300{TAB}210{ENTER}{ENTER}' } (Copy-Of 150 120 300 210)
   Picture '1-tray'
 
   Menu
   Picture '2-menu'
-  Finish 'the last region again, from the menu' { Keys 'r' } 'copied 300 x 210 at 150, 120 '
+  Finish 'the last region again, from the menu' { Keys 'r' } (Copy-Of 150 120 300 210)
   Preview
 
   Write-Host '--  the preview opens the editor'
@@ -226,7 +230,7 @@ try {
   Start-Capture
   [Win]::Drag(200, 300, 599, 499)
   Finish 'the pencil, while the editor is open' { [Win]::Click(400 - 131 + 50, 500 + 28) } `
-    'copied 400 x 200 at 200, 300 ' -Covered
+    (Copy-Of 200 300 400 200) -Covered
   Until 'the editor is in front again' { [Win]::InFront() -eq $editor.Id }
   Start-Sleep 2
   Picture '4-other'

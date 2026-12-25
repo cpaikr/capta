@@ -46,9 +46,6 @@ use crate::screen::{self, Pointer};
 use crate::tray::{self, Command, Tray};
 use crate::{clipboard, editor, files, log, watchdog, window};
 
-pub const HOTKEY_TEXT: &str = "Ctrl+Alt+F12";
-pub const REPEAT_HOTKEY_TEXT: &str = "Ctrl+Alt+F11";
-pub const EDITOR_HOTKEY_TEXT: &str = "Ctrl+Alt+F10";
 /// Checks the time limit and keeps the watchdog fed while the mouse is still.
 const TICK_MS: u32 = 50;
 /// Lets the tray menu fade before a capture chosen from it freezes the screen.
@@ -95,13 +92,9 @@ pub fn run() -> Result<(), Error> {
 
 unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_APP_TRAY {
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "the low word holds the mouse message"
-        )]
-        let event = (lparam.0 as usize & 0xFFFF) as u32;
-        if event == WM_LBUTTONUP || event == WM_RBUTTONUP {
+        // The low word holds the mouse message.
+        let event = lparam.0.cast_unsigned() & 0xFFFF;
+        if event == WM_LBUTTONUP as usize || event == WM_RBUTTONUP as usize {
             open_menu(hwnd);
         }
         return LRESULT(0);
@@ -153,13 +146,11 @@ struct App {
     hwnd: HWND,
     tray: Tray,
     overlay_window: OverlayWindow,
-    taskbar_created: u32,
     detection: Detection,
     /// Captures begun so far; numbers each one, so a late answer from the
     /// detection thread is never applied to the next capture.
     captures: u64,
     capture: Option<Capture>,
-    /// A delayed capture counting down.
     delay: Option<Delay>,
     menu_open: bool,
     /// When the tray menu last closed; it takes a moment to fade.
@@ -169,7 +160,6 @@ struct App {
     /// The last area taken, for repeating it. Kept in memory only.
     last_region: Option<Rect>,
     saver: Saver,
-    /// The last capture that was copied.
     last: Option<Last>,
     /// What to show in the editor once the capture in progress has ended.
     edit_next: Option<Open>,
@@ -183,15 +173,13 @@ impl App {
         let tray = Tray::new(hwnd)?;
         tray.add()?;
         // SAFETY: registering a message name has no preconditions.
-        let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
-        TASKBAR_CREATED.store(taskbar_created, Ordering::Relaxed);
+        TASKBAR_CREATED.store(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }, Ordering::Relaxed);
         let library = files::library_dir().map_err(|e| Error::new(E_FAIL, e.to_string()))?;
         let saver = Saver::start(library).map_err(|e| Error::new(E_FAIL, e.to_string()))?;
         let app = App {
             hwnd,
             tray,
             overlay_window,
-            taskbar_created,
             detection,
             captures: 0,
             capture: None,
@@ -211,9 +199,9 @@ impl App {
         let modifiers = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
         let mut taken = Vec::new();
         let hotkeys = [
-            (HOTKEY_CAPTURE, VK_F12, HOTKEY_TEXT),
-            (HOTKEY_REPEAT, VK_F11, REPEAT_HOTKEY_TEXT),
-            (HOTKEY_EDITOR, VK_F10, EDITOR_HOTKEY_TEXT),
+            (HOTKEY_CAPTURE, VK_F12, "Ctrl+Alt+F12"),
+            (HOTKEY_REPEAT, VK_F11, "Ctrl+Alt+F11"),
+            (HOTKEY_EDITOR, VK_F10, "Ctrl+Alt+F10"),
         ];
         for (id, key, text) in hotkeys {
             // SAFETY: registers a hotkey for our own window; Windows removes it
@@ -263,7 +251,7 @@ impl App {
                     self.feed(event);
                 }
             }
-            WM_TIMER if wparam.0 == TIMER_CAPTURE => self.tick(),
+            WM_TIMER if wparam.0 == TIMER_CAPTURE => self.feed(Event::Tick),
             // One-shot: dropping the timer stops it.
             WM_TIMER if wparam.0 == TIMER_AFTER_MENU => match self.after_menu.take().map(|(command, _)| command) {
                 Some(Command::Capture) => self.start_capture(),
@@ -288,7 +276,7 @@ impl App {
                 // Windows ends the process once this returns.
                 self.saver.finish();
             }
-            m if m == self.taskbar_created => {
+            m if m == TASKBAR_CREATED.load(Ordering::Relaxed) => {
                 if let Err(e) = self.tray.add() {
                     log::error(format_args!("could not add the tray icon again: {e}"));
                 }
@@ -364,10 +352,9 @@ impl App {
         let cursor = screen::cursor_pos();
         let desktop = screen::virtual_desktop();
         let pointer = if settings.include_cursor { Pointer::take() } else { None };
-        // Copying every monitor took 90-270 ms on a busy PC, so frozen mode
-        // copies on a helper thread, from now, while the overlay appears, and
-        // shows the picture once it is there (see `freeze`). That needs the
-        // overlay kept out of screen copies; without that, copy first.
+        // Copying every monitor is slow (see ARCHITECTURE.md), so frozen mode does
+        // it on a helper thread while the overlay appears. That needs the overlay
+        // kept out of screen copies; without that, copy first.
         let excluded = self.overlay_window.excluded_from_capture;
         let mut frozen = None;
         let mut freezing = None;
@@ -411,12 +398,8 @@ impl App {
             log::warn("the overlay cannot be kept out of screen copies; the live magnifier shows black");
         }
         log::info(format_args!(
-            "capture started: {:?}, desktop {} x {} at {}, {}; hook ready at {hooked_ms:.1} ms, overlay shown at {:.1} ms",
+            "capture started: {:?}, desktop {desktop:?}; hook ready at {hooked_ms:.1} ms, overlay shown at {:.1} ms",
             settings.capture,
-            desktop.width(),
-            desktop.height(),
-            desktop.left,
-            desktop.top,
             ms_since(started)
         ));
         self.detection.warm_up();
@@ -434,10 +417,6 @@ impl App {
             capture.freeze(&freezing)?;
         }
         Ok(capture)
-    }
-
-    fn tick(&mut self) {
-        self.feed(Event::Tick);
     }
 
     fn feed(&mut self, event: Event) {
@@ -582,12 +561,9 @@ impl App {
         }
     }
 
-    /// Count down `length`, then start a capture. Any countdown already
-    /// running starts again.
+    /// Count down `length`, then start a capture.
     fn start_delay(&mut self, length: Duration) {
-        self.delay = None;
-        let Some(seconds) = capture::seconds_left(length, Duration::ZERO) else { return self.start_capture() };
-        match Countdown::show(screen::cursor_pos(), seconds) {
+        match Countdown::show(screen::cursor_pos(), length.as_secs()) {
             Ok(window) => {
                 let timer = Timer::start(self.hwnd, TIMER_COUNTDOWN, COUNTDOWN_TICK_MS);
                 self.delay = Some(Delay { window, _timer: timer, started: Instant::now(), length });
@@ -723,14 +699,7 @@ impl App {
         let mut after = After { edit, near, preview: Duration::ZERO, sequence: 0 };
         let copied = clipboard::copy_image(self.hwnd, &image, None);
         if copied.is_ok() {
-            log::info(format_args!(
-                "copied {} x {} at {}, {} to the clipboard in {:.1} ms",
-                area.width(),
-                area.height(),
-                area.left,
-                area.top,
-                ms_since(started)
-            ));
+            log::info(format_args!("copied {area:?} to the clipboard in {:.1} ms", ms_since(started)));
             let sequence = clipboard::sequence();
             self.last = Some(Last { sequence, id: None, edit });
             after = After { preview: leftovers.settings.preview, sequence, ..after };
@@ -748,9 +717,7 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
-        if self.capture.is_some() {
-            self.finish(End::Cancelled);
-        }
+        self.finish(End::Cancelled);
     }
 }
 
