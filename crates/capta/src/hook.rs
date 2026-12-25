@@ -33,12 +33,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_NUMPAD0, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
-    PostQuitMessage, PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP,
-    XBUTTON1,
+    CallNextHookEx, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
+    PostQuitMessage, PostThreadMessageW, SetTimer, SetWindowsHookExW, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1,
 };
+use windows::core::Owned;
 
 use crate::messages::{WM_APP_BUTTON, WM_APP_HOOK_DRAIN, WM_APP_KEY, WM_APP_MOVE, WM_APP_WHEEL, post};
 
@@ -318,16 +318,11 @@ fn run_hook_thread(tx: &mpsc::Sender<Result<u32, String>>, gave_up: &AtomicBool)
         // Make sure this thread has a message queue before handing out its id.
         let _ = PeekMessageW(&raw mut msg, None, 0, 0, PM_NOREMOVE);
         let module = GetModuleHandleW(None).ok().map(Into::into);
-        let hooks =
-            SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0).and_then(|mouse| {
-                match SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0) {
-                    Ok(keyboard) => Ok([mouse, keyboard]),
-                    Err(e) => {
-                        let _ = UnhookWindowsHookEx(mouse);
-                        Err(e)
-                    }
-                }
-            });
+        let hooks = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0).and_then(|mouse| {
+            let mouse = Owned::new(mouse);
+            let keyboard = Owned::new(SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0)?);
+            Ok([mouse, keyboard])
+        });
         match hooks {
             Ok(hooks) => {
                 // Keys already down belong to the app that saw them go down.
@@ -357,7 +352,7 @@ fn run_hook_thread(tx: &mpsc::Sender<Result<u32, String>>, gave_up: &AtomicBool)
                         }
                     }
                 }
-                unhook(hooks);
+                drop(hooks);
                 if DRAINING.get() {
                     OWED_KEYS.store(0, Ordering::Release);
                 }
@@ -365,17 +360,6 @@ fn run_hook_thread(tx: &mpsc::Sender<Result<u32, String>>, gave_up: &AtomicBool)
             Err(e) => {
                 let _ = tx.send(Err(format!("SetWindowsHookExW failed: {e}")));
             }
-        }
-    }
-}
-
-/// Remove both hooks. Kept apart so every path out of the hook thread does
-/// the same.
-fn unhook(hooks: [HHOOK; 2]) {
-    for hook in hooks {
-        // SAFETY: hooks this thread installed and has not removed yet.
-        unsafe {
-            let _ = UnhookWindowsHookEx(hook);
         }
     }
 }
