@@ -64,7 +64,7 @@ impl Writing {
     }
 
     /// Keep the syllable being composed as it is. Do this before anything
-    /// that moves the caret or leaves the balloon, or the syllable is lost.
+    /// that moves the caret, or the syllable is lost.
     pub fn settle(&mut self, fonts: &mut Fonts) {
         if self.editor.is_composing() {
             self.drive(fonts, |d| d.finish_compose());

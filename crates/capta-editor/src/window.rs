@@ -23,7 +23,7 @@ use crate::storage::{Done, Job, Storage, Write};
 use crate::strip::{self, Strip};
 use crate::text::to_f32;
 use crate::theme;
-use crate::view::{MARGIN, Placed, Tiles, View};
+use crate::view::{MARGIN, Tiles, View};
 use crate::writing::{Reply, Writing};
 
 /// How near to a line or grip a press counts, in points.
@@ -63,7 +63,6 @@ pub fn run(start: Start) -> Result<(), String> {
     }
     let options = eframe::NativeOptions {
         viewport,
-        persist_window: false,
         // The window does copy, cut and paste itself: see `Host`.
         clipboard_shortcuts: false,
         ..Default::default()
@@ -126,7 +125,6 @@ pub struct Window {
     editor: Editor,
     view: View,
     tiles: Tiles,
-    placed: Placed,
     /// The text being typed. The editor knows which balloon it is in.
     writing: Option<Writing>,
     /// The pointer is selecting text.
@@ -175,7 +173,6 @@ impl Window {
         let broken = library.as_ref().err().cloned();
         let mut host = start.host;
         host.connect(Arc::new(wake.clone()));
-        let view = View::default();
         let editor = Editor::new(Document::new(), memory.looks);
         let mut window = Window {
             host,
@@ -186,8 +183,7 @@ impl Window {
             seen: (editor.doc().clone(), 0.0),
             kept: editor.doc().clone(),
             editor,
-            placed: view.placed(),
-            view,
+            view: View::default(),
             tiles: Tiles::default(),
             writing: None,
             selecting: false,
@@ -367,13 +363,11 @@ impl Window {
 
     /// Show another document. The one before must have been kept.
     fn show(&mut self, doc: Document, place: Place, next: u32) {
-        self.writing = None;
         self.session += 1;
         self.editor = Editor::new(doc, *self.editor.looks());
         // As the editor has it: an image without marks takes on the style that
         // is set, which is no edit.
         self.kept.clone_from(self.editor.doc());
-        self.seen.0.clone_from(self.editor.doc());
         self.tiles.clear();
         self.view.fit();
         (self.place, self.next) = (place, next);
@@ -518,7 +512,7 @@ impl Window {
         }
     }
 
-    fn save(&mut self, ctx: &Context) {
+    fn save(&mut self) {
         self.end_writing();
         let doc = self.editor.doc();
         if let Some(image) = self.painter.flatten(doc, doc.canvas) {
@@ -526,21 +520,15 @@ impl Window {
             self.saving = Some(image);
             self.host.choose_target();
         }
-        ctx.request_repaint();
     }
 
     fn save_to(&mut self, ctx: &Context, target: Result<Option<PathBuf>, String>) {
-        let Some(image) = self.saving.take() else { return };
-        let saved = target.and_then(|path| {
-            let Some(path) = path else { return Ok(None) };
-            files::write(&path, &image).map(|()| Some(path))
-        });
-        match saved {
-            Ok(Some(path)) => {
+        let (Some(image), Some(target)) = (self.saving.take(), target.transpose()) else { return };
+        match target.and_then(|path| files::write(&path, &image).map(|()| path)) {
+            Ok(path) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 self.tell(ctx, format!("Saved as {name}."), false);
             }
-            Ok(None) => {}
             Err(text) => self.tell(ctx, text, true),
         }
     }
@@ -582,7 +570,7 @@ impl Window {
             // The rest needs an image.
             _ if empty => {}
             Act::Tool(tool) => self.editor.set_tool(tool),
-            Act::Save => self.save(ctx),
+            Act::Save => self.save(),
             Act::Copy => self.copy(ctx),
             Act::Delete => self.editor.delete(),
             Act::Duplicate => self.editor.duplicate(),
@@ -627,26 +615,22 @@ impl Window {
     fn type_text(&mut self, ctx: &Context, event: &Event) -> bool {
         let Some(writing) = &mut self.writing else { return false };
         let fonts = &mut self.painter.fonts;
-        match writing.event(fonts, event) {
+        let reply = writing.event(fonts, event);
+        if reply == Reply::Paste
+            && let Some(text) = self.host.paste_text()
+        {
+            writing.insert(fonts, &text);
+        }
+        self.editor.write(writing.text());
+        match reply {
             // Letters without Ctrl must not choose tools now.
             Reply::Ignored => return matches!(event, Event::Key { modifiers, .. } if !modifiers.command),
-            Reply::Done => {}
             Reply::Copy(text) => {
                 let copied = self.host.copy_text(&text);
                 self.told(ctx, copied);
             }
-            Reply::Paste => {
-                if let Some(text) = self.host.paste_text() {
-                    writing.insert(fonts, &text);
-                }
-            }
-            Reply::Leave => {
-                self.end_writing();
-                return true;
-            }
-        }
-        if let Some(writing) = &self.writing {
-            self.editor.write(writing.text());
+            Reply::Leave => self.end_writing(),
+            Reply::Done | Reply::Paste => {}
         }
         self.typed = ctx.input(|i| i.time);
         true
@@ -701,18 +685,13 @@ impl Window {
     fn settle_writing(&mut self, ctx: &Context) {
         if let Some(writing) = &mut self.writing {
             writing.settle(&mut self.painter.fonts);
-            self.editor.write(writing.text());
             ctx.memory_mut(egui::Memory::interrupt_ime);
         }
     }
 
     /// Leave the balloon, keeping its text.
     fn end_writing(&mut self) {
-        if let Some(mut writing) = self.writing.take() {
-            writing.settle(&mut self.painter.fonts);
-            self.editor.write(writing.text());
-            self.editor.stop_writing();
-        }
+        self.editor.stop_writing();
         self.settle_sizes();
     }
 
@@ -738,7 +717,7 @@ impl Window {
     /// The point of the balloon's text at `at` on screen.
     fn in_text(&self, at: Pos2) -> Option<(f32, f32)> {
         let area = self.editor.doc().marks.get(self.writing.as_ref()?.mark)?.area()?;
-        let p = self.placed.exact(at);
+        let p = self.view.placed().exact(at);
         Some((p.x - to_f32(area.left + PADDING), p.y - to_f32(area.top + PADDING)))
     }
 
@@ -771,13 +750,13 @@ impl Window {
         self.find(ui, room);
 
         let painter = ui.painter_at(rect);
-        let shown = self.placed.rect(self.editor.doc().canvas);
+        let shown = self.view.placed().rect(self.editor.doc().canvas);
         painter.rect_stroke(shown, 0.0, egui::Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Outside);
         self.tiles.update(self.editor.doc());
-        self.tiles.paint(&painter, &mut self.painter, self.placed);
+        self.tiles.paint(&painter, &mut self.painter, self.view.placed());
         let over = pointer_on(ui, &response);
         let hover = over.filter(|_| !self.panning).map(|at| self.pointer_at(at, false));
-        overlay::paint(&painter, &self.editor, self.placed, hover);
+        overlay::paint(&painter, &self.editor, self.view.placed(), hover);
         self.typing(ui, &response, &painter);
         if over.is_some() || self.editor.is_dragging() {
             let inside = hover.filter(|_| self.writing.is_some()).is_some_and(|p| self.over_text(p.at));
@@ -806,11 +785,11 @@ impl Window {
     /// drag.
     fn find(&mut self, ui: &Ui, room: egui::Rect) {
         let canvas = self.editor.doc().canvas;
-        self.placed = self.view.place(canvas, room, ui.ctx().pixels_per_point(), self.editor.is_dragging());
+        self.view.place(canvas, room, ui.ctx().pixels_per_point(), self.editor.is_dragging());
     }
 
     fn pointer_at(&self, at: Pos2, shift: bool) -> Pointer {
-        Pointer { at: self.placed.in_image(at), reach: self.placed.reach(REACH), shift }
+        Pointer { at: self.view.placed().in_image(at), reach: self.view.placed().reach(REACH), shift }
     }
 
     fn over_text(&self, at: Point) -> bool {
@@ -938,11 +917,11 @@ impl Window {
         });
         let start = Point::new(area.left + PADDING, area.top + PADDING);
         let still = ctx.input(|i| i.focused.then_some(i.time - self.typed));
-        let caret = overlay::typing(painter, writing, self.placed, start, still);
+        let caret = overlay::typing(painter, writing, self.view.placed(), start, still);
         ctx.request_repaint_after_secs(0.25);
         let ime = egui::output::IMEOutput {
             purpose: egui::IMEPurpose::Normal,
-            rect: self.placed.rect(area),
+            rect: self.view.placed().rect(area),
             cursor_rect: caret,
             should_interrupt_composition: false,
         };
@@ -1024,10 +1003,6 @@ impl eframe::App for Window {
 
     fn on_exit(&mut self) {
         self.close();
-    }
-
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        theme::STAGE.to_normalized_gamma_f32()
     }
 }
 
