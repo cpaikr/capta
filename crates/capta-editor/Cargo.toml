@@ -11,7 +11,7 @@ capta-core.workspace = true
 # Without arboard's clipboard: capta reads and writes the Windows clipboard
 # itself, because Excel puts text and an image on it at once and egui would
 # then paste only the text.
-eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "default_fonts", "wgpu_no_default_features"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 # With SQLite built in, so nothing has to be installed.
 rusqlite = { version = "0.44", features = ["bundled"] }
@@ -20,6 +20,15 @@ serde_json.workspace = true
 # Both at the versions egui already uses.
 parley = "0.13"
 vello_cpu = { version = "0.4", default-features = false, features = ["std", "text", "u8_pipeline"] }
+
+# What the editor draws with. Direct3D 12 comes with Windows and also works
+# without a graphics driver, as in a remote desktop session, where OpenGL is too
+# old for egui.
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["dx12"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["metal"] }
 
 [dev-dependencies]
 egui_kittest = "0.38.1"

@@ -1009,7 +1009,7 @@ impl eframe::App for Window {
         self.frame(ui);
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self) {
         self.close();
     }
 
