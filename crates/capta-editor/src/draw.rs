@@ -758,13 +758,14 @@ mod tests {
     }
 
     #[test]
-    fn enlarging_a_picture_shows_nothing_beside_its_black_out() {
-        // The black-out ends exactly where the red does.
-        let secret = Rect::new(20, 10, 60, 30);
-        let color = |i: i32| if secret.contains(Point::new(i % 100, i / 100)) { 0xFFFF_0000 } else { 0xFFFF_FFFF };
-        let image = Image::from_pixels(100, 80, (0..100 * 80).map(color).collect()).expect("sizes match");
-        let mut painter = painter(&image);
-        for to in [37, 61, 133, 250, 600, 1400] {
+    fn a_picture_of_another_size_shows_nothing_beside_its_black_out() {
+        let sizes = [37, 61, 133, 250, 600, 1400].map(|to| (Rect::new(20, 10, 60, 30), to));
+        // One pixel of a picture this small is mixed from more than four.
+        for (secret, to) in sizes.into_iter().chain([(Rect::new(23, 10, 53, 30), 24)]) {
+            // The black-out ends exactly where the red does.
+            let color = |i: i32| if secret.contains(Point::new(i % 100, i / 100)) { 0xFFFF_0000 } else { 0xFFFF_FFFF };
+            let image = Image::from_pixels(100, 80, (0..100 * 80).map(color).collect()).expect("sizes match");
+            let mut painter = painter(&image);
             let mut doc = Document::new();
             doc.add_picture(ImageId(0), 100, 80);
             doc.marks.push(mark(Shape::Redact { area: secret, cover: Cover::Black }, Looks::default().outline));

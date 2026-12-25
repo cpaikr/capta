@@ -210,9 +210,10 @@ fn mapped(rect: Rect, from: Rect, to: Rect) -> Rect {
 
 /// How far a black-out must reach past what it hides after `from` was scaled
 /// onto `to`: a pixel for rounding, and as far as the first pixel beside it is
-/// smeared when a picture is enlarged.
+/// smeared when a picture is enlarged. In a much smaller one the pixel beside it
+/// is mixed with hidden ones.
 fn seam(from: Rect, to: Rect) -> i32 {
-    let grown = |from: i32, to: i32| if from == to { 0 } else { 1 + (to / from.max(1) + 1) / 2 };
+    let grown = |from: i32, to: i32| if from == to { 0 } else { 1 + ((to / from.max(1)).max(1) + 1) / 2 };
     grown(from.width(), to.width()).max(grown(from.height(), to.height()))
 }
 
