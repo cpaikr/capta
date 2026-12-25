@@ -165,7 +165,7 @@ struct App {
     /// When the tray menu last closed; it takes a moment to fade.
     menu_closed: Option<Instant>,
     /// A command chosen from the tray menu, waiting for the menu to fade.
-    after_menu: Option<Command>,
+    after_menu: Option<(Command, Timer)>,
     /// The last area taken, for repeating it. Kept in memory only.
     last_region: Option<Rect>,
     saver: Saver,
@@ -264,17 +264,12 @@ impl App {
                 }
             }
             WM_TIMER if wparam.0 == TIMER_CAPTURE => self.tick(),
-            WM_TIMER if wparam.0 == TIMER_AFTER_MENU => {
-                // SAFETY: our own one-shot timer.
-                unsafe {
-                    let _ = KillTimer(Some(self.hwnd), TIMER_AFTER_MENU);
-                }
-                match self.after_menu.take() {
-                    Some(Command::Capture) => self.start_capture(),
-                    Some(Command::Repeat) => self.repeat(),
-                    _ => {}
-                }
-            }
+            // One-shot: dropping the timer stops it.
+            WM_TIMER if wparam.0 == TIMER_AFTER_MENU => match self.after_menu.take().map(|(command, _)| command) {
+                Some(Command::Capture) => self.start_capture(),
+                Some(Command::Repeat) => self.repeat(),
+                _ => {}
+            },
             WM_TIMER if wparam.0 == TIMER_COUNTDOWN => self.count_down(),
             WM_TIMER if wparam.0 == TIMER_PREVIEW => {
                 // It stays while the pointer is on it.
@@ -315,11 +310,9 @@ impl App {
         match command {
             // Both copy the screen, so they wait for the menu to fade.
             Command::Capture | Command::Repeat => {
-                self.after_menu = Some(command);
-                // SAFETY: our own timer, killed when it fires.
-                unsafe {
-                    SetTimer(Some(self.hwnd), TIMER_AFTER_MENU, MENU_DELAY_MS, None);
-                }
+                // First, or dropping an old timer would stop the new one.
+                self.after_menu = None;
+                self.after_menu = Some((command, Timer::start(self.hwnd, TIMER_AFTER_MENU, MENU_DELAY_MS)));
             }
             Command::Delay => {
                 let length = self.load_settings().delay;
