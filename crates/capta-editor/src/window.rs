@@ -567,7 +567,10 @@ impl Window {
             Act::Raise(to_top) => self.editor.raise(to_top),
             Act::Apply => {
                 self.editor.apply_area();
-                self.view.fit();
+                // It goes back to selecting if there was something to do.
+                if self.editor.tool() == Tool::Select {
+                    self.view.fit();
+                }
             }
             Act::Color(color) => self.editor.set_color(color),
             Act::Size(size) => self.editor.set_size(size),
@@ -653,6 +656,7 @@ impl Window {
             (Key::ArrowUp, _) => return self.editor.nudge(0, -far),
             (Key::ArrowDown, _) => return self.editor.nudge(0, far),
             (Key::Enter, _) => match self.editor.selected() {
+                _ if self.editor.tool() == Tool::Area && self.editor.area().is_some() => Act::Copy,
                 _ if self.editor.tool().takes_area() => Act::Apply,
                 Some(Item::Mark(mark)) => return self.editor.start_writing(mark),
                 _ => return,

@@ -13,7 +13,7 @@ use capta_editor::library::{CaptureId, Layout, Library, Saved, Source};
 use capta_editor::{Ask, Host, Open, Pasted, Start, Window};
 use eframe::egui::accesskit::Role;
 use eframe::egui::{
-    Event, ImeEvent, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Rect, TouchPhase, Ui,
+    self, Event, ImeEvent, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Rect, TouchPhase, Ui,
     ViewportCommand, ViewportEvent, ViewportId, pos2, vec2,
 };
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -187,6 +187,16 @@ impl Test {
 
     fn place(&self, name: &str) -> Rect {
         self.harness.get_by_label(name).rect()
+    }
+
+    /// The zoom as the status line shows it. The button there has another name.
+    fn zoom(&self) -> String {
+        let shapes = &self.harness.output().shapes;
+        let words = |s: &egui::epaint::ClippedShape| match &s.shape {
+            egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+            _ => None,
+        };
+        shapes.iter().filter_map(words).find(|t| t.ends_with(" %")).expect("a zoom")
     }
 
     /// Drag between two places counted from the middle of the image.
@@ -530,6 +540,23 @@ fn crop_and_cut_out_finish_with_enter() {
     let image = t.copied();
     // A hundred rows are gone, and the seam takes a few.
     assert_eq!((image.width(), image.height()), (200, 100 + capta_core::edit::TEAR));
+}
+
+#[test]
+fn enter_copies_the_chosen_part_and_leaves_the_view() {
+    let mut t = Test::pasted("enter");
+    t.ctrl(Key::Plus);
+    for tool in ["Cut out", "Copy part"] {
+        t.button(tool);
+        t.key(Key::Enter);
+        assert_eq!(t.zoom(), "150 %");
+        assert!(t.desk.borrow().copied.is_none(), "nothing is chosen");
+    }
+    t.drag((-60.0, -45.0), (30.0, 15.0));
+    t.key(Key::Enter);
+    let part = t.desk.borrow_mut().copied.take().expect("a part");
+    assert_eq!((part.width(), part.height()), (60, 40));
+    assert_eq!(t.zoom(), "150 %");
 }
 
 #[test]

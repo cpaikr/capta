@@ -52,7 +52,7 @@ tray menu.
 | Black out | K | Solid black, or weaker: pixelate and blur |
 | Crop | C | Enter crops |
 | Cut out | X | Take rows or columns out of the middle |
-| Copy part | P | Copy only a part of the image |
+| Copy part | P | Copy only a part of the image, with Enter or Ctrl+C |
 
 Paste or drop more images to arrange several as one. Copy (Ctrl+C) takes the
 finished image, and Ctrl+S saves it as PNG or JPEG. Edits are kept by themselves,
