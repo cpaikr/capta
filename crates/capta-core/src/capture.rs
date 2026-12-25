@@ -1095,7 +1095,7 @@ mod tests {
     }
 
     #[test]
-    fn d_asks_for_a_delay_and_esc_cancels_in_every_phase() {
+    fn d_asks_for_a_delay_and_esc_cancels_before_during_and_after_a_region() {
         for (k, end) in [(Key::Delay, End::Delay), (Key::Escape, End::Cancelled)] {
             let mut s = start_at(0, 0);
             assert_eq!(s.handle(ms(1), repeated(k)), Step::STAY, "only a first press counts");

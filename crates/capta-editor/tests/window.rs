@@ -1029,7 +1029,7 @@ fn a_picture_that_loads_too_late_is_not_added_to_the_next_image() {
     t.harness.key_press_modifiers(Modifiers::COMMAND, Key::N);
     t.steps();
     t.paste(90, 60, PAPER);
-    std::thread::sleep(Duration::from_millis(100));
+    assert!(t.closes(), "which waits for the library's answer");
     t.steps();
     assert!(t.harness.query_by_label("90 × 60 px").is_some());
     assert_eq!(t.close()[0].doc.pictures.len(), 1);

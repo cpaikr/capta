@@ -143,7 +143,8 @@ mod tests {
         assert_eq!(long.bounds(), Rect::new(0, 0, 3000, 30), "but no further than this");
         let straight = Line::arrow(at(10, 10), at(50, 90), Bend::Straight);
         assert_eq!((straight.by, straight.bounds()), (at(30, 50), Rect::new(10, 10, 50, 90)));
-        assert!(Line::arrow(at(5, 5), at(5, 5), Bend::Left).distance(at(5, 9)) - 4.0 < 1e-9, "without any length");
+        let dot = Line::arrow(at(5, 5), at(5, 5), Bend::Left);
+        assert!((dot.distance(at(5, 9)) - 4.0).abs() < 1e-9, "without any length");
     }
 
     #[test]
