@@ -4,8 +4,14 @@ name: Windows
 # the Windows code is only compiled and linted. By hand only, because each run
 # costs money:
 #   gh workflow run windows.yml --ref BRANCH
+# With `-f exe=true` it also builds the capta.exe to use on a PC.
 on:
   workflow_dispatch:
+    inputs:
+      exe:
+        description: Build capta.exe to download
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -36,8 +42,18 @@ jobs:
           cache-on-failure: true
       - if: matrix.part == 'tests'
         run: cargo test --locked --no-fail-fast
+      # The keyboard takes minutes to install, so build meanwhile.
       - if: matrix.part == 'desktop'
-        run: cargo build --locked
+        name: Build, and install the Korean keyboard
+        shell: powershell
+        run: |
+          $keyboard = Start-Job { Add-WindowsCapability -Online -Name 'Language.Basic~~~ko-KR~0.0.1.0' -ErrorAction Stop }
+          cargo build --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Receive-Job $keyboard -Wait -ErrorAction Stop
+          $list = Get-WinUserLanguageList
+          $list.Add('ko-KR')
+          Set-WinUserLanguageList $list -Force
       # wgpu switches Direct3D's debug layer on in debug builds. On this machine
       # the layer is older than Direct3D itself, and then no adapter works.
       - if: matrix.part == 'desktop'
@@ -52,4 +68,21 @@ jobs:
           name: windows
           path: .tmp/windows
           include-hidden-files: true
+          retention-days: 7
+
+  exe:
+    if: inputs.exe && github.actor == 'sjunepark' && github.triggering_actor == 'sjunepark'
+    runs-on: blacksmith-2vcpu-windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked --release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: capta
+          path: target/release/capta.exe
           retention-days: 7

@@ -49,8 +49,9 @@ gh workflow run windows.yml --ref BRANCH
 
 This runs the tests on a Windows machine that is thrown away afterwards. A second
 machine uses capta with real keys and clicks: captures, the tray menu, the
-preview and the editor (`scripts/windows-check.ps1`). Pictures and logs are in the
-run's `windows` artifact. Each run costs money, so nothing starts it by itself.
+preview and the editor, with Korean typed into it (`scripts/windows-check.ps1`). Pictures and logs are in the
+run's `windows` artifact. With `-f exe=true` it also
+builds the `capta.exe` to use on a PC, in the `capta` artifact. Each run costs money, so nothing starts it by itself.
 
 Tests must not need a real mouse or a particular app open. Report what was only
 checked by hand, and what was not checked at all.

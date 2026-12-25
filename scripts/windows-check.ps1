@@ -1,5 +1,6 @@
 # Uses capta with real keys and clicks on a real Windows desktop: captures of a
-# button in a window of its own, the tray menu, the preview and the editor.
+# button in a window of its own, the tray menu, the preview and the editor with
+# Korean typed into it. The Korean keyboard has to be installed.
 # Pictures of the screen and both logs go to .tmp/windows.
 # It replaces the clipboard and capta's settings and adds to the capture
 # library, so run it only on a machine that is thrown away, such as a CI runner.
@@ -26,6 +27,24 @@ public static class Win {
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int how);
   [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint message, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint process);
+  [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint thread);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint message, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint type);
+  [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+  // Ask a window to use the Korean keyboard, as the language bar does.
+  public static void UseKorean(IntPtr h) { PostMessage(h, 0x50, IntPtr.Zero, (IntPtr)0x04120412); }
+  public static bool IsKorean(IntPtr h) {
+    uint p; return (GetKeyboardLayout(GetWindowThreadProcessId(h, out p)).ToInt64() & 0xffff) == 0x412;
+  }
+  // A key with its place on the keyboard, which the input method needs.
+  // SendKeys would send finished characters.
+  static void Key(byte key, uint up) { keybd_event(key, (byte)MapVirtualKey(key, 0), up, UIntPtr.Zero); Thread.Sleep(30); }
+  public static void Press(byte key, byte held) {
+    if (held != 0) Key(held, 0);
+    Key(key, 0); Key(key, 2);
+    if (held != 0) Key(held, 2);
+    Thread.Sleep(50);
+  }
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int what, out RECT r, int size);
   public static uint InFront() { uint p; GetWindowThreadProcessId(GetForegroundWindow(), out p); return p; }
   public static bool Shown(string name) { return IsWindowVisible(FindWindow(name, IntPtr.Zero)); }
@@ -267,6 +286,81 @@ try {
   Copied 400 200
   $red = 0..199 | ForEach-Object { $image.GetPixel(200, $_) } | Where-Object { $_.R -gt 200 -and $_.G -lt 100 }
   if (-not $red) { throw 'the box is gone' }
+
+  Write-Host '--  Korean in a balloon'
+  $h = [Win]::GetForegroundWindow()
+  [Win]::UseKorean($h)
+  Until 'the Korean keyboard is on' { [Win]::IsKorean($h) }
+  # Letters are keys of the two-set keyboard. Capitals are typed with Shift.
+  function Letters([string]$letters) {
+    foreach ($c in $letters.ToCharArray()) {
+      if ([Win]::InFront() -ne $editor.Id) { throw 'the editor is no longer in front' }
+      [Win]::Press([byte][char]::ToUpper($c), $(if ([char]::IsUpper($c)) { 0x10 } else { 0 }))
+    }
+  }
+  # The whole text of the balloon that is open, read with Ctrl+A and Ctrl+C.
+  function Typed([string]$what, [string]$wanted) {
+    Start-Sleep -Milliseconds 300
+    [Windows.Forms.Clipboard]::SetText('before')
+    [Win]::Press(0x41, 0x11)
+    [Win]::Press(0x43, 0x11)
+    $script:got = ''
+    try {
+      Until "$what`: $wanted" {
+        $script:got = try { [Windows.Forms.Clipboard]::GetText() } catch {}
+        $got -ceq $wanted
+      } 5
+    } catch { Picture 'wrong-text'; throw "$what is '$got' and not '$wanted'" }
+    [Win]::Press(0x23, 0x11) # Ctrl+End, so that nothing is selected
+  }
+  $r = [Win]::Frame($h)
+  $cx, $cy = [int](($r.l + $r.r) / 2), [int](($r.t + $r.b) / 2)
+  $tx, $ty = ($cx - 150), ($cy + 20)
+  Press $h 'Text'
+  [Win]::Click($tx, $ty)
+  Start-Sleep -Milliseconds 500
+  [Win]::Press(0x15, 0) # the key between Korean and English
+  Letters 'gk'
+  Start-Sleep -Milliseconds 500
+  Picture '6-composing'
+  Letters 'srmf dlTek'
+  Typed 'two words, with a double consonant' '한글 있다'
+  Letters ' gks'
+  [Win]::Press(8, 0) # Backspace takes one letter off the syllable
+  Typed 'Backspace inside a syllable' '한글 있다 하'
+  Letters ' rk'
+  [Win]::Click($cx + 170, $cy + 80) # away, with the syllable still open
+  Start-Sleep 1
+  Picture '7-typed'
+  # Outside a balloon the letters choose tools, with the keyboard still Korean.
+  Letters 'v'
+  1..2 | ForEach-Object { [Win]::Click($tx + 20, $ty + 18) }
+  Typed 'after a click away in a syllable' '한글 있다 하 가'
+  [Win]::Press(0x1B, 0)
+
+  Start-Sleep -Milliseconds 500
+  Letters 't'
+  [Win]::Click($cx + 60, $cy + 60)
+  Start-Sleep -Milliseconds 500
+  Letters 'gksrmf'
+  Typed 'a balloon from the T key' '한글'
+  [Win]::Press(0x1B, 0)
+
+  Write-Host '--  floating tools'
+  Press $h 'Display'
+  Press $h 'Floating tools'
+  [Win]::Press(0x1B, 0)
+  Start-Sleep 1
+  Press $h 'Select'
+  [Win]::Click($cx + 88, $cy + 44) # the image is 38 higher in this layout
+  Until 'the settings of the text' { Control $h 'Text size 36' }
+  Start-Sleep 1
+  $was = (Control $h 'Text size 36').Current.BoundingRectangle
+  Press $h 'Text size 36'
+  Start-Sleep 1
+  $now = (Control $h 'Text size 36').Current.BoundingRectangle
+  Picture '8-floating'
+  if ($was -ne $now) { throw "the settings moved from $was to $now" }
 
   Keys '%{F4}'
   Logged 'editor' 'editor closed'
