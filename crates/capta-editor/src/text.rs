@@ -17,22 +17,13 @@ const LINE_HEIGHT: f32 = 1.35;
 
 /// Lays out text. Making one looks up the system's fonts, which takes about
 /// 0.1 s.
+#[derive(Default)]
 pub struct Fonts {
     pub fonts: FontContext,
     pub layouts: LayoutContext<Brush>,
 }
 
-impl Default for Fonts {
-    fn default() -> Fonts {
-        Fonts::new()
-    }
-}
-
 impl Fonts {
-    pub fn new() -> Fonts {
-        Fonts { fonts: FontContext::new(), layouts: LayoutContext::new() }
-    }
-
     /// Lay `text` out at `size` pixels, wrapped at `line` pixels if given.
     pub fn lay_out(&mut self, text: &str, size: f32, weight: f32, line: Option<f32>) -> Layout<Brush> {
         let mut builder = self.layouts.ranged_builder(&mut self.fonts, text, 1.0, true);
@@ -109,7 +100,7 @@ mod tests {
 
     #[test]
     fn korean_wraps_at_spaces_and_long_words_still_fit() {
-        let mut fonts = Fonts::new();
+        let mut fonts = Fonts::default();
         let text = "전기 대비 증가한 매출채권의 회수 가능성을 확인해 주세요";
         let wrapped = lines(&mut fonts, text, 160.0);
         assert!(wrapped.len() > 2, "{wrapped:?}");
@@ -121,7 +112,7 @@ mod tests {
 
     #[test]
     fn typing_is_laid_out_like_the_finished_text() {
-        let mut fonts = Fonts::new();
+        let mut fonts = Fonts::default();
         let text = "첫 줄 first line\n둘째 줄은 더 길어서 여러 줄로 나뉩니다. It wraps.";
         for (size, line) in [(16, 320), (26, 150)] {
             let done = fonts.lay_out(text, to_f32(size), BALLOON_WEIGHT, Some(to_f32(line)));

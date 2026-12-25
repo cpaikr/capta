@@ -57,6 +57,7 @@ struct Squares {
 }
 
 /// Draws documents. It holds the pixels their pictures refer to.
+#[derive(Default)]
 pub struct Painter {
     pub fonts: Fonts,
     resources: Resources,
@@ -67,23 +68,7 @@ pub struct Painter {
     blocks: Vec<Blocks>,
 }
 
-impl Default for Painter {
-    fn default() -> Painter {
-        Painter::new()
-    }
-}
-
 impl Painter {
-    pub fn new() -> Painter {
-        Painter {
-            fonts: Fonts::new(),
-            resources: Resources::new(),
-            pictures: HashMap::new(),
-            parts: Vec::new(),
-            blocks: Vec::new(),
-        }
-    }
-
     /// Keep `image` for the pictures that show `id`.
     pub fn store(&mut self, id: ImageId, image: &Image) -> Result<(), TooLarge> {
         let (Ok(width), Ok(height)) = (u16::try_from(image.width()), u16::try_from(image.height())) else {
@@ -519,7 +504,7 @@ mod tests {
     }
 
     fn painter(images: &[(u32, &Image)]) -> Painter {
-        let mut painter = Painter::new();
+        let mut painter = Painter::default();
         for (id, image) in images {
             painter.store(ImageId(*id), image).expect("small enough");
         }
@@ -857,6 +842,6 @@ mod tests {
     #[test]
     fn an_image_too_large_to_draw_is_refused() {
         let wide = Image::from_pixels(70_000, 1, vec![0; 70_000]).expect("sizes match");
-        assert_eq!(Painter::new().store(ImageId(0), &wide), Err(TooLarge));
+        assert_eq!(Painter::default().store(ImageId(0), &wide), Err(TooLarge));
     }
 }

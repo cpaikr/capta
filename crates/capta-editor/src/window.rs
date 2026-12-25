@@ -151,7 +151,7 @@ pub struct Window {
 
 impl Window {
     pub fn new(ctx: &Context, start: Start, library: Result<Library, String>, memory: Memory) -> Window {
-        let mut painter = Painter::new();
+        let mut painter = Painter::default();
         theme::apply(ctx, &mut painter.fonts);
         let wake = {
             let ctx = ctx.clone();

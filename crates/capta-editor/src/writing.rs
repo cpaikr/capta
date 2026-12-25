@@ -233,7 +233,7 @@ mod tests {
     use super::*;
 
     fn start(text: &str) -> (Fonts, Writing) {
-        let mut fonts = Fonts::new();
+        let mut fonts = Fonts::default();
         let writing = Writing::new(&mut fonts, 0, text, 16, 320);
         (fonts, writing)
     }

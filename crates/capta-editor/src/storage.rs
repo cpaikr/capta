@@ -169,7 +169,7 @@ impl<F: FnMut(Done)> Worker<F> {
                 (self.answer)(Done::Loaded(id, saved));
             }
             Job::Flatten(id, number) => {
-                let flat = self.load(id).and_then(|s| flatten(self.painter.get_or_insert_with(Painter::new), &s));
+                let flat = self.load(id).and_then(|s| flatten(self.painter.get_or_insert_default(), &s));
                 (self.answer)(Done::Flattened(number, flat));
             }
             Job::Recent => {
