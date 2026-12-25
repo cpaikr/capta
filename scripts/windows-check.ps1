@@ -72,7 +72,7 @@ $read = @{ capta = 0; editor = 0 }
 function Logged([string]$log, [string]$pattern) {
   Until "$log.log: $pattern" {
     $lines = @(Get-Content (Join-Path $data "$log.log") -ErrorAction Ignore)
-    if ($lines -match ' ERROR ' -notmatch 'copying to the clipboard') { throw "$log.log has an error" }
+    if ($lines -cmatch ' ERROR ' -notmatch 'copying to the clipboard') { throw "$log.log has an error" }
     for ($i = $read[$log]; $i -lt $lines.Count; $i++) {
       if ($lines[$i] -match $pattern) { $read[$log] = $i + 1; return $true }
     }
@@ -155,9 +155,15 @@ function Menu {
 function Preview { Until 'the preview is there' { [Win]::Shown('capta.preview') } }
 
 Settings "delay_seconds = 1"
-$tray = Start-Process $exe -PassThru
 try {
+  # As at a sign-in, capta is there before the taskbar.
+  Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' AutoRestartShell 0
+  Stop-Process -Name explorer -Force
+  Until 'the taskbar is gone' { [Win]::FindWindow('Shell_TrayWnd', 0) -eq 0 }
+  $tray = Start-Process $exe -PassThru
   Logged 'capta' 'capta \S+ started'
+  Start-Process explorer
+  Until 'the taskbar is there' { [Win]::Shown('Shell_TrayWnd') }
   [Win]::Move($x, $y)
 
   Start-Capture

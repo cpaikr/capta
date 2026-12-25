@@ -171,9 +171,13 @@ struct App {
 impl App {
     fn new(hwnd: HWND, overlay_window: OverlayWindow, detection: Detection) -> Result<App, Error> {
         let tray = Tray::new(hwnd)?;
-        tray.add()?;
         // SAFETY: registering a message name has no preconditions.
         TASKBAR_CREATED.store(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }, Ordering::Relaxed);
+        // There may be no taskbar yet, for example while signing in. It says
+        // when it is there, and the icon is added then.
+        if let Err(e) = tray.add() {
+            log::warn(format_args!("could not add the tray icon: {e}"));
+        }
         let library = files::library_dir().map_err(|e| Error::new(E_FAIL, e.to_string()))?;
         let saver = Saver::start(library).map_err(|e| Error::new(E_FAIL, e.to_string()))?;
         let app = App {
