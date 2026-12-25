@@ -1011,7 +1011,8 @@ impl Editor {
         self.doc.fit_balloons(measure);
         if let Some(w) = &self.writing
             && let Some(area) = before.marks.get(w.mark).and_then(Mark::area)
-            // One that was put beside the image is meant to be there.
+            // Only one that has grown. One beside the image is meant to be there.
+            && self.doc.marks[w.mark].area() != Some(area)
             && w.before.canvas.contains(area.center())
         {
             self.doc.keep_inside(w.mark, w.before.canvas);
@@ -1611,6 +1612,26 @@ mod tests {
         e.write("a longer text");
         e.fit_balloons(measure);
         assert!(e.doc().canvas.right > 460, "{:?}", e.doc().canvas);
+    }
+
+    #[test]
+    fn a_text_near_the_edge_stays_there_when_it_is_opened() {
+        let mut e = editor();
+        e.set_tool(Tool::Balloon);
+        click(&mut e, 200, 100);
+        e.write("a text");
+        e.fit_balloons(measure);
+        e.set_tool(Tool::Select);
+        let area = e.doc().marks[0].area().expect("an area");
+        drag(&mut e, at(210, 110), at(210 + 397 - area.right, 110));
+        let moved = e.doc().clone();
+        assert_eq!(moved.marks[0].area().map(|a| a.right), Some(397));
+        e.start_writing(0);
+        e.fit_balloons(measure);
+        assert_eq!(*e.doc(), moved);
+        e.write("a text that is longer");
+        e.fit_balloons(measure);
+        assert_eq!(e.doc().marks[0].area().map(|a| a.right), Some(392), "it moves in when it grows");
     }
 
     #[test]
