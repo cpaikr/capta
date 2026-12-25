@@ -327,6 +327,7 @@ Each one leaves a usable app.
 | --- | --- | --- |
 | Does the 20 MB memory target mean the working set or private memory? | Milestone 4 | UI Automation brought the idle working set to about 20 MB and 25-40 MB after captures, mostly shared Windows libraries. Private memory stayed at 2-5 MB. See Targets. |
 | Size limit and day count? | Milestone 5 | Proposed defaults: warn at 5 GB, offer 30 days. Both adjustable. |
+| Can users add functions of their own as plugins? | After milestone 5 | Proposed in [docs/plugins.md](docs/plugins.md): the user's own AI agent writes an outside program, which the editor starts with the finished image. |
 | Which key starts scrolling during a capture? | Milestone 7 | |
 | Keep the name capta? | Before a public release | A Rust audio crate already uses it on crates.io. Products and trademarks have not been checked. |
 

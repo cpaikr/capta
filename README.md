@@ -92,6 +92,7 @@ and 0 turns it off.
 - [PRODUCT.md](PRODUCT.md) and [DESIGN.md](DESIGN.md): who it is for, and how the editor looks
 - [ARCHITECTURE.md](ARCHITECTURE.md): structure, built and intended
 - [docs/ui-detection.md](docs/ui-detection.md): how highlighting finds elements, and what was measured
+- [docs/plugins.md](docs/plugins.md): proposal for plugins that the user's own AI agent writes, with the [contract](docs/plugin-contract.md) it would follow
 - [AGENTS.md](AGENTS.md): working rules for this repository
 
 Licensed under the [Elastic License 2.0](LICENSE.md).
