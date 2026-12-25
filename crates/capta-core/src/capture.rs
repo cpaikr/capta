@@ -56,15 +56,13 @@ pub enum Event {
     Key(Press),
     /// What the app found at a point it was asked to look up.
     Found(Lookup),
-    /// The right button released.
+    /// The right button was released, or the PC sleeps or shuts down.
     Cancel,
     /// Time passed. Sent regularly, so time limits apply while the mouse is
     /// still.
     Tick,
     /// Monitors were added, removed, moved or resized.
     DisplayChanged,
-    /// The PC is about to sleep.
-    Suspending,
 }
 
 impl Event {
@@ -120,7 +118,6 @@ pub enum End {
     Delay,
     TimedOut,
     DisplayChanged,
-    Suspending,
 }
 
 /// What the overlay shows.
@@ -337,7 +334,6 @@ impl Session {
             Event::Cancel => Step::End(End::Cancelled),
             Event::Tick => Step::STAY,
             Event::DisplayChanged => Step::End(End::DisplayChanged),
-            Event::Suspending => Step::End(End::Suspending),
         };
         match step {
             Step::Carry { redraw, look_up: None, pointer } => {
@@ -1040,11 +1036,7 @@ mod tests {
     #[test]
     fn every_other_way_out_ends_the_capture() {
         for setup in ["aiming", "highlighted", "dragging", "clicked"] {
-            for (event, end) in [
-                (Event::Cancel, End::Cancelled),
-                (Event::DisplayChanged, End::DisplayChanged),
-                (Event::Suspending, End::Suspending),
-            ] {
+            for (event, end) in [(Event::Cancel, End::Cancelled), (Event::DisplayChanged, End::DisplayChanged)] {
                 let mut s = start_at(-850, 120);
                 match setup {
                     "highlighted" => s = on_button(),

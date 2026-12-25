@@ -27,7 +27,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, MSG, PBT_APMSUSPEND, PostQuitMessage,
     RegisterWindowMessageW, SetTimer, TranslateMessage, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP,
-    WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_TIMER, WS_EX_TOOLWINDOW,
+    WM_POWERBROADCAST, WM_RBUTTONUP, WM_TIMER, WS_EX_TOOLWINDOW,
 };
 use windows::core::{Error, w};
 
@@ -281,20 +281,12 @@ impl App {
                 }
             }
             WM_DISPLAYCHANGE => self.feed(Event::DisplayChanged),
-            WM_POWERBROADCAST => {
-                if wparam.0 == PBT_APMSUSPEND as usize {
-                    self.feed(Event::Suspending);
-                }
-                return Some(LRESULT(1));
-            }
-            WM_QUERYENDSESSION => return Some(LRESULT(1)),
-            WM_ENDSESSION => {
-                if wparam.0 != 0 {
-                    self.edit_next = None;
-                    self.feed(Event::Cancel);
-                    // Windows ends the process once this returns.
-                    self.saver.finish();
-                }
+            WM_POWERBROADCAST if wparam.0 == PBT_APMSUSPEND as usize => self.feed(Event::Cancel),
+            WM_ENDSESSION if wparam.0 != 0 => {
+                self.edit_next = None;
+                self.feed(Event::Cancel);
+                // Windows ends the process once this returns.
+                self.saver.finish();
             }
             m if m == self.taskbar_created => {
                 if let Err(e) = self.tray.add() {
@@ -591,7 +583,7 @@ impl App {
                     self.report("Capture failed", e);
                 }
             }
-            End::Cancelled | End::Suspending => {}
+            End::Cancelled => {}
             End::Delay => self.start_delay(leftovers.delay),
             End::TimedOut => self.tray.notify(
                 "capta: capture ended",
