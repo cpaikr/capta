@@ -29,16 +29,13 @@ impl Layout {
         let (w, h) = (room_w + 2 * pad, room_h + pad + caption);
         let corner = Point::new(work.right - s(MARGIN) - w, work.bottom - s(MARGIN) - h);
         // Never enlarged, so a small capture looks as small as it is.
-        let (width, height) = (i64::from(width.max(1)), i64::from(height.max(1)));
-        let (rw, rh) = (i64::from(room_w), i64::from(room_h));
-        let (pw, ph) = if width <= rw && height <= rh {
+        let (pw, ph) = if width <= room_w && height <= room_h {
             (width, height)
-        } else if width * rh > height * rw {
-            (rw, (height * rw / width).max(1))
+        } else if width * room_h > height * room_w {
+            (room_w, (height * room_w / width).max(1))
         } else {
-            ((width * rh / height).max(1), rh)
+            ((width * room_h / height).max(1), room_h)
         };
-        let (pw, ph) = (i32::try_from(pw).unwrap_or(room_w), i32::try_from(ph).unwrap_or(room_h));
         let picture = Rect::at(Point::new(pad + (room_w - pw) / 2, pad + (room_h - ph) / 2), pw, ph);
         let close = Rect::at(Point::new(w - s(CLOSE), h - caption), s(CLOSE), caption);
         let caption = Rect::new(pad, h - caption, close.left, h);
@@ -63,7 +60,7 @@ mod tests {
 
     #[test]
     fn the_picture_keeps_its_shape_and_the_parts_stay_apart() {
-        for (w, h) in [(1920, 1080), (300, 4000), (5000, 20), (30, 20), (0, 0)] {
+        for (w, h) in [(1920, 1080), (300, 4000), (5000, 20), (30, 20), (600, 1)] {
             let l = Layout::place(WORK, 120, w, h);
             let all = Rect::new(0, 0, l.bounds.width(), l.bounds.height());
             for part in [l.picture, l.caption, l.close] {

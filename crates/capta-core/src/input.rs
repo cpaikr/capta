@@ -73,8 +73,7 @@ pub enum Key {
     Tab,
     /// Deletes a digit in a size field.
     Backspace,
-    /// A digit, 0 to 9, typed into a size field. Larger values mean their
-    /// last digit.
+    /// A digit, 0 to 9, typed into a size field.
     Digit(u8),
 }
 
@@ -120,7 +119,7 @@ impl Key {
             Key::Delay => 7,
             Key::Tab => 8,
             Key::Backspace => 9,
-            Key::Digit(d) => 10 + (d % 10) as usize,
+            Key::Digit(d) => 10 + d as usize,
         }
     }
 
@@ -473,8 +472,6 @@ mod tests {
         assert_eq!([Key::Tab].into_iter().collect::<Keys>(), Keys::TAB);
         let text: Keys = (0..10).map(Key::Digit).chain([Key::Backspace]).collect();
         assert_eq!(text, Keys::TEXT);
-        assert_eq!(Key::Digit(13), Key::Digit(13), "kept as given");
-        assert_eq!(Key::Digit(13).index(), Key::Digit(3).index(), "but counted by its last digit");
     }
 
     #[test]

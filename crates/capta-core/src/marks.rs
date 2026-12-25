@@ -223,22 +223,16 @@ fn selection_change(old: Option<Rect>, new: Option<Rect>, frame: i32) -> Vec<Rec
 pub fn icon(size: i32) -> Image {
     let mut px = vec![0; usize::try_from(size * size).unwrap_or(0)];
     let line = (size / 16).max(1);
-    if let Some(mut c) = Canvas::new(&mut px, size, size) {
-        let all = c.bounds();
-        c.fill(all.inflate(-line), LOUPE_FRAME);
-        c.outline(all, line * 2, ACCENT);
-        let mid = size / 2;
-        c.fill(
-            Rect::new(mid - line / 2 - size / 5, mid - line / 2, mid + (line + 1) / 2 + size / 5, mid + (line + 1) / 2),
-            ACCENT,
-        );
-        c.fill(
-            Rect::new(mid - line / 2, mid - line / 2 - size / 5, mid + (line + 1) / 2, mid + (line + 1) / 2 + size / 5),
-            ACCENT,
-        );
-    }
-    Image::from_pixels(size, size, px)
-        .unwrap_or_else(|| Image::from_pixels(1, 1, vec![ACCENT]).expect("a 1 x 1 image is valid"))
+    let mut c = Canvas::new(&mut px, size, size).expect("callers ask for at least 16 pixels");
+    let all = c.bounds();
+    c.fill(all.inflate(-line), LOUPE_FRAME);
+    c.outline(all, line * 2, ACCENT);
+    // Both bars run from `from` to `to`, and `arm` further at each end.
+    let (from, to) = (size / 2 - line / 2, size / 2 + (line + 1) / 2);
+    let arm = size / 5;
+    c.fill(Rect::new(from - arm, from, to + arm, to), ACCENT);
+    c.fill(Rect::new(from, from - arm, to, to + arm), ACCENT);
+    Image::from_pixels(size, size, px).expect("as many pixels as the canvas had")
 }
 
 #[cfg(test)]

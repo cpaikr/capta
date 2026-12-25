@@ -143,13 +143,6 @@ impl<'a> Canvas<'a> {
     /// Repaint `r` with the backdrop alone: dimmed, except inside `selection`.
     pub fn paint_backdrop(&mut self, r: Rect, backdrop: Backdrop<'_>, selection: Option<Rect>) {
         let Some(r) = r.intersect(&self.bounds()) else { return };
-        if let Backdrop::Frozen(picture) = backdrop
-            && (picture.width != self.width || picture.height != self.height)
-        {
-            // A wrong-sized picture would show the wrong pixels. Show none.
-            self.fill(r, LIVE_DIM);
-            return;
-        }
         let clear = selection.and_then(|s| s.intersect(&r)).unwrap_or_default();
         let Backdrop::Frozen(picture) = backdrop else {
             self.fill(r, LIVE_DIM);
@@ -271,15 +264,6 @@ pub(crate) mod tests {
         let mut c = Canvas::new(&mut px, 2, 2).expect("sizes match");
         c.paint_backdrop(c.bounds(), Backdrop::Frozen(&pic), Some(Rect::new(1, 0, 2, 1)));
         assert_eq!(px, vec![dim(0xFF64_6464), 0x00FF_FFFF, 0xFF00_0000, dim(0xFF0A_0A0A)]);
-    }
-
-    #[test]
-    fn a_wrong_sized_frozen_picture_is_never_shown() {
-        let pic = image(1, 1, &[0xFFFF_FFFF]);
-        let mut px = vec![0; 4];
-        let mut c = Canvas::new(&mut px, 2, 2).expect("sizes match");
-        c.paint_backdrop(c.bounds(), Backdrop::Frozen(&pic), None);
-        assert_eq!(px, vec![LIVE_DIM; 4]);
     }
 
     #[test]

@@ -186,6 +186,7 @@ impl Picture {
     fn cut_to(&self, area: Rect) -> Option<Picture> {
         let clip = self.clip.intersect(&area)?;
         let inner = self.place.intersect(&area)?;
+        let narrow = |v: i64| i32::try_from(v).expect("no further than the picture");
         // Whole pixels of the image: one that shows in part is kept.
         let axis = |from: i32, to: i32, place: (i32, i32), source: (i32, i32)| {
             let (shown, own) = (i64::from(place.1 - place.0), i64::from(source.1 - source.0));
@@ -211,10 +212,6 @@ impl Picture {
         let (s, p) = (self.source, self.place);
         i32::from(rest.source != s && (s.width(), s.height()) != (p.width(), p.height()))
     }
-}
-
-fn narrow(v: i64) -> i32 {
-    i32::try_from(v).unwrap_or(if v < 0 { i32::MIN / 2 } else { i32::MAX / 2 })
 }
 
 /// Where `rect` lands when `from` is moved and scaled onto `to`.
@@ -513,18 +510,13 @@ impl Document {
     /// Bring the canvas up to date after changing `items` of `before`.
     pub(super) fn settle(&mut self, before: &Document, items: &[Item]) {
         if before.is_tight() {
-            if let Some(content) = self.content(self.style) {
-                self.canvas = content;
-            }
+            self.canvas = self.content(self.style).unwrap_or(self.canvas);
         } else {
             self.canvas = before.canvas;
             for item in items {
                 self.canvas = match *item {
-                    Item::Picture(i) => self.pictures.get(i).map_or(self.canvas, |p| self.canvas.union(&p.clip)),
-                    Item::Mark(i) => {
-                        let extent = self.marks.get(i).and_then(|m| m.extent(self.style));
-                        extent.map_or(self.canvas, |e| self.canvas.union(&grown(self.canvas, e)))
-                    }
+                    Item::Picture(i) => self.canvas.union(&self.pictures[i].clip),
+                    Item::Mark(i) => self.marks[i].extent(self.style).map_or(self.canvas, |e| grown(self.canvas, e)),
                 };
             }
         }
@@ -740,9 +732,6 @@ impl Document {
         let mut moves = Vec::new();
         for (i, p) in before.pictures.iter().enumerate() {
             for side in [cut.before(p.place), cut.after(p.place)] {
-                if side.is_empty() {
-                    continue;
-                }
                 let Some(rest) = p.cut_to(side) else { continue };
                 let to = cut.rect(side);
                 let (dx, dy) = (to.left - side.left, to.top - side.top);
