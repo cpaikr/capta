@@ -499,10 +499,13 @@ impl Document {
         } else {
             self.canvas = before.canvas;
             for item in items {
-                self.canvas = match *item {
-                    Item::Picture(i) => self.canvas.union(&self.pictures[i].clip),
-                    Item::Mark(i) => self.marks[i].extent(self.style).map_or(self.canvas, |e| grown(self.canvas, e)),
-                };
+                if let Item::Picture(i) = *item {
+                    self.canvas = self.canvas.union(&self.pictures[i].clip);
+                }
+            }
+            // The marks that went along with a picture changed too.
+            for mark in self.marks.iter().filter(|m| !before.marks.contains(m)) {
+                self.canvas = mark.extent(self.style).map_or(self.canvas, |e| grown(self.canvas, e));
             }
         }
         self.note_crop(before);
@@ -1163,6 +1166,20 @@ mod tests {
         d.marks[1] = sticker(230, 50, Label::Number);
         d.settle(&cropped, &[Item::Mark(1)]);
         assert_eq!(d.canvas, Rect::new(0, 0, 254, 300));
+    }
+
+    #[test]
+    fn a_cropped_canvas_grows_for_what_goes_along_with_a_picture() {
+        let mut d = one();
+        d.marks = vec![sticker(450, 50, Label::Number)];
+        d.settle(&one(), &[Item::Mark(0)]);
+        d.crop(Rect::new(0, 0, 470, 300));
+        d.add_picture(ImageId(1), 100, 100);
+        d.marks.push(sticker(95, 366, Label::Number));
+        let before = d.clone();
+        d.fit_picture(1, Rect::new(400, 316, 500, 416));
+        d.settle(&before, &[Item::Picture(1)]);
+        assert_eq!(d.canvas, Rect::new(0, 0, 519, 416), "room for the sticker over its side");
     }
 
     #[test]
