@@ -603,6 +603,15 @@ impl Document {
         mark.hides.clone().unwrap_or_else(under)
     }
 
+    /// Black that was there only for pictures that are gone now is for what lies
+    /// under it.
+    pub(super) fn forget_gone(&mut self) {
+        let there = |i: &ImageId| self.pictures.iter().any(|p| p.image == *i);
+        for mark in &mut self.marks {
+            mark.hides.take_if(|images| !images.is_empty() && !images.iter().any(there));
+        }
+    }
+
     /// Whether the seam at `area` joins the parts of `whole`.
     pub(super) fn joins(&self, area: Rect, whole: &Picture) -> bool {
         let mut parts = self.pictures.iter().filter(|p| p.image == whole.image);
@@ -773,6 +782,7 @@ impl Document {
             }),
         });
         self.keep_hidden(&before, origins, &moves);
+        self.forget_gone();
         self.note_crop(&before);
     }
 
@@ -812,6 +822,7 @@ impl Document {
         let origins = self.keep_marks(|m| cut.apply(m));
         self.canvas = cut.rect(c);
         self.keep_hidden(&before, origins, &moves);
+        self.forget_gone();
         if seam > 0 {
             // One on each picture that was cut in two, to go along with it, or
             // else one where two pictures now meet.
@@ -1332,6 +1343,20 @@ mod tests {
         d.fit_picture(1, Rect::new(400, 316, 500, 416));
         d.settle(&before, &[Item::Picture(1)]);
         assert_eq!(d.canvas, Rect::new(0, 0, 519, 416), "room for the sticker over its side");
+    }
+
+    #[test]
+    fn a_black_out_whose_picture_is_cropped_away_is_there_for_the_other() {
+        let mut d = one();
+        d.add_picture(ImageId(1), 400, 300);
+        d.marks = vec![redact(Rect::new(350, 100, 450, 130))];
+        let before = d.clone();
+        d.fit_picture(1, Rect::new(400, 0, 800, 300));
+        d.settle(&before, &[Item::Picture(1)]);
+        d.crop(Rect::new(400, 0, 800, 300));
+        assert_eq!(d.pictures.len(), 1);
+        d.fit_picture(0, Rect::new(400, 0, 600, 150));
+        assert!(d.marks[0].area().expect("a black-out").encloses(&Rect::new(400, 50, 425, 65)));
     }
 
     #[test]

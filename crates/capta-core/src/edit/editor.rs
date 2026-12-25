@@ -802,11 +802,7 @@ impl Editor {
                     let whole = before.whole(i);
                     doc.pictures.retain(|p| p.image != whole.image);
                     doc.marks.retain(|m| !matches!(m.shape, Shape::Tear { area, .. } if before.joins(area, &whole)));
-                    // Black that was there for it alone now is for what lies
-                    // under it.
-                    for mark in &mut doc.marks {
-                        mark.hides.take_if(|images| images[..] == [whole.image]);
-                    }
+                    doc.forget_gone();
                 }
             }
             doc.settle(before, &[]);
@@ -1517,6 +1513,25 @@ mod tests {
         assert_eq!(e.doc().pictures.iter().map(|p| p.image.0).collect::<Vec<_>>(), [1, 0, 0]);
         e.delete();
         assert_eq!((e.doc().pictures.len(), e.doc().marks.len()), (1, 0));
+    }
+
+    #[test]
+    fn a_black_out_over_both_parts_of_a_deleted_picture_is_there_for_the_other() {
+        let mut doc = Document::new();
+        doc.add_picture(ImageId(0), 400, 300);
+        doc.cut_out(Axis::Rows, Rect::new(0, 100, 400, 200), true);
+        let area = Rect::new(50, 80, 150, 130);
+        doc.marks.push(Mark::new(Shape::Redact { area, cover: Cover::Black }, RED, 0));
+        let mut e = Editor::new(doc, Looks::default());
+        e.paste(ImageId(1), 400, 300); // 0, 230 to 400, 530
+        e.nudge(0, -170);
+        click(&mut e, 300, 30);
+        e.delete();
+        assert_eq!(e.doc().pictures.len(), 1);
+        // Now it goes along with the picture it still lies on.
+        let mut doc = e.doc().clone();
+        doc.fit_picture(0, Rect::new(0, 60, 200, 210));
+        assert!(doc.marks.iter().filter_map(Mark::area).any(|a| a.encloses(&Rect::new(25, 70, 75, 95))));
     }
 
     #[test]
