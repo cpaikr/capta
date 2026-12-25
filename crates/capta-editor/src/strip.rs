@@ -83,18 +83,17 @@ fn capture(
     // The small button belongs to the tile: it shows while the pointer is
     // anywhere on it.
     let small = Rect::from_min_size(rect.right_top() + vec2(-28.0, 4.0), vec2(24.0, 24.0));
-    let mut adding = false;
     if add && !current && ui.rect_contains_pointer(rect) {
         let plus = ui.interact(small, response.id.with("add"), Sense::click());
         plus.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Add to this image"));
         ui.painter().rect_filled(small, RADIUS, if plus.hovered() { ACCENT } else { BAR });
         let color = if plus.hovered() { theme::ON_ACCENT } else { TEXT };
         icons.paint(ui.painter(), Icon::Plus, small.center(), 16.0, color);
-        adding = plus.on_hover_text("Add to this image").clicked();
+        if plus.on_hover_text("Add to this image").clicked() {
+            *act = Some(Act::AddCapture(id));
+        }
     }
-    if adding {
-        *act = Some(Act::AddCapture(id));
-    } else if response.clicked() && !current {
+    if response.clicked() && !current {
         *act = Some(Act::OpenCapture(id));
     }
 }

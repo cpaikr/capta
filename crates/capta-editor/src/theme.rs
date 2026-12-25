@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use capta_core::edit::Color;
 use eframe::egui::{
-    Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, FontTweak, Shadow, Stroke, Theme,
+    Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Shadow, Stroke, Theme,
 };
 
 use crate::text::Fonts;
@@ -74,14 +74,11 @@ pub fn apply(ctx: &Context, fonts: &mut Fonts) {
         // An ordinary mouse wheel moves the strip of captures sideways.
         style.always_scroll_the_only_direction = true;
         let v = &mut style.visuals;
-        v.panel_fill = BAR;
         v.window_fill = Color32::from_rgb(0x2B, 0x2B, 0x2B);
         v.window_stroke = Stroke::new(1.0, EDGE);
         v.menu_corner_radius = RADIUS;
         v.popup_shadow = SHADOW;
         v.override_text_color = Some(TEXT);
-        v.selection.bg_fill = CHOSEN;
-        v.selection.stroke = Stroke::new(1.0, ACCENT);
     });
 }
 
@@ -94,9 +91,7 @@ fn definitions(fonts: &mut Fonts) -> FontDefinitions {
     let mut order = Vec::new();
     for (name, families) in wanted {
         if let Some((bytes, index)) = fonts.file(families, 400.0) {
-            let mut data = FontData::from_owned(bytes);
-            data.index = index;
-            data.tweak = FontTweak::default();
+            let data = FontData::from_blob(Arc::new(bytes), index);
             all.font_data.insert(name.into(), Arc::new(data));
             order.push(name.to_owned());
         }

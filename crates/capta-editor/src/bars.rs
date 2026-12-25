@@ -9,8 +9,8 @@ mod floating;
 
 use capta_core::edit::{Axis, Color, Cover, Document, Editor, Item, Label, Shape, Style, Tool};
 use eframe::egui::{
-    self, Align2, Color32, Context, CursorIcon, Frame, Id, Popup, PopupCloseBehavior, RectAlign, Response, Role, Sense,
-    Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
+    self, Align2, Color32, Context, Frame, Id, Popup, PopupCloseBehavior, RectAlign, Response, Role, Sense, Stroke,
+    StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
 pub use self::floating::clear;
@@ -246,7 +246,7 @@ impl<'a> Bars<'a> {
             self.icons.paint(ui.painter(), icon, at, icons::size(), color);
         }
         let tip = if named || tip.starts_with(name) { tip.to_owned() } else { format!("{name}: {tip}") };
-        if response.on_hover_text(tip.clone()).on_disabled_hover_text(tip).clicked() {
+        if response.on_hover_text(tip).clicked() {
             *self.act = Some(act);
         }
     }
@@ -339,10 +339,11 @@ impl<'a> Bars<'a> {
                 self.sizes(ui, subject, sizes, size);
             }
         }
+        let shape = selected.map(|m| &m.shape);
         match subject {
             Tool::Select => self.for_pictures(ui, doc),
             Tool::Balloon => {
-                if let Some(Shape::Balloon { tip, .. }) = selected.map(|m| &m.shape) {
+                if let Some(Shape::Balloon { tip, .. }) = shape {
                     divider(ui);
                     let on = tip.is_some();
                     self.switch(ui, "Pointer", "Point at something, or be text only", on, Act::Pointer(!on));
@@ -350,18 +351,12 @@ impl<'a> Bars<'a> {
             }
             Tool::Sticker => {
                 divider(ui);
-                let shown = selected.and_then(|m| match m.shape {
-                    Shape::Sticker { label, .. } => Some(label),
-                    _ => None,
-                });
-                self.stickers(ui, shown.unwrap_or(looks.label), doc.first_number);
+                let shown = if let Some(Shape::Sticker { label, .. }) = shape { *label } else { looks.label };
+                self.stickers(ui, shown, doc.first_number);
             }
             Tool::Redact => {
-                let shown = selected.and_then(|m| match m.shape {
-                    Shape::Redact { cover, .. } => Some(cover),
-                    _ => None,
-                });
-                self.covers(ui, shown.unwrap_or(looks.cover));
+                let shown = if let Some(Shape::Redact { cover, .. }) = shape { *cover } else { looks.cover };
+                self.covers(ui, shown);
             }
             Tool::Crop | Tool::CutOut | Tool::Area => self.for_area(ui, subject),
             Tool::Box | Tool::Arrow | Tool::Highlight => {}
@@ -472,14 +467,10 @@ impl<'a> Bars<'a> {
             self.switch(ui, "Show the seam", tip, looks.tear, Act::Tear(!looks.tear));
             divider(ui);
         }
-        let apply = match tool {
-            Tool::Crop => "Crop",
-            Tool::CutOut => "Cut out",
-            _ => "",
-        };
-        if !apply.is_empty() {
+        if tool != Tool::Area {
+            let name = if tool == Tool::Crop { "Crop" } else { "Cut out" };
             let kind = if area.is_some() { Kind::Main } else { Kind::Plain };
-            self.word(ui, apply, "Enter", kind, area.is_some(), Act::Apply);
+            self.word(ui, name, "Enter", kind, area.is_some(), Act::Apply);
         }
         ui.add_space(8.0);
         if tool == Tool::CutOut {
@@ -609,7 +600,6 @@ fn wide(ui: &Ui, text: &str, size: f32) -> f32 {
 fn button(ui: &mut Ui, size: egui::Vec2, name: &str, kind: Kind, enabled: bool) -> (Color32, Response) {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(size, sense);
-    let response = response.on_hover_cursor(CursorIcon::Default);
     response.widget_info(|| match kind {
         Kind::Choice(on) | Kind::Toggle(on) => WidgetInfo::selected(Role::Button, enabled, on, name),
         _ => WidgetInfo::labeled(Role::Button, enabled, name),
