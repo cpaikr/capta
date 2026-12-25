@@ -240,8 +240,8 @@ struct Gesture {
     left_text: bool,
 }
 
-/// An earlier state for undo. Steps with the same tag in a row, such as
-/// arrow-key nudges, are undone together.
+/// An earlier state for undo. The tag tells changes that are one step when they
+/// come in a row, such as arrow-key nudges.
 #[derive(Clone, Debug)]
 struct Step {
     before: Document,
@@ -250,7 +250,8 @@ struct Step {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tag {
-    Nudge(Item),
+    /// With how far it has been moved so far.
+    Nudge(Item, Point),
     /// Of the mark at this index.
     Size(usize),
     FirstNumber,
@@ -261,16 +262,6 @@ enum Tag {
 struct Writing {
     mark: usize,
     before: Document,
-}
-
-/// Arrow-key presses so far, on one thing.
-#[derive(Clone, Debug)]
-struct Nudged {
-    item: Item,
-    start: Document,
-    by: Point,
-    /// What they led to. Anything else done since makes this differ.
-    after: Document,
 }
 
 #[derive(Clone, Debug)]
@@ -285,7 +276,6 @@ pub struct Editor {
     area: Option<Rect>,
     gesture: Option<Gesture>,
     writing: Option<Writing>,
-    nudged: Option<Nudged>,
     guides: Vec<Guide>,
 }
 
@@ -304,7 +294,6 @@ impl Editor {
             area: None,
             gesture: None,
             writing: None,
-            nudged: None,
             guides: Vec::new(),
         }
     }
@@ -879,11 +868,15 @@ impl Editor {
     /// worked out together, from where it was before the first.
     pub fn nudge(&mut self, dx: i32, dy: i32) {
         let Some(item) = self.settled() else { return };
-        let last = self.nudged.take().filter(|n| n.item == item && n.after == self.doc);
-        let (start, by) = last.map_or((self.doc.clone(), Point::default()), |n| (n.start, n.by));
-        let by = Point::new(by.x + dx, by.y + dy);
-        self.change(Some(Tag::Nudge(item)), |doc| {
-            *doc = start.clone();
+        let mut by = Point::new(dx, dy);
+        let again = |step: &mut Step| matches!(step.tag, Some(Tag::Nudge(i, _)) if i == item);
+        if let Some(Step { before, tag: Some(Tag::Nudge(_, far)) }) = self.undo.pop_if(again) {
+            by = Point::new(far.x + dx, far.y + dy);
+            self.doc = before;
+            self.redo.clear();
+        }
+        self.change(Some(Tag::Nudge(item, by)), |doc| {
+            let start = doc.clone();
             match item {
                 Item::Mark(i) => doc.marks[i].shift(by.x, by.y),
                 Item::Picture(i) if doc.pictures.len() > 1 => {
@@ -894,7 +887,6 @@ impl Editor {
             }
             doc.settle(&start, &[item]);
         });
-        self.nudged = Some(Nudged { item, start, by, after: self.doc.clone() });
     }
 
     /// Put the selected picture on top of the others, or below them.
@@ -1039,7 +1031,6 @@ impl Editor {
             Some(area) => self.chosen(area).or_else(|| self.whole()),
             None => None,
         };
-        self.nudged = None;
     }
 
     // ---- Text ----------------------------------------------------------
