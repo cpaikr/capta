@@ -352,35 +352,74 @@ Each one leaves a usable app.
 
 ## Waiting for Windows
 
-The editor was written on a Mac, where the Windows code is compiled and linted
-but never linked or run. Check on the owner's PC, in this order:
+A Windows machine in CI runs all tests and then uses capta with real keys and
+clicks: captures, the tray menu, the preview and the editor, with Korean typed into
+it, see `scripts/windows-check.ps1`. It has one small screen at 100 % and no
+graphics card. The rest needs the owner's PC, once and in this order:
 
-1. `cargo test`, then `cargo run --release`.
-2. Typing Korean into a balloon: composing, clicking away in the middle of a
-   syllable, Backspace inside one, a double consonant with Shift, and the
-   candidate window's place. If it fails, compare `windows-reactor` before
-   building further on egui.
-3. That the editor comes to the front, each when it is closed, already open and
-   minimised: from the hotkey, the preview, the pencil button and the tray menu. Also
-   that Office does not show its key tips after the hotkey.
-4. Ctrl+Alt+F10 right after a capture, after a copy from the editor, after a
-   copy in another program, during a capture, and while the editor closes.
-5. That a copy pastes into Excel, Word, Outlook and KakaoTalk, and that images
-   copied from them paste into the editor, transparent ones included. Whether
-   Win+V, the cloud clipboard or a remote desktop changes the clipboard's number,
-   after which Ctrl+Alt+F10 would open a flat image.
-6. The preview: its place at other DPIs and on a second monitor, and that it is
-   never in the next shot, frozen or live.
-7. The open and save dialogs, with the window redrawing behind them. The look in
-   Segoe UI and at 150 %: the names under the tools in a window half a screen wide,
-   both styles of marks with Korean text, the Display menu, and the floating tools,
-   whose settings must not jump when a button is clicked.
-8. Shutting down or logging off just after an edit: the edit must be there next
-   time.
-9. Startup time and memory of the editor (see Targets), and what the tray uses
-   while idle. The tray may now load `dwrite.dll` and Direct3D, because both
-   processes are one program. If that shows in its memory, load them on demand
-   in the linker settings.
+1. **Start.** `cargo run --release`, then set `adjust_region = true` with "Open
+   settings file". Press Ctrl+Alt+F12 at once after choosing that, about ten
+   times: each press starts a capture. If one does not, the hotkey is lost while
+   the file opens, which one line in `app.rs` mends.
+2. **Capture** on both monitors, frozen and live. A quick drag right after the
+   hotkey shows its rectangle at once. The buttons under the region look like the
+   editor's, with a near-black camera on the orange one. While a width is typed and
+   the pointer is at the region's corner, the text at the magnifier does not say
+   "Enter: copy". The preview is in the corner of the right monitor and never in the
+   next shot. After D, the countdown never shows a 0; if it does, one line in
+   `capture.rs` mends it. If the monitors differ in size:
+   - Drag a region over both that takes in the corner without a monitor. Ctrl+Alt+F11
+     takes it again.
+   - Push the pointer against the edge of the smaller one. The highlight should stay
+     on what is there and not jump to the whole screen.
+   - Click a window that hangs below the smaller one. The copy should have no black
+     strip.
+3. **Capture over a program that runs as administrator.** Click into Task
+   Manager, press Ctrl+Alt+F12, move over Task Manager, click a harmless spot,
+   press Esc. The crosshair should follow, the click should take the capture. If
+   it stands still and the click reaches Task Manager, Windows keeps the mouse
+   from capta there, and the capture should end with a message that says so.
+4. **Bring the editor to the front** from the preview, the pencil button and the
+   tray menu, each when it is closed, open and minimised. At 150 % the window is
+   inside the screen, and it opens next time as it was left. After Ctrl+Alt+F10 in
+   Excel or Word, no key tips show there.
+5. **Type Korean into a balloon** and press the Hanja key: the window with the
+   candidates opens beside the text. Typing itself passes in CI, also with a double
+   consonant, Backspace inside a syllable and a click away in the middle of one. If
+   it fails on the PC, compare `windows-reactor` before building further on egui.
+6. **Copy and paste.** A copy goes into Excel, Word, Outlook and KakaoTalk, and
+   images copied there go into the editor, transparent ones too. Ctrl+Alt+F10
+   after a copy opens it with its marks still editable, also with Win+V, the cloud
+   clipboard or a remote desktop in use; those may change the clipboard's number,
+   and then a flat image opens. Try it during a capture and while the editor
+   closes, too.
+7. **Look and feel,** at 150 % and with Korean text in both styles of marks: the
+   names under the tools in a window half a screen wide, the Display menu, the
+   floating tools, a check box, and the reason that shows at a grey button. The
+   window redraws behind the open and save dialogs. The wheel zooms and scrolls in
+   even steps, with the mouse and the touchpad.
+8. **Speed.** From a click on the preview until the editor can be used, less than
+   half a second. Its memory in Task Manager, next to the 290 MB in CI. Pull the
+   corner of a full-screen capture to several times its size: if the editor gets
+   slow or closes, the size needs a limit.
+9. **The times in `capta.log`,** next to those before (see Targets). For each
+   capture: "overlay shown at" 16 to 32 ms, "frozen at" 40 to 62 ms on a quiet PC
+   and about 100 on a busy one, "frames" with a median of 4 to 9 ms, and "lookups"
+   with 6 to 90 ms. If they are no worse, the lines and the code behind them can
+   go. That is group 7 of the audit of 2026-12-25, 144 lines.
+
+Four more were only read in the code. They are rare, so nobody has to try them:
+
+- Capture the Calculator. The library should file it under its own name and not
+  under `ApplicationFrameHost.exe`. It matters once the library can be searched by
+  app (milestone 5).
+- Set the slowest key repeat in Windows and hold D down through the whole
+  countdown. The countdown should not start again. In CI, with the usual repeat, it
+  did not.
+- Take three captures within three seconds, with an arrow key held from the first
+  into the second. The third should not miss that key's first press.
+- If Windows refuses the editor a thread at its start, it should say at once that
+  nothing is saved. It says so only when it is closed.
 
 ## Targets
 
@@ -411,6 +450,9 @@ Guesses to test against, not measurements:
   open question above. Milestone 3 leaves idle memory as it was: at start a
   working set of 19.3-22.5 MB with 2.2 MB private (old build 20.1-22.5 MB
   and 2.2 MB), and 21.7-31.8 MB with 2.5-3.4 MB private after test runs.
+  The editor in the same program costs the tray nothing: in CI, on 2026-12-25, it
+  had a working set of 18.1 MB with 2.8 MB private, and neither Direct3D nor
+  OpenGL was loaded.
 - Preview click to usable editor: under 500 ms. Not measured on a PC yet. The
   Windows machine in CI has two slow cores and no graphics card, so everything is
   drawn in software. There a release build took a median of 0.3 s from its start
@@ -420,7 +462,7 @@ Guesses to test against, not measurements:
 
 ## Next step
 
-Go through "Waiting for Windows" on the owner's PC, starting with Korean typing.
+Go through "Waiting for Windows" on the owner's PC, in one sitting.
 Then discuss with the owner whether two features stay: stickers that line up
 with each other, and the choice to hide the seam of a cut-out (see "Open
 questions"). Then milestone 5.
