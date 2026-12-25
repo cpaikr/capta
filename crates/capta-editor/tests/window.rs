@@ -709,6 +709,17 @@ fn floating_buttons_stay_where_they_are_when_one_is_pressed() {
 }
 
 #[test]
+fn choosing_a_part_to_copy_moves_no_button() {
+    for mut t in [Test::pasted("part"), Test::floating("part-floating")] {
+        t.button("Copy part");
+        let before = ["Undo", "Redo", "Save"].map(|name| t.place(name));
+        t.drag((-60.0, -40.0), (20.0, 10.0));
+        assert_eq!(t.harness.query_all_by_label("Copy part").count(), 2, "the tool and the button");
+        assert_eq!(before, ["Undo", "Redo", "Save"].map(|name| t.place(name)));
+    }
+}
+
+#[test]
 fn a_tall_image_makes_way_for_the_settings_of_a_tool() {
     let mut t = Test::floating("tall");
     t.ctrl(Key::N);

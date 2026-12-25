@@ -226,8 +226,8 @@ impl<'a> Bars<'a> {
             ("Copy", "Copy the finished image (Ctrl+C)")
         };
         let (icon, name) = if self.copied { (Icon::Check, "Copied") } else { (Icon::Copy, label) };
-        // As wide with either name, so nothing beside it jumps.
-        let room = wide(ui, label, 14.0).max(wide(ui, "Copied", 14.0));
+        // As wide with every name, so nothing beside it jumps.
+        let room = wide(ui, "Copy part", 14.0).max(wide(ui, "Copied", 14.0));
         let clicked = self.main(ui, icon, name, room, !self.is_empty()).on_hover_text(tip).clicked();
         self.ask(clicked, Act::Copy);
     }
