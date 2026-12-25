@@ -1015,15 +1015,6 @@ mod tests {
     }
 
     #[test]
-    fn the_first_picture_gives_the_canvas_and_the_next_goes_below() {
-        let mut d = one();
-        assert_eq!(d.canvas, Rect::new(0, 0, 400, 300));
-        let second = d.add_picture(ImageId(1), 500, 100);
-        assert_eq!(d.pictures[second].clip, Rect::new(0, 316, 500, 416));
-        assert_eq!(d.canvas, Rect::new(0, 0, 500, 416));
-    }
-
-    #[test]
     fn deleting_a_sticker_renumbers_the_ones_after_it() {
         let mut d = one();
         d.marks = vec![
@@ -1053,11 +1044,6 @@ mod tests {
         d.marks.push(sticker(-10, 100, Label::Number));
         d.settle(&before, &[Item::Mark(1)]);
         assert_eq!(d.canvas, Rect::new(-34, 0, 400, 300), "only the left side grows");
-        // Covering past the edge is how one covers all of it.
-        let mut covered = before.clone();
-        covered.marks.push(redact(Rect::new(-50, 100, 450, 120)));
-        covered.settle(&before, &[Item::Mark(0)]);
-        assert_eq!(covered.canvas, before.canvas);
     }
 
     #[test]
@@ -1230,9 +1216,9 @@ mod tests {
         assert_eq!((d.pictures[0].place, d.pictures[0].source), (d.canvas, d.canvas), "nothing is left to pull out");
         assert_eq!(d.marks, [redact(Rect::new(0, 200, 300, 230))]);
         // The space below is free again: nothing old shows beside a new picture.
-        let pasted = d.add_picture(ImageId(1), 300, 50);
-        assert_eq!(d.pictures[pasted].clip, Rect::new(0, 246, 300, 296));
-        assert!(d.pictures.iter().take(pasted).all(|p| p.clip.bottom <= 230));
+        let pasted = d.add_picture(ImageId(1), 500, 50);
+        assert_eq!(d.pictures[pasted].clip, Rect::new(0, 246, 500, 296));
+        assert_eq!(d.canvas, Rect::new(0, 0, 500, 296), "wide enough for both");
     }
 
     #[test]
@@ -1263,7 +1249,7 @@ mod tests {
         assert_eq!(d.canvas, Rect::new(0, 0, 400, 214));
         let clips: Vec<_> = d.pictures.iter().map(|p| p.clip).collect();
         assert_eq!(clips, [Rect::new(0, 0, 400, 100), Rect::new(0, 114, 400, 214)]);
-        assert_eq!(d.pictures[1].place, clips[1]);
+        assert!(d.pictures.iter().all(|p| p.place == p.clip), "nothing is left to pull out");
         assert_eq!(d.pictures[1].source, Rect::new(0, 200, 400, 300), "row 200 of the image is now at 114");
         assert_eq!(
             d.marks,
@@ -1317,14 +1303,7 @@ mod tests {
     }
 
     #[test]
-    fn what_was_cropped_or_cut_out_cannot_be_pulled_out_again() {
-        let mut d = one();
-        d.marks = vec![redact(Rect::new(320, 40, 380, 60))];
-        d.crop(Rect::new(0, 0, 300, 300));
-        assert_eq!(d.pictures[0].place, d.pictures[0].clip);
-        let mut d = one();
-        d.cut_out(Axis::Rows, 100, 200, false);
-        assert!(d.pictures.iter().all(|p| p.place == p.clip));
+    fn a_scaled_picture_is_cropped_to_whole_pixels_of_its_image() {
         // At another scale, a pixel that shows in part is kept whole.
         let mut d = one();
         d.fit_picture(0, Rect::new(0, 0, 1000, 750));

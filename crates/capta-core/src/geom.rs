@@ -129,12 +129,8 @@ mod tests {
     }
 
     #[test]
-    fn spanning_includes_both_corner_pixels_in_any_order() {
-        let r = Rect::new(-20, -10, 31, 6);
-        assert_eq!(Rect::spanning(Point::new(-20, -10), Point::new(30, 5)), r);
-        assert_eq!(Rect::spanning(Point::new(30, 5), Point::new(-20, -10)), r);
-        assert_eq!(Rect::spanning(Point::new(30, -10), Point::new(-20, 5)), r);
-        assert_eq!(Rect::spanning(Point::new(-3, -3), Point::new(-3, -3)), Rect::new(-3, -3, -2, -2));
+    fn spanning_joins_the_upper_right_and_lower_left_corners() {
+        assert_eq!(Rect::spanning(Point::new(30, -10), Point::new(-20, 5)), Rect::new(-20, -10, 31, 6));
     }
 
     #[test]

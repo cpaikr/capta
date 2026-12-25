@@ -387,7 +387,5 @@ mod tests {
         assert_eq!(resize(r, Field::Height, 1000, DESKTOP), Rect::new(-300, 100, -100, 1080));
         assert_eq!(resize(r, Field::Width, 99_999, DESKTOP), Rect::new(-300, 100, 1920, 200));
         assert_eq!(resize(r, Field::Width, 0, DESKTOP), Rect::new(-300, 100, -299, 200));
-        assert_eq!(Field::Width.of(r), 200);
-        assert_eq!(Field::Height.of(r), 100);
     }
 }

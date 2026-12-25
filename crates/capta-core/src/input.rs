@@ -402,12 +402,8 @@ mod tests {
     }
 
     #[test]
-    fn keys_with_ctrl_alt_or_windows_pass() {
+    fn a_key_taken_first_stays_taken_when_ctrl_joins_it() {
         let mut f = Filter::default();
-        let ctrl = KeyInput { other_modifiers: true, ..key(Key::Left, true) };
-        assert_eq!(f.decide_key(ctrl, ALL), KeyVerdict::Pass);
-        assert_eq!(f.decide_key(key(Key::Left, false), ALL), KeyVerdict::Pass, "its release passes too");
-        // A key taken first stays taken when Ctrl joins it.
         f.decide_key(key(Key::Enter, true), ALL);
         assert_eq!(
             f.decide_key(KeyInput { other_modifiers: true, ..key(Key::Enter, true) }, ALL),

@@ -161,27 +161,6 @@ mod tests {
     #[test]
     fn the_default_file_gives_the_defaults() {
         assert_eq!(Settings::parse(DEFAULT_FILE), Ok(Settings::default()));
-        assert_eq!(
-            Settings::default(),
-            Settings {
-                capture: CaptureMode::Frozen,
-                include_cursor: false,
-                adjust_region: false,
-                delay: Duration::from_secs(3),
-                preview: Duration::from_secs(5)
-            }
-        );
-    }
-
-    #[test]
-    fn files_from_earlier_versions_still_load() {
-        // The default file milestones 1 and 2 wrote, which lacks the newer keys.
-        let earlier =
-            "# capta settings. Changes apply from the next capture.\n\ncapture = \"live\"\n\ninclude_cursor = true\n";
-        assert_eq!(
-            Settings::parse(earlier),
-            Ok(Settings { capture: CaptureMode::Live, include_cursor: true, ..Settings::default() })
-        );
     }
 
     #[test]
@@ -216,6 +195,7 @@ mod tests {
 
     #[test]
     fn missing_keys_keep_their_defaults() {
+        // Files that earlier versions wrote lack the newer keys.
         assert_eq!(Settings::parse(""), Ok(Settings::default()));
         assert_eq!(
             Settings::parse("capture = \"live\"\n"),

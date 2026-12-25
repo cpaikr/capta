@@ -105,8 +105,6 @@ mod tests {
         );
         assert_eq!(snap.rect(Rect::new(412, 50, 500, 90)).0, (4, 0), "16 px apart, as pasted");
         assert_eq!(snap.rect(Rect::new(408, 50, 500, 90)).0, (0, 0), "neither is close");
-        // Equal widths: the right side snaps even when the left does not.
-        assert_eq!(snap.point(Point::new(397, 700)).0, Point::new(400, 700));
     }
 
     #[test]

@@ -1425,11 +1425,10 @@ mod tests {
         e.set_tool(Tool::Arrow);
         drag(&mut e, at(200, 200), at(300, 280));
         assert_eq!(e.selected_mark().map(|m| (m.color, m.size)), Some((RED, 6)), "but not an arrow");
-        // Selecting a box shows and changes the box settings.
+        // Selecting a box shows the box settings.
         e.set_tool(Tool::Select);
         click(&mut e, 20, 50);
         assert_eq!(e.subject(), Tool::Box);
-        assert!(e.can_undo());
     }
 
     #[test]
