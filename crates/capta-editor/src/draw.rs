@@ -27,7 +27,8 @@ const BORDER: Rgba = Rgba::from_rgb8(0x8C, 0x8C, 0x8C);
 pub const BLOCK: i32 = 16;
 /// The largest side drawn at once; the drawing library counts in `u16`.
 const SHEET: i32 = 4096;
-/// Pixelated areas kept from one drawing to the next.
+/// Pixelated areas kept from one drawing to the next, or as many as there are
+/// marks.
 const KEPT_BLOCKS: usize = 8;
 
 /// An image is larger than can be shown.
@@ -332,7 +333,9 @@ impl Painter {
         }
         let side = square_side(doc, covered);
         let small = Squares { pixels: Arc::new(self.average(&under, covered, side)), side };
-        if self.blocks.len() >= KEPT_BLOCKS {
+        // One that is not kept is drawn again for each one over it, and those
+        // for each one over them.
+        if self.blocks.len() >= KEPT_BLOCKS.max(doc.marks.len()) {
             self.blocks.remove(0);
         }
         self.blocks.push(Blocks { under, area: covered, small: small.clone() });
@@ -622,6 +625,18 @@ mod tests {
             assert_eq!(painter(&[(0, &turned)]).flatten(&doc, area), Some(first.clone()), "{cover:?}");
             assert_ne!(pixel(&first, 8, 8), 0xFF20_2020, "it is not simply black");
         }
+    }
+
+    /// One that is not would be drawn again for each one over it, which takes
+    /// twice as long with every further one.
+    #[test]
+    fn many_pixelated_areas_on_one_another_are_all_kept_for_the_next_drawing() {
+        let mut p = painter(&[(0, &noise(60, 60))]);
+        let cover = |i| Shape::Redact { area: Rect::new(i, i, 40 + i, 40 + i), cover: Cover::Pixelate };
+        let marks: Vec<Mark> = (0..12).map(|i| mark(cover(i), Looks::default().highlight)).collect();
+        let doc = document(vec![picture(0, Rect::new(0, 0, 60, 60))], marks);
+        let _ = p.paint(&doc, doc.canvas);
+        assert_eq!(p.blocks.len(), 12);
     }
 
     #[test]
