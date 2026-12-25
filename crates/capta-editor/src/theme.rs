@@ -3,9 +3,7 @@
 use std::sync::Arc;
 
 use capta_core::edit::Color;
-use eframe::egui::{
-    Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Shadow, Stroke, Theme,
-};
+use eframe::egui::{Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, Shadow, Stroke, Theme};
 
 use crate::text::Fonts;
 
@@ -57,10 +55,6 @@ pub const MARKER_NAMES: [&str; 5] = ["Yellow", "Green", "Blue", "Pink", "Orange"
 pub fn screen(color: Color) -> Color32 {
     let [b, g, r, _] = color.0.to_le_bytes();
     Color32::from_rgb(r, g, b)
-}
-
-pub const fn font(size: f32) -> FontId {
-    FontId::proportional(size)
 }
 
 pub fn apply(ctx: &Context, fonts: &mut Fonts) {

@@ -9,8 +9,8 @@ mod floating;
 
 use capta_core::edit::{Axis, Color, Cover, Document, Editor, Item, Label, Shape, Style, Tool};
 use eframe::egui::{
-    self, Align2, Color32, Context, Frame, Id, Popup, PopupCloseBehavior, RectAlign, Response, Role, Sense, Stroke,
-    StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
+    self, Align2, Color32, Context, FontId, Frame, Id, Popup, PopupCloseBehavior, RectAlign, Response, Role, Sense,
+    Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
 pub use self::floating::clear;
@@ -248,7 +248,7 @@ impl<'a> Bars<'a> {
         let at = response.rect.center();
         if named {
             self.icons.paint(ui.painter(), icon, at - vec2(0.0, 7.0), icons::GRID, color);
-            ui.painter().text(at + vec2(0.0, 14.0), Align2::CENTER_CENTER, name, theme::font(11.0), color);
+            ui.painter().text(at + vec2(0.0, 14.0), Align2::CENTER_CENTER, name, FontId::proportional(11.0), color);
         } else {
             self.icons.paint(ui.painter(), icon, at, icons::GRID, color);
         }
@@ -262,13 +262,13 @@ impl<'a> Bars<'a> {
         // The icon, 17 wide, and a gap of 6 before the word.
         let left = response.rect.center() - vec2(wide(ui, name, 14.0) / 2.0 + 11.5, 0.0);
         self.icons.paint(ui.painter(), icon, left + vec2(8.5, 0.0), 17.0, color);
-        ui.painter().text(left + vec2(23.0, 0.0), Align2::LEFT_CENTER, name, theme::font(14.0), color);
+        ui.painter().text(left + vec2(23.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(14.0), color);
         response
     }
 
     /// A button with a word on it.
     fn word(&mut self, ui: &mut Ui, name: &str, tip: &str, kind: Kind, enabled: bool, act: Act) {
-        let galley = ui.painter().layout_no_wrap(name.to_owned(), theme::font(13.0), Color32::PLACEHOLDER);
+        let galley = ui.painter().layout_no_wrap(name.to_owned(), FontId::proportional(13.0), Color32::PLACEHOLDER);
         let (color, response) = button(ui, vec2(galley.size().x + 20.0, 28.0), name, kind, enabled);
         ui.painter().galley(response.rect.center() - galley.size() / 2.0, galley, color);
         let response = if tip.is_empty() { response } else { response.on_hover_text(tip) };
@@ -287,7 +287,8 @@ impl<'a> Bars<'a> {
         } else {
             ui.painter().rect_stroke(mark, 3.0, Stroke::new(1.0, QUIET), StrokeKind::Inside);
         }
-        ui.painter().text(rect.left_center() + vec2(27.0, 0.0), Align2::LEFT_CENTER, name, theme::font(13.0), color);
+        let left = rect.left_center() + vec2(27.0, 0.0);
+        ui.painter().text(left, Align2::LEFT_CENTER, name, FontId::proportional(13.0), color);
         response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, name));
         self.ask(response.on_hover_text(tip).clicked(), act);
     }
@@ -317,7 +318,7 @@ impl<'a> Bars<'a> {
         let doc = editor.doc();
         let selected = editor.selected_mark();
         if selected.is_some_and(|m| matches!(m.shape, Shape::Tear { .. })) {
-            ui.label(egui::RichText::new("Seam of a cut-out").font(theme::font(13.0)).color(QUIET));
+            ui.label(egui::RichText::new("Seam of a cut-out").font(FontId::proportional(13.0)).color(QUIET));
             return;
         }
         let subject = editor.subject();
@@ -383,7 +384,7 @@ impl<'a> Bars<'a> {
             let step = f32::from(step);
             match tool {
                 Tool::Balloon => {
-                    painter.text(at, Align2::CENTER_CENTER, "A", theme::font(step.mul_add(2.6, 10.0)), color);
+                    painter.text(at, Align2::CENTER_CENTER, "A", FontId::proportional(step.mul_add(2.6, 10.0)), color);
                 }
                 Tool::Sticker => {
                     painter.circle_filled(at, step.mul_add(1.5, 4.0), color);
@@ -408,7 +409,7 @@ impl<'a> Bars<'a> {
         self.small(ui, Icon::Minus, "Start one lower", numbers && first > 0, Act::FirstNumber(first - 1));
         let (rect, _) = ui.allocate_exact_size(vec2(58.0, 28.0), Sense::hover());
         let (from, color) = (format!("From {first}"), if numbers { TEXT } else { DISABLED });
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, from, theme::font(13.0), color);
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, from, FontId::proportional(13.0), color);
         self.small(ui, Icon::Plus, "Start one higher", numbers && first < 999, Act::FirstNumber(first + 1));
     }
 
@@ -484,12 +485,12 @@ impl<'a> Bars<'a> {
             if !self.is_empty() {
                 self.zoom(ui);
                 ui.add_space(10.0);
-                ui.label(egui::RichText::new(self.size()).font(theme::font(12.0)).color(QUIET));
+                ui.label(egui::RichText::new(self.size()).font(FontId::proportional(12.0)).color(QUIET));
                 ui.add_space(6.0);
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 let (text, color) = self.note().unwrap_or(("", QUIET));
-                let text = egui::RichText::new(text).font(theme::font(12.0)).color(color);
+                let text = egui::RichText::new(text).font(FontId::proportional(12.0)).color(color);
                 ui.add(egui::Label::new(text).truncate());
             });
         });
@@ -522,7 +523,7 @@ impl<'a> Bars<'a> {
         };
         let percent = format!("{:.0} %", zoom * 100.0);
         let (color, response) = button(ui, vec2(48.0, 24.0), name, Kind::Plain, true);
-        ui.painter().text(response.rect.center(), Align2::CENTER_CENTER, percent, theme::font(12.0), color);
+        ui.painter().text(response.rect.center(), Align2::CENTER_CENTER, percent, FontId::proportional(12.0), color);
         let tip = match self.layout {
             Layout::Rows => name.to_owned(),
             // Nothing else says how large the image is.
@@ -546,13 +547,13 @@ impl<'a> Bars<'a> {
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             ui.add_space((ui.available_height() / 2.0 - 70.0).max(12.0));
-            ui.label(egui::RichText::new("Start with an image").font(theme::font(20.0)).color(TEXT));
+            ui.label(egui::RichText::new("Start with an image").font(FontId::proportional(20.0)).color(TEXT));
             let how = if earlier {
                 "Paste a capture, drop a file here, or open an earlier one below."
             } else {
                 "Paste a capture, or drop a file here."
             };
-            ui.label(egui::RichText::new(how).font(theme::font(13.0)).color(QUIET));
+            ui.label(egui::RichText::new(how).font(FontId::proportional(13.0)).color(QUIET));
             ui.add_space(10.0);
             // Both buttons and the space between them.
             let (paste, add) = (wide(ui, "Paste", 14.0), wide(ui, "Add a file", 13.0));
@@ -571,13 +572,13 @@ fn quiet(ui: &mut Ui, text: &str, size: f32, room: f32, color: Color32) {
     let row = egui::Layout::left_to_right(egui::Align::Center);
     ui.allocate_ui_with_layout(vec2(room, 28.0), row, |ui| {
         ui.set_min_width(room);
-        ui.label(egui::RichText::new(text).font(theme::font(size)).color(color));
+        ui.label(egui::RichText::new(text).font(FontId::proportional(size)).color(color));
     });
 }
 
 /// How wide a word is.
 fn wide(ui: &Ui, text: &str, size: f32) -> f32 {
-    ui.painter().layout_no_wrap(text.to_owned(), theme::font(size), Color32::PLACEHOLDER).size().x
+    ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(size), Color32::PLACEHOLDER).size().x
 }
 
 /// The part all buttons share: size, background, focus ring and what screen

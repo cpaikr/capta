@@ -3,12 +3,12 @@
 
 use capta_core::edit::{Color, Item, Shape, Tool};
 use eframe::egui::{
-    Align2, Area, Context, Frame, Id, Label, LayerId, Margin, Order, Popup, PopupCloseBehavior, Pos2, Rect, RectAlign,
-    Stroke, Ui, Vec2, WidgetInfo, pos2, vec2,
+    Align2, Area, Context, FontId, Frame, Id, Label, LayerId, Margin, Order, Popup, PopupCloseBehavior, Pos2, Rect,
+    RectAlign, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use super::{Bars, Role, divider, in_place, menu, swatch};
-use crate::theme::{self, BAR, BAR_RADIUS, LINE, SHADOW};
+use crate::theme::{BAR, BAR_RADIUS, LINE, SHADOW};
 use crate::view::MARGIN;
 use crate::window::REACH;
 
@@ -101,7 +101,7 @@ impl Bars<'_> {
             let area = Area::new(id).pivot(Align2::CENTER_CENTER).fixed_pos(middle).interactable(false);
             area.fade_in(false).show(ctx, |ui| {
                 let width = (width - margin.sum().x).max(100.0);
-                let text = ui.painter().layout(text.to_owned(), theme::font(12.0), color, width);
+                let text = ui.painter().layout(text.to_owned(), FontId::proportional(12.0), color, width);
                 look().inner_margin(margin).show(ui, |ui| ui.add(Label::new(text)));
             });
         });

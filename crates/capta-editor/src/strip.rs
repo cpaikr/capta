@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use capta_core::image::Image;
 use eframe::egui::{
-    self, Align2, Color32, ColorImage, Context, Pos2, Rect, Role, Sense, Stroke, StrokeKind, TextureHandle,
+    self, Align2, Color32, ColorImage, Context, FontId, Pos2, Rect, Role, Sense, Stroke, StrokeKind, TextureHandle,
     TextureOptions, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
@@ -116,7 +116,7 @@ pub fn tile(ui: &mut Ui, size: Vec2, name: &str, current: bool) -> (Rect, egui::
 
 pub fn caption(ui: &Ui, rect: Rect, text: &str, color: Color32) {
     let at = pos2(rect.center().x, rect.bottom() + 10.0);
-    ui.painter().text(at, Align2::CENTER_CENTER, text, theme::font(11.0), color);
+    ui.painter().text(at, Align2::CENTER_CENTER, text, FontId::proportional(11.0), color);
 }
 
 /// How long ago a capture was taken, in words.

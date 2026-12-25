@@ -5,8 +5,8 @@ use capta_core::edit::{Bend, Document, Label, MAX_LINE, Mark, PADDING, RED, Shap
 use capta_core::geom::{Point, Rect};
 use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::{
-    self, Align2, Color32, ColorImage, Id, Popup, PopupCloseBehavior, Pos2, RectAlign, TextureOptions, Ui, Vec2, pos2,
-    vec2,
+    self, Align2, Color32, ColorImage, FontId, Id, Popup, PopupCloseBehavior, Pos2, RectAlign, TextureOptions, Ui,
+    Vec2, pos2, vec2,
 };
 
 use super::{Act, Bars, Kind, button, menu, wide};
@@ -14,7 +14,7 @@ use crate::draw::Painter;
 use crate::icons::Icon;
 use crate::library::Layout;
 use crate::strip::{caption, tile};
-use crate::theme::{self, ACCENT, BAR, QUIET, STAGE, TEXT};
+use crate::theme::{ACCENT, BAR, QUIET, STAGE, TEXT};
 
 const TILE: Vec2 = vec2(156.0, 92.0);
 /// From the edge of a tile to its picture, which leaves room for the ring.
@@ -68,7 +68,7 @@ impl Bars<'_> {
                 let left = response.rect.left_center();
                 self.icons.paint(ui.painter(), Icon::Display, left + vec2(16.0, 0.0), 16.0, color);
                 let text = left + vec2(28.0, 0.0);
-                ui.painter().text(text, Align2::LEFT_CENTER, name, theme::font(12.0), color);
+                ui.painter().text(text, Align2::LEFT_CENTER, name, FontId::proportional(12.0), color);
                 response
             }
             Layout::Floating => {
@@ -114,8 +114,8 @@ impl Bars<'_> {
 fn heading(ui: &mut Ui, name: &str, scope: &str) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
-        ui.label(egui::RichText::new(name).font(theme::font(13.0)).color(TEXT));
-        ui.label(egui::RichText::new(scope).font(theme::font(12.0)).color(QUIET));
+        ui.label(egui::RichText::new(name).font(FontId::proportional(13.0)).color(TEXT));
+        ui.label(egui::RichText::new(scope).font(FontId::proportional(12.0)).color(QUIET));
     });
 }
 
