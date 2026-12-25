@@ -956,6 +956,20 @@ fn deleting_what_is_not_finished_leaves_nothing_behind() {
 }
 
 #[test]
+fn a_drag_that_is_not_finished_is_not_saved() {
+    let mut t = Test::pasted("unfinished");
+    t.key(Key::B);
+    t.harness.hover_at(t.middle);
+    t.harness.run_steps(1);
+    t.harness.drag_at(t.middle);
+    t.harness.run_steps(1);
+    t.harness.hover_at(t.middle + vec2(80.0, 50.0));
+    t.steps();
+    t.ctrl(Key::N);
+    assert!(t.close()[0].doc.marks.is_empty());
+}
+
+#[test]
 fn edits_that_cannot_be_saved_hold_the_window_open_once() {
     let mut t = Test::pasted("stuck");
     assert!(t.closes(), "everything is saved");

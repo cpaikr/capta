@@ -412,9 +412,11 @@ impl Window {
         self.add_files(ctx, &paths);
     }
 
-    /// Leave the text, and give the edits to the library.
+    /// Leave the text, take back a drag that is not finished, and give the
+    /// edits to the library.
     fn keep(&mut self) {
         self.end_writing();
+        self.editor.finish();
         self.store();
     }
 
