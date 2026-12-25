@@ -177,27 +177,25 @@ impl Highlight {
     /// it. Otherwise the highlight goes back to the innermost level, and steps
     /// made on a leaf lookup are replayed once its parents arrive.
     pub fn replace(&mut self, levels: Vec<Level>, stage: Stage) {
+        let mut index = 0;
         if self.index > 0
             && let Some(picked) = self.current()
         {
             if let Some(i) = levels.iter().position(|l| l.rect == picked.rect) {
-                self.levels = levels;
-                self.index = i;
-                self.partial = false;
-                self.queued = 0;
-                return;
-            }
-            if stage != Stage::Final && levels.first().is_some_and(|l| picked.rect.encloses(&l.rect)) {
+                index = i;
+            } else if stage != Stage::Final && levels.first().is_some_and(|l| picked.rect.encloses(&l.rect)) {
                 return;
             }
         }
-        self.levels = levels;
-        self.index = 0;
-        if stage == Stage::Leaf {
-            self.partial = true;
+        // Steps go on waiting while the pointer moves within the level they
+        // were made on.
+        if stage == Stage::Leaf && self.current().map(|l| l.rect) != levels.get(index).map(|l| l.rect) {
             self.queued = 0;
-        } else {
-            self.partial = false;
+        }
+        self.levels = levels;
+        self.index = index;
+        self.partial = stage == Stage::Leaf;
+        if !self.partial {
             let queued = std::mem::take(&mut self.queued);
             self.step(queued);
         }
@@ -404,6 +402,21 @@ mod tests {
         h.replace(vec![level(r(80, 80, 90, 90), LevelKind::Element), window], Stage::Leaf);
         h.replace(vec![level(r(80, 80, 90, 90), LevelKind::Element), window], Stage::Final);
         assert_eq!(h.current().map(|l| l.kind), Some(LevelKind::Element));
+        // The pointer moved on within the leaf: its steps still wait.
+        h.replace(vec![leaf, window], Stage::Leaf);
+        h.step(1);
+        h.replace(vec![leaf, window], Stage::Leaf);
+        h.replace(vec![leaf, parent, window], Stage::Final);
+        assert_eq!(h.current(), Some(parent));
+        // And back in from the window, which a leaf lookup has too.
+        h.step(1);
+        h.replace(vec![leaf, window], Stage::Leaf);
+        assert!(!h.step(-1), "waits, so one step reaches the parent rather than the leaf");
+        h.replace(vec![other, window], Stage::Leaf);
+        assert_eq!(h.current(), Some(window));
+        h.replace(vec![other, parent, window], Stage::Final);
+        assert_eq!(h.current(), Some(parent));
+        h.step(-1);
         // A windows lookup can be stepped at once: an element may never come.
         h.replace(vec![level(r(1, 1, 9, 9), LevelKind::ChildWindow), window], Stage::Windows);
         assert!(h.step(1));
