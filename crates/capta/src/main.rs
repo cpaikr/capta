@@ -23,8 +23,6 @@ mod uia;
 mod watchdog;
 mod window;
 
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
-use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 use windows::core::{HSTRING, w};
@@ -53,16 +51,10 @@ fn main() {
         return;
     }
 
-    // SAFETY: a named mutex that lives until the process ends. Only its
-    // existence matters.
-    let already_running = unsafe {
-        let mutex = CreateMutexW(None, false, w!("Local\\capta-tray"));
-        mutex.is_err() || GetLastError() == ERROR_ALREADY_EXISTS
-    };
-    if already_running {
+    let Ok(Some(_only)) = editor::claim(w!("Local\\capta-tray")) else {
         log::info("another capta is already running; exiting");
         fatal("capta is already running. Look for its icon in the notification area.");
-    }
+    };
 
     if let Err(e) = watchdog::start() {
         log::error(format_args!("could not start the watchdog: {e}"));

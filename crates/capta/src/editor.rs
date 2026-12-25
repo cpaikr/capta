@@ -99,7 +99,7 @@ fn tell(inbox: HWND, open: Open) -> windows::core::Result<()> {
 pub fn run(open: Open) -> Result<(), String> {
     let started = Instant::now();
     let _only = loop {
-        if let Some(claim) = claim().map_err(|e| e.to_string())? {
+        if let Some(claim) = claim(w!("Local\\capta-editor")).map_err(|e| e.to_string())? {
             break claim;
         }
         if let Some(inbox) = inbox() {
@@ -118,12 +118,12 @@ pub fn run(open: Open) -> Result<(), String> {
     ended
 }
 
-/// The right to be the only editor, held until the process ends.
-fn claim() -> windows::core::Result<Option<Owned<HANDLE>>> {
+/// The right to be the only process of this name, held until it is dropped.
+pub fn claim(name: PCWSTR) -> windows::core::Result<Option<Owned<HANDLE>>> {
     // SAFETY: a named mutex of which only the existence matters, closed when
     // dropped. The error code is read before anything else can change it.
     unsafe {
-        let mutex = CreateMutexW(None, false, w!("Local\\capta-editor"))?;
+        let mutex = CreateMutexW(None, false, name)?;
         let taken = GetLastError() == ERROR_ALREADY_EXISTS;
         let mutex = Owned::new(mutex);
         Ok((!taken).then_some(mutex))
