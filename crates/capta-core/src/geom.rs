@@ -124,10 +124,6 @@ impl Rect {
 mod tests {
     use super::*;
 
-    fn area(rects: &[Rect]) -> i64 {
-        rects.iter().map(|r| i64::from(r.width()) * i64::from(r.height())).sum()
-    }
-
     #[test]
     fn spanning_joins_the_upper_right_and_lower_left_corners() {
         assert_eq!(Rect::spanning(Point::new(30, -10), Point::new(-20, 5)), Rect::new(-20, -10, 31, 6));
@@ -157,7 +153,7 @@ mod tests {
         let outer = Rect::new(-10, -10, 10, 10);
         let pieces = outer.subtract(&Rect::new(-2, -3, 4, 5));
         assert_eq!(pieces.len(), 4);
-        assert_eq!(area(&pieces), 400 - 6 * 8);
+        assert_eq!(pieces.iter().map(|r| r.width() * r.height()).sum::<i32>(), 400 - 6 * 8);
         for (i, a) in pieces.iter().enumerate() {
             assert!(outer.encloses(a));
             for b in &pieces[i + 1..] {

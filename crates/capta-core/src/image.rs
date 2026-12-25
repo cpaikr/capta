@@ -230,10 +230,10 @@ fn len(width: i32, height: i32) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn image(width: i32, height: i32, px: &[u32]) -> Image {
+    pub(crate) fn image(width: i32, height: i32, px: &[u32]) -> Image {
         Image::from_pixels(width, height, px.to_vec()).expect("test sizes match")
     }
 

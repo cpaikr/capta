@@ -236,10 +236,6 @@ mod tests {
         levels.iter().map(|l| l.kind).collect()
     }
 
-    fn level(rect: Rect, kind: LevelKind) -> Level {
-        Level { rect, kind }
-    }
-
     #[test]
     fn chain_clips_drops_repeats_and_only_grows() {
         let window = r(-1000, 0, 0, 600);
@@ -334,9 +330,9 @@ mod tests {
 
     fn final_levels() -> Vec<Level> {
         vec![
-            level(r(0, 0, 10, 10), LevelKind::Element),
-            level(r(0, 0, 50, 50), LevelKind::Element),
-            level(r(0, 0, 99, 99), LevelKind::Window),
+            Level { rect: r(0, 0, 10, 10), kind: Element },
+            Level { rect: r(0, 0, 50, 50), kind: Element },
+            Level { rect: r(0, 0, 99, 99), kind: Window },
         ]
     }
 
@@ -362,13 +358,13 @@ mod tests {
         h.step(1);
         // A sibling inside the same parent: its leaf lookup is ignored, the
         // final one confirms the parent.
-        let sibling = level(r(20, 20, 30, 30), LevelKind::Element);
+        let sibling = Level { rect: r(20, 20, 30, 30), kind: Element };
         h.replace(vec![sibling, window], Stage::Leaf);
         assert_eq!(h.current(), Some(parent));
         h.replace(vec![sibling, parent, window], Stage::Final);
         assert_eq!(h.current(), Some(parent));
         // Out of the parent: the leaf applies at once.
-        let away = level(r(60, 60, 70, 70), LevelKind::Element);
+        let away = Level { rect: r(60, 60, 70, 70), kind: Element };
         h.replace(vec![away, window], Stage::Leaf);
         assert_eq!(h.current(), Some(away));
         // Not stepped out: a new lookup starts at its innermost level.
@@ -378,11 +374,11 @@ mod tests {
         h.step(2);
         h.replace(vec![away, window], Stage::Leaf);
         assert_eq!(h.current(), Some(window));
-        h.replace(vec![away, level(r(55, 55, 90, 90), LevelKind::Element), window], Stage::Final);
+        h.replace(vec![away, Level { rect: r(55, 55, 90, 90), kind: Element }, window], Stage::Final);
         assert_eq!(h.current(), Some(window));
         assert!(h.step(-1), "the leaf lookup's level is steppable");
         // A final lookup without the picked rectangle starts over.
-        h.replace(vec![level(r(10, 10, 20, 20), LevelKind::Element), window], Stage::Final);
+        h.replace(vec![Level { rect: r(10, 10, 20, 20), kind: Element }, window], Stage::Final);
         assert_eq!(h.current().map(|l| l.rect), Some(r(10, 10, 20, 20)));
     }
 
@@ -395,12 +391,12 @@ mod tests {
         h.replace(vec![leaf, parent, window], Stage::Final);
         assert_eq!(h.current(), Some(parent));
         // A new leaf drops steps queued for the previous one.
-        let other = level(r(60, 60, 70, 70), LevelKind::Element);
+        let other = Level { rect: r(60, 60, 70, 70), kind: Element };
         h.step(-1);
         h.replace(vec![other, window], Stage::Leaf);
         h.step(1);
-        h.replace(vec![level(r(80, 80, 90, 90), LevelKind::Element), window], Stage::Leaf);
-        h.replace(vec![level(r(80, 80, 90, 90), LevelKind::Element), window], Stage::Final);
+        h.replace(vec![Level { rect: r(80, 80, 90, 90), kind: Element }, window], Stage::Leaf);
+        h.replace(vec![Level { rect: r(80, 80, 90, 90), kind: Element }, window], Stage::Final);
         assert_eq!(h.current().map(|l| l.kind), Some(LevelKind::Element));
         // The pointer moved on within the leaf: its steps still wait.
         h.replace(vec![leaf, window], Stage::Leaf);
@@ -418,7 +414,7 @@ mod tests {
         assert_eq!(h.current(), Some(parent));
         h.step(-1);
         // A windows lookup can be stepped at once: an element may never come.
-        h.replace(vec![level(r(1, 1, 9, 9), LevelKind::ChildWindow), window], Stage::Windows);
+        h.replace(vec![Level { rect: r(1, 1, 9, 9), kind: ChildWindow }, window], Stage::Windows);
         assert!(h.step(1));
         assert_eq!(h.current(), Some(window));
     }

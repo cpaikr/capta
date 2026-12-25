@@ -278,10 +278,6 @@ mod tests {
 
     const MONITOR: Rect = Rect::new(-1920, 0, 0, 1080);
 
-    fn style() -> Style {
-        Style::for_dpi(96)
-    }
-
     fn view(x: i32, y: i32, selection: Option<Rect>) -> View {
         View { cursor: Point::new(x, y), selection, level: None, toolbar: None }
     }
@@ -319,7 +315,7 @@ mod tests {
 
     #[test]
     fn layout_keeps_the_loupe_parts_inside_its_bounds() {
-        let s = style();
+        let s = Style::for_dpi(96);
         let m = Marks::layout(&view(-500, 300, None), MONITOR, &s, (200, 16));
         let l = m.loupe.expect("a loupe");
         assert_eq!(l.bounds.width(), 208, "the label is wider than the magnifier");
@@ -331,7 +327,7 @@ mod tests {
 
     #[test]
     fn changed_area_while_dragging_is_thin_strips() {
-        let s = style();
+        let s = Style::for_dpi(96);
         let a = Marks::layout(&view(-500, 300, Some(Rect::new(-900, 100, -499, 301))), MONITOR, &s, (100, 16));
         let b = Marks::layout(&view(-498, 300, Some(Rect::new(-900, 100, -497, 301))), MONITOR, &s, (100, 16));
         let dirty = a.changed(&b, &s);
@@ -367,7 +363,7 @@ mod tests {
 
     #[test]
     fn handles_show_only_while_adjusting_and_are_repainted_when_they_move() {
-        let s = style();
+        let s = Style::for_dpi(96);
         let region = Rect::new(-900, 100, -500, 301);
         let plain = Marks::layout(&view(-500, 300, Some(region)), MONITOR, &s, (100, 16));
         assert_eq!(plain.handles, None);
@@ -399,7 +395,7 @@ mod tests {
 
     #[test]
     fn a_new_size_repaints_the_toolbar_even_where_it_stays() {
-        let s = style();
+        let s = Style::for_dpi(96);
         // The top edge moves up: the toolbar below keeps its place.
         let a = Marks::layout(&adjusting_view(-500, 100, Rect::new(-900, 100, -500, 301)), MONITOR, &s, (100, 16));
         let b = Marks::layout(&adjusting_view(-500, 90, Rect::new(-900, 90, -500, 301)), MONITOR, &s, (100, 16));
@@ -410,7 +406,7 @@ mod tests {
 
     #[test]
     fn the_crosshair_and_loupe_hide_on_the_toolbar() {
-        let s = style();
+        let s = Style::for_dpi(96);
         let region = Rect::new(-900, 100, -500, 301);
         let off = Marks::layout(&adjusting_view(-500, 300, region), MONITOR, &s, (100, 16));
         let bar = off.toolbar.expect("a toolbar").layout;
@@ -427,7 +423,7 @@ mod tests {
 
     #[test]
     fn unchanged_marks_still_repaint_the_loupe() {
-        let s = style();
+        let s = Style::for_dpi(96);
         let m = Marks::layout(&view(-500, 300, None), MONITOR, &s, (100, 16));
         assert_eq!(m.changed(&m, &s), vec![m.loupe.expect("a loupe").bounds]);
     }

@@ -143,10 +143,7 @@ pub fn read(bytes: &[u8]) -> Option<Image> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn image(width: i32, height: i32, px: &[u32]) -> Image {
-        Image::from_pixels(width, height, px.to_vec()).expect("test sizes match")
-    }
+    use crate::image::tests::image;
 
     /// A header of `size` bytes with the given fields, and what follows it.
     fn dib(size: u32, (w, h): (i32, i32), bits: u16, compression: u32, masks: &[u32], rest: &[u8]) -> Vec<u8> {

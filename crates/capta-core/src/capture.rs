@@ -831,6 +831,14 @@ mod tests {
         Step::Carry { redraw: false, look_up: Some(LookUp::Windows(p)), pointer: None }
     }
 
+    fn ask_windows(p: Point) -> Step {
+        Step::Carry { redraw: true, look_up: Some(LookUp::Windows(p)), pointer: None }
+    }
+
+    fn pointer_to(p: Point) -> Step {
+        Step::Carry { redraw: true, look_up: None, pointer: Some(p) }
+    }
+
     /// A session at a point inside the button, with the button found.
     fn on_button() -> Session {
         let mut s = start_at(-850, 120);
@@ -992,10 +1000,7 @@ mod tests {
     fn a_click_before_any_answer_takes_the_windows_at_the_click() {
         let mut s = start_at(-850, 120);
         s.handle(ms(5), Event::LeftDown(pt(-850, 120)));
-        assert_eq!(
-            s.handle(ms(6), Event::LeftUp(pt(-850, 120))),
-            Step::Carry { redraw: true, look_up: Some(LookUp::Windows(pt(-850, 120))), pointer: None }
-        );
+        assert_eq!(s.handle(ms(6), Event::LeftUp(pt(-850, 120))), ask_windows(pt(-850, 120)));
         assert_eq!(s.handle(ms(7), Event::Wheel(WHEEL_NOTCH)), Step::STAY);
         assert_eq!(s.handle(ms(8), found(pt(-1, 1), Stage::Final, &[])), Step::STAY, "another point");
         assert_eq!(s.handle(ms(8), windows(pt(-850, 120))), Step::End(End::Take(WINDOW)));
@@ -1008,10 +1013,7 @@ mod tests {
         s.handle(ms(20), Event::Moved(pt(-1800, 700)));
         assert_eq!(s.view().selection, Some(BUTTON), "still the old answer");
         s.handle(ms(21), Event::LeftDown(pt(-1800, 700)));
-        assert_eq!(
-            s.handle(ms(22), Event::LeftUp(pt(-1800, 700))),
-            Step::Carry { redraw: true, look_up: Some(LookUp::Windows(pt(-1800, 700))), pointer: None }
-        );
+        assert_eq!(s.handle(ms(22), Event::LeftUp(pt(-1800, 700))), ask_windows(pt(-1800, 700)));
         assert_eq!(s.handle(ms(23), windows(pt(-1800, 700))), Step::End(End::Take(LEFT.work)));
     }
 
@@ -1109,10 +1111,7 @@ mod tests {
         let mut s = start_at(-500, 500);
         s.handle(ms(1), Event::LeftDown(pt(-500, 500)));
         // One pixel is under the threshold for the mouse, but a key means it.
-        assert_eq!(
-            s.handle(ms(2), key(Key::Right)).clone(),
-            Step::Carry { redraw: true, look_up: None, pointer: Some(pt(-499, 500)) }
-        );
+        assert_eq!(s.handle(ms(2), key(Key::Right)), pointer_to(pt(-499, 500)));
         assert_eq!(s.view().selection, Some(Rect::new(-500, 500, -498, 501)));
         s.handle(ms(3), shifted(Key::Down));
         s.handle(ms(4), Event::Moved(pt(-480, 510)));
@@ -1128,11 +1127,7 @@ mod tests {
         let mut s = on_button();
         assert_eq!(s.handle(ms(20), key(Key::Enter)), Step::End(End::Take(BUTTON)));
         let mut s = start_at(-850, 120);
-        assert_eq!(
-            s.handle(ms(5), key(Key::Enter)),
-            Step::Carry { redraw: true, look_up: Some(LookUp::Windows(pt(-850, 120))), pointer: None },
-            "nothing found yet"
-        );
+        assert_eq!(s.handle(ms(5), key(Key::Enter)), ask_windows(pt(-850, 120)), "nothing found yet");
         assert_eq!(s.handle(ms(6), windows(pt(-850, 120))), Step::End(End::Take(WINDOW)));
     }
 
@@ -1238,10 +1233,7 @@ mod tests {
     #[test]
     fn arrows_move_the_corner_the_drag_ended_on() {
         let mut s = adjusting();
-        assert_eq!(
-            s.handle(ms(4), key(Key::Right)),
-            Step::Carry { redraw: true, look_up: None, pointer: Some(pt(201, 150)) }
-        );
+        assert_eq!(s.handle(ms(4), key(Key::Right)), pointer_to(pt(201, 150)));
         s.handle(ms(5), shifted(Key::Up));
         assert_eq!(s.view().selection, Some(Rect::new(100, 100, 202, 141)));
         assert_eq!(s.view().cursor, pt(201, 140), "the pointer stays on the corner");
@@ -1311,10 +1303,7 @@ mod tests {
     fn an_arrow_while_an_edge_is_held_moves_the_pointer_and_the_edge() {
         let mut s = adjusting();
         s.handle(ms(4), Event::LeftDown(pt(201, 125)));
-        assert_eq!(
-            s.handle(ms(5), shifted(Key::Right)),
-            Step::Carry { redraw: true, look_up: None, pointer: Some(pt(211, 125)) }
-        );
+        assert_eq!(s.handle(ms(5), shifted(Key::Right)), pointer_to(pt(211, 125)));
         assert_eq!(s.view().selection, Some(Rect::new(100, 100, 211, 151)));
     }
 
@@ -1418,7 +1407,7 @@ mod tests {
         // On the whole screen, the toolbar goes inside: aim where its cancel
         // and select-again buttons will be.
         let inside = Layout::place(LEFT.full, &SCREENS, DESKTOP);
-        for p in [centre(inside.cancel), centre(inside.again)] {
+        for p in [inside.cancel.center(), inside.again.center()] {
             let on_screen = || {
                 let mut s = adjusting_at(p.x, p.y);
                 s.handle(ms(10), found(p, Stage::Final, &[]));
@@ -1439,22 +1428,15 @@ mod tests {
         let at = pt(-850, 120);
         let mut s = adjusting_on_button();
         click(&mut s, 100, at);
-        let width = centre(bar(&s).width);
+        let width = bar(&s).width.center();
         click(&mut s, 200, width);
         assert_eq!(s.handle(ms(300), Event::LeftDown(at)), Step::REDRAW);
     }
 
     #[test]
     fn the_press_that_started_a_drag_is_no_first_click() {
-        let mut s = adjusting_at(100, 100);
-        s.handle(ms(1), Event::LeftDown(pt(100, 100)));
-        s.handle(ms(2), Event::Moved(pt(200, 150)));
-        s.handle(ms(3), Event::LeftUp(pt(200, 150)));
+        let mut s = adjusting();
         assert_eq!(s.handle(ms(50), Event::LeftDown(pt(100, 100))), Step::REDRAW, "grabs the corner");
-    }
-
-    fn centre(r: Rect) -> Point {
-        pt(r.left + r.width() / 2, r.top + r.height() / 2)
     }
 
     fn bar(s: &Session) -> Layout {
@@ -1481,7 +1463,7 @@ mod tests {
         let t = bar(&s);
         assert_eq!(t.bounds.top, REGION.bottom + 10);
         assert_eq!(s.view().toolbar.and_then(|t| t.hover), None);
-        s.handle(ms(4), Event::Moved(centre(t.again)));
+        s.handle(ms(4), Event::Moved(t.again.center()));
         assert_eq!(s.view().toolbar.and_then(|t| t.hover), Some(Control::Again));
         assert_eq!(bar(&s), t, "pointing moves nothing");
     }
@@ -1490,21 +1472,18 @@ mod tests {
     fn the_capture_edit_and_cancel_buttons_act_on_the_press() {
         let mut s = adjusting();
         let t = bar(&s);
-        assert_eq!(s.handle(ms(4), Event::LeftDown(centre(t.capture))), Step::End(End::Take(REGION)));
+        assert_eq!(s.handle(ms(4), Event::LeftDown(t.capture.center())), Step::End(End::Take(REGION)));
         let mut s = adjusting();
-        assert_eq!(s.handle(ms(4), Event::LeftDown(centre(t.edit))), Step::End(End::Edit(REGION)));
+        assert_eq!(s.handle(ms(4), Event::LeftDown(t.edit.center())), Step::End(End::Edit(REGION)));
         let mut s = adjusting();
-        assert_eq!(s.handle(ms(4), Event::LeftDown(centre(t.cancel))), Step::End(End::Cancelled));
+        assert_eq!(s.handle(ms(4), Event::LeftDown(t.cancel.center())), Step::End(End::Cancelled));
     }
 
     #[test]
     fn select_again_goes_back_to_choosing_without_leaving() {
         let mut s = adjusting();
-        let again = centre(bar(&s).again);
-        assert_eq!(
-            s.handle(ms(4), Event::LeftDown(again)),
-            Step::Carry { redraw: true, look_up: Some(LookUp::Element(again)), pointer: None }
-        );
+        let again = bar(&s).again.center();
+        assert_eq!(s.handle(ms(4), Event::LeftDown(again)), look(again));
         assert_eq!(s.view(), View { cursor: again, selection: None, level: None, toolbar: None });
         assert_eq!(s.wanted_keys(), Keys::CAPTURE);
         assert_eq!(s.handle(ms(5), Event::LeftUp(again)), Step::STAY, "its release does nothing");
@@ -1534,7 +1513,7 @@ mod tests {
     #[test]
     fn typing_a_width_keeps_the_top_left_corner() {
         let mut s = adjusting();
-        let width = centre(bar(&s).width);
+        let width = bar(&s).width.center();
         click(&mut s, 4, width);
         assert_eq!(entry(&s), Some((Field::Width, "101".into(), true)));
         assert_eq!(s.wanted_keys(), Keys::CAPTURE.with(Keys::TAB).with(Keys::TEXT));
@@ -1634,14 +1613,14 @@ mod tests {
     fn a_press_elsewhere_applies_the_typed_size_first() {
         // On the capture button, as it was shown before the size moved it.
         let mut s = adjusting();
-        let capture = centre(bar(&s).capture);
+        let capture = bar(&s).capture.center();
         s.handle(ms(4), key(Key::Tab));
         s.handle(ms(5), key(Key::Digit(6)));
         s.handle(ms(6), key(Key::Digit(0)));
         assert_eq!(s.handle(ms(7), Event::LeftDown(capture)), Step::End(End::Take(Rect::new(100, 100, 160, 151))));
         // On the other field: applied, and that one is edited.
         let mut s = adjusting();
-        let height = centre(bar(&s).height);
+        let height = bar(&s).height.center();
         s.handle(ms(4), key(Key::Tab));
         s.handle(ms(5), key(Key::Digit(6)));
         s.handle(ms(5), key(Key::Digit(0)));
@@ -1649,7 +1628,7 @@ mod tests {
         assert_eq!(s.view().selection, Some(Rect::new(100, 100, 160, 151)));
         assert_eq!(entry(&s), Some((Field::Height, "51".into(), true)));
         // On the same field: still editing what was typed.
-        let height = centre(bar(&s).height);
+        let height = bar(&s).height.center();
         click(&mut s, 8, height);
         s.handle(ms(10), key(Key::Digit(7)));
         s.handle(ms(10), key(Key::Digit(0)));
@@ -1725,7 +1704,7 @@ mod tests {
         let region = Rect::new(500, 0, 901, 1080);
         let t = bar(&s);
         assert!(region.encloses(&t.bounds), "{t:?}");
-        assert_eq!(s.handle(ms(3), Event::LeftDown(centre(t.capture))), Step::End(End::Take(region)));
+        assert_eq!(s.handle(ms(3), Event::LeftDown(t.capture.center())), Step::End(End::Take(region)));
     }
 
     #[test]
@@ -1789,11 +1768,7 @@ mod tests {
         let mut now = Duration::ZERO;
         while now + ms(30_000) < CAPTURE_LIMIT {
             now += ms(30_000);
-            assert_eq!(
-                s.handle(now, key(Key::Right)).clone(),
-                Step::Carry { redraw: true, look_up: None, pointer: Some(s.view().cursor) },
-                "at {now:?}"
-            );
+            assert_eq!(s.handle(now, key(Key::Right)), pointer_to(s.view().cursor), "at {now:?}");
             assert_eq!(s.handle(now + ms(29_000), Event::Tick), Step::STAY);
         }
         assert_eq!(s.handle(CAPTURE_LIMIT, key(Key::Right)), Step::End(End::TimedOut));
