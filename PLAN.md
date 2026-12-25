@@ -114,8 +114,11 @@ first. See milestone 8.
   2026-12-25). They move, scale and go together, with their seam. Trimming takes
   the parts that end at that side. A cut that goes through two pictures leaves a
   seam on each.
-- **What a crop cut off a mark stays hidden** when an image is pasted there later
-  (owner, 2026-12-25). Changing the mark itself brings all of it back.
+- **A new image is placed clear of what a crop cut off a mark.** The rest of the
+  mark shows again where the canvas grows, and the image can be moved under it. The
+  owner wanted the rest hidden, if that took no more than about 25 lines
+  (2026-12-25). It takes about 40, because the hidden part has to follow every
+  move, scaling and cut-out of its mark.
 - **Edits are saved by themselves,** also while typing. What the library refuses
   is kept and tried again every two seconds, and closing the window with
   something unsaved warns once.
