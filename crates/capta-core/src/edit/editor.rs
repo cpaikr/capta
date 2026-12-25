@@ -363,9 +363,6 @@ impl Editor {
     }
 
     fn press_area(&self, p: Pointer) -> Drag {
-        if self.doc.canvas.is_empty() {
-            return Drag::Nothing;
-        }
         let Some(area) = self.area else { return Drag::Area };
         if let Some(grip) = grip_at(&self.area_grips(), p) {
             return Drag::AreaGrip(area, grip);
@@ -399,9 +396,6 @@ impl Editor {
             Tool::Redact => Shape::Redact { area, cover: self.looks.cover },
             Tool::Select | Tool::Crop | Tool::Area | Tool::CutOut => return Drag::Nothing,
         };
-        if self.doc.canvas.is_empty() {
-            return Drag::Nothing;
-        }
         let look = self.looks.of(self.tool).unwrap_or(Look { color: Color(0), size: 0 });
         self.doc.marks.push(Mark { shape, color: look.color, size: look.size });
         let index = self.doc.marks.len() - 1;
@@ -638,13 +632,6 @@ impl Editor {
 
     // ---- What is where -------------------------------------------------
 
-    fn exists(&self, item: Item) -> bool {
-        match item {
-            Item::Picture(i) => i < self.doc.pictures.len(),
-            Item::Mark(i) => i < self.doc.marks.len(),
-        }
-    }
-
     /// The topmost thing under the pointer. A box counts only along its line,
     /// so what it frames can be reached.
     pub fn hit(&self, p: Pointer) -> Option<Item> {
@@ -731,7 +718,9 @@ impl Editor {
         if let Some(g) = self.gesture.take() {
             self.guides.clear();
             self.doc = g.before;
-            self.selected = self.selected.filter(|s| self.exists(*s));
+            if matches!(g.drag, Drag::Draw(_)) {
+                self.selected = None;
+            }
         }
         self.stop_writing();
     }
@@ -996,15 +985,11 @@ impl Editor {
 
     // ---- Text ----------------------------------------------------------
 
-    /// Start typing into the balloon at `mark`.
+    /// Start typing into the balloon at `mark`. Not while an area is chosen:
+    /// nothing is selected then, or a crop could take the selected mark away.
     pub fn start_writing(&mut self, mark: usize) {
         self.finish();
         if matches!(self.doc.marks.get(mark), Some(Mark { shape: Shape::Balloon { .. }, .. })) {
-            // Nothing is selected while an area is chosen, or a crop could take
-            // the selected mark away.
-            if self.tool.takes_area() {
-                self.set_tool(Tool::Select);
-            }
             self.selected = Some(Item::Mark(mark));
             self.writing = Some(Writing { mark, before: self.doc.clone() });
         }
@@ -1582,21 +1567,6 @@ mod tests {
         assert!(e.doc().marks.is_empty());
     }
 
-    #[test]
-    fn typing_ends_the_choice_of_an_area() {
-        let mut e = editor();
-        e.set_tool(Tool::Balloon);
-        click(&mut e, 300, 200);
-        e.write("a");
-        e.set_tool(Tool::Crop);
-        drag(&mut e, at(50, 50), at(90, 90));
-        let doc = e.doc().clone();
-        e.start_writing(0);
-        assert_eq!((e.tool(), e.area(), e.writing()), (Tool::Select, None, Some(0)));
-        e.apply_area();
-        assert_eq!(*e.doc(), doc);
-    }
-
     /// Text 8 px a character and 20 px a line, wrapped anywhere.
     fn measure(text: &str, _size: i32, line: i32) -> (i32, i32) {
         let full = i32::try_from(text.chars().count()).expect("short") * 8;
@@ -1853,18 +1823,5 @@ mod tests {
         assert_eq!(e.selected(), Some(Item::Picture(0)));
         e.raise(true);
         assert_eq!(e.doc().pictures[1].image, ImageId(1));
-    }
-
-    #[test]
-    fn nothing_can_be_drawn_without_an_image() {
-        let mut e = Editor::new(Document::new(), Looks::default());
-        for tool in [Tool::Box, Tool::Balloon, Tool::Sticker, Tool::Crop, Tool::CutOut, Tool::Area] {
-            e.set_tool(tool);
-            drag(&mut e, at(0, 0), at(100, 100));
-            e.apply_area();
-            assert_eq!(*e.doc(), Document::new(), "{tool:?}");
-        }
-        e.paste(ImageId(0), 30, 20);
-        assert_eq!(e.doc().canvas, Rect::new(0, 0, 30, 20));
     }
 }

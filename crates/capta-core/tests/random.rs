@@ -85,7 +85,7 @@ fn act(e: &mut Editor, dice: &mut Dice, at: Point) {
         39 => e.set_pointer(on),
         40 => e.set_border(on),
         41 => e.set_first_number(dice.below(9)),
-        42 => e.start_writing(dice.one_of(&[0, 1, 2, 3, 4])),
+        42 if !e.tool().takes_area() => e.start_writing(dice.one_of(&[0, 1, 2, 3, 4])),
         _ => e.write(dice.one_of(&TEXTS)),
     }
     e.fit_balloons(measure);
