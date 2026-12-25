@@ -723,6 +723,8 @@ impl Editor {
         if tag.is_none() || self.undo.last().is_none_or(|s| s.tag != tag) {
             self.undo.push(Step { before, tag });
         }
+        // Changes in a row that end where they began are no step.
+        self.undo.pop_if(|step| step.before == self.doc);
     }
 
     /// Change the document as one step. `edit` also gets it as it was before.
@@ -1745,6 +1747,15 @@ mod tests {
             e.nudge(1, 0);
         }
         assert_eq!(*last(&e), Shape::Sticker { at: Point::new(105, 100), label: Label::Number });
+        e.undo();
+        assert_eq!(*e.doc(), placed);
+        // Back to where they began they are none, and the same goes for the
+        // first number.
+        click(&mut e, 200, 100);
+        e.nudge(1, 0);
+        e.nudge(-1, 0);
+        e.set_first_number(2);
+        e.set_first_number(1);
         e.undo();
         assert_eq!(*e.doc(), placed);
     }
