@@ -516,6 +516,7 @@ impl Editor {
             let snap = Snap::new(&other_pictures(before, index), p.reach);
             (at, self.guides) = snap.point(at);
         }
+        let upright = |g: &Guide| g.from.x == g.to.x;
         if grip.is_corner() {
             // Scale, keeping the proportions. A snapped side decides the size.
             let clip = picture.clip;
@@ -525,9 +526,9 @@ impl Editor {
                 |v: i32, f: i32, size: i32, back: bool| f64::from(if back { f - v } else { v - f }) / f64::from(size);
             let across = part(at.x, fixed.x, clip.width(), left);
             let down = part(at.y, fixed.y, clip.height(), top);
-            let scale = match (at.x == p.at.x, at.y == p.at.y) {
-                (false, true) => across,
-                (true, false) => down,
+            let scale = match (self.guides.iter().any(upright), self.guides.iter().any(|g| !upright(g))) {
+                (true, false) => across,
+                (false, true) => down,
                 _ => across.max(down),
             };
             let least = f64::from(SMALLEST_PICTURE) / f64::from(clip.width().min(clip.height()));
@@ -536,6 +537,7 @@ impl Editor {
             let corner = Point::new(if left { fixed.x - w } else { fixed.x }, if top { fixed.y - h } else { fixed.y });
             self.doc.fit_picture(index, Rect::at(corner, w, h));
         } else {
+            self.guides.retain(|g| upright(g) == matches!(grip, Grip::Left | Grip::Right));
             // Trim, or bring back what was trimmed. The marks stay put.
             let (place, mut clip) = (picture.place, picture.clip);
             match grip {
@@ -1424,10 +1426,19 @@ mod tests {
 
     #[test]
     fn a_scaled_side_snaps_to_the_other_pictures_width() {
+        // Also from right on the line, and from below the corner.
+        for to in [at(397, 500), at(397, 530), at(400, 530)] {
+            let mut e = editor();
+            e.paste(ImageId(1), 200, 100); // 0, 316
+            drag(&mut e, at(200, 416), to);
+            assert_eq!(e.doc().pictures[1].clip, Rect::new(0, 316, 400, 516), "{to:?}");
+        }
+        // A side only goes one way, so there is nothing to line up the other way.
         let mut e = editor();
-        e.paste(ImageId(1), 200, 100); // 0, 316
-        drag(&mut e, at(200, 416), at(397, 500));
-        assert_eq!(e.doc().pictures[1].clip, Rect::new(0, 316, 400, 516));
+        e.paste(ImageId(1), 200, 100);
+        e.press(at(200, 366));
+        e.moved(at(150, 318));
+        assert!(e.guides().is_empty(), "{:?}", e.guides());
     }
 
     #[test]
