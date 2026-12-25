@@ -1,5 +1,5 @@
-//! The storage thread: writes captures to the library, after they were copied
-//! and without holding up anything else.
+//! The storage thread: writes captures to the library, after capta tried to copy
+//! them and without holding up anything else.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -25,9 +25,10 @@ pub struct After {
     pub edit: bool,
     /// Where it was taken, for the preview's place.
     pub near: Point,
-    /// How long to show the preview.
+    /// How long to show the preview, which says that the capture is copied.
     pub preview: Duration,
-    /// The clipboard's number once the capture was on it.
+    /// The clipboard's number once the capture was on it, or 0 if it could not
+    /// be copied.
     pub sequence: u32,
 }
 

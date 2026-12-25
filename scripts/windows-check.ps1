@@ -21,6 +21,8 @@ public static class Win {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string name, IntPtr title);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool OpenClipboard(IntPtr owner);
+  [DllImport("user32.dll")] public static extern bool CloseClipboard();
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint process);
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int what, out RECT r, int size);
   public static uint InFront() { uint p; GetWindowThreadProcessId(GetForegroundWindow(), out p); return p; }
@@ -70,7 +72,7 @@ $read = @{ capta = 0; editor = 0 }
 function Logged([string]$log, [string]$pattern) {
   Until "$log.log: $pattern" {
     $lines = @(Get-Content (Join-Path $data "$log.log") -ErrorAction Ignore)
-    if ($lines -match ' ERROR ') { throw "$log.log has an error" }
+    if ($lines -match ' ERROR ' -notmatch 'copying to the clipboard') { throw "$log.log has an error" }
     for ($i = $read[$log]; $i -lt $lines.Count; $i++) {
       if ($lines[$i] -match $pattern) { $read[$log] = $i + 1; return $true }
     }
@@ -174,6 +176,15 @@ try {
     if ([Win]::Shown('capta.countdown')) { throw 'the countdown is still there' }
     Finish "a delayed capture, $n" { Keys '{ENTER}' } $button
   }
+
+  Write-Host '--  a capture while another program holds the clipboard'
+  Start-Capture
+  if (-not [Win]::OpenClipboard(0)) { throw 'the clipboard is in use' }
+  [Win]::Click($x, $y)
+  Logged 'capta' 'copying to the clipboard'
+  [void][Win]::CloseClipboard()
+  Logged 'capta' 'saved to the library'
+  Free
 
   Settings "capture = `"live`"`nadjust_region = true"
   Start-Capture

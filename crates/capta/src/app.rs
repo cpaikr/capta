@@ -203,7 +203,7 @@ struct App {
     menu_closed: Option<Instant>,
     /// A command chosen from the tray menu, waiting for the menu to fade.
     after_menu: Option<Command>,
-    /// The last area copied, for repeating it. Kept in memory only.
+    /// The last area taken, for repeating it. Kept in memory only.
     last_region: Option<Rect>,
     saver: Saver,
     /// The last capture that was copied.
@@ -631,10 +631,12 @@ impl App {
             summary(&stats.windows_ms)
         ));
         match end {
-            End::Take(area) | End::Edit(area) => match self.take(area, &leftovers, matches!(end, End::Edit(_))) {
-                Ok(()) => self.last_region = Some(area),
-                Err(e) => self.report("Capture failed", e),
-            },
+            End::Take(area) | End::Edit(area) => {
+                self.last_region = Some(area);
+                if let Err(e) = self.take(area, &leftovers, matches!(end, End::Edit(_))) {
+                    self.report("Capture failed", e);
+                }
+            }
             End::Cancelled | End::Suspending => {}
             End::Delay => self.start_delay(leftovers.delay),
             End::TimedOut => self.tray.notify(
@@ -782,6 +784,10 @@ impl App {
             }
             Err(e) => {
                 log::error(format_args!("a capture was not saved: {e}"));
+                if after.sequence == 0 {
+                    self.tray.notify("capta: capture lost", &format!("It was neither copied nor saved. {e}"), true);
+                    return;
+                }
                 self.tray.notify("capta: capture copied but not saved", &format!("It is on the clipboard. {e}"), true);
             }
         }
@@ -809,8 +815,9 @@ impl App {
         }
     }
 
-    /// Copy `area`, then hand it to the storage thread. With `edit`, it opens
-    /// in the editor once it is saved.
+    /// Copy `area`, then hand it to the storage thread, also if another
+    /// program kept the clipboard to itself. With `edit`, it opens in the
+    /// editor once it is saved.
     fn take(&mut self, area: Rect, leftovers: &Leftovers, edit: bool) -> Result<(), String> {
         let started = Instant::now();
         let mut image = if let Some(frozen) = &leftovers.frozen {
@@ -825,21 +832,24 @@ impl App {
         {
             log::warn(format_args!("could not draw the mouse pointer: {e}"));
         }
-        clipboard::copy_image(self.hwnd, &image, None).map_err(|e| format!("copying to the clipboard: {e}"))?;
-        log::info(format_args!(
-            "copied {} x {} at {}, {} to the clipboard in {:.1} ms",
-            area.width(),
-            area.height(),
-            area.left,
-            area.top,
-            ms_since(started)
-        ));
         let near = area.center();
-        let sequence = clipboard::sequence();
-        self.last = Some(Last { sequence, id: None, edit });
-        let after = After { edit, near, preview: leftovers.preview, sequence };
+        let mut after = After { edit, near, preview: Duration::ZERO, sequence: 0 };
+        let copied = clipboard::copy_image(self.hwnd, &image, None);
+        if copied.is_ok() {
+            log::info(format_args!(
+                "copied {} x {} at {}, {} to the clipboard in {:.1} ms",
+                area.width(),
+                area.height(),
+                area.left,
+                area.top,
+                ms_since(started)
+            ));
+            let sequence = clipboard::sequence();
+            self.last = Some(Last { sequence, id: None, edit });
+            after = After { preview: leftovers.preview, sequence, ..after };
+        }
         self.saver.save(image, window::source_at(near), after);
-        Ok(())
+        copied.map_err(|e| format!("copying to the clipboard: {e}. The capture is only in the library"))
     }
 
     /// Log a failure and show it, since a tray app has nowhere else to say it.
