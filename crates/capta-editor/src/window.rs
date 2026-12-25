@@ -668,8 +668,8 @@ impl Window {
                 _ => return,
             },
             (Key::R, _) => Act::Recent,
-            _ => match tool_for(key) {
-                Some(tool) => Act::Tool(tool),
+            _ => match bars::TOOLS.iter().find(|tool| tool.3 == key.name()) {
+                Some(tool) => Act::Tool(tool.0),
                 None => return,
             },
         };
@@ -1016,22 +1016,6 @@ fn pointer_on(ui: &Ui, response: &egui::Response) -> Option<Pos2> {
 fn docked(panel: Panel, height: f32, (x, y): (i8, i8)) -> Panel {
     let frame = Frame::new().fill(theme::BAR).inner_margin(Margin::symmetric(x, y));
     panel.exact_size(height).resizable(false).show_separator_line(false).frame(frame)
-}
-
-fn tool_for(key: Key) -> Option<Tool> {
-    Some(match key {
-        Key::V => Tool::Select,
-        Key::B => Tool::Box,
-        Key::A => Tool::Arrow,
-        Key::T => Tool::Balloon,
-        Key::N => Tool::Sticker,
-        Key::H => Tool::Highlight,
-        Key::K => Tool::Redact,
-        Key::C => Tool::Crop,
-        Key::X => Tool::CutOut,
-        Key::P => Tool::Area,
-        _ => return None,
-    })
 }
 
 /// Seconds left, for egui's timer.

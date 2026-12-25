@@ -88,9 +88,7 @@ impl Bars<'_> {
             for (layout, name) in [(Layout::Rows, "Two rows"), (Layout::Floating, "Floating tools")] {
                 let (rect, clicked) = choice(ui, name, layout == self.layout);
                 window(ui.painter(), rect, layout);
-                if clicked {
-                    *self.act = Some(Act::Layout(layout));
-                }
+                self.ask(clicked, Act::Layout(layout));
             }
         });
         ui.add_space(6.0);
@@ -100,9 +98,7 @@ impl Bars<'_> {
             for (style, name) in [(Style::Pen, "Red pen"), (Style::Solid, "Solid")] {
                 let (rect, clicked) = choice(ui, name, style == self.editor.doc().style);
                 paint_sample(ui, self.painter, style, rect);
-                if clicked {
-                    *self.act = Some(Act::Style(style));
-                }
+                self.ask(clicked, Act::Style(style));
             }
         });
         if self.layout == Layout::Floating && !self.is_empty() {

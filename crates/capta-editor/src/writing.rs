@@ -151,18 +151,10 @@ impl Writing {
                     self.drive(fonts, |d| d.select_all());
                     return Reply::Done;
                 }
-                Key::ArrowLeft
-                | Key::ArrowRight
-                | Key::ArrowUp
-                | Key::ArrowDown
-                | Key::Home
-                | Key::End
-                | Key::Backspace
-                | Key::Delete => {}
-                _ => return Reply::Ignored,
+                _ => {}
             }
         }
-        if key == Key::Escape {
+        if key == Key::Escape && !held.command {
             return Reply::Leave;
         }
         if key == Key::Insert && extend {

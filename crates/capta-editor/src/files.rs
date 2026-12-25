@@ -1,7 +1,7 @@
 //! Images in PNG and JPEG files.
 
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter, Write};
+use std::io::{BufRead, BufWriter, Cursor, Seek, Write};
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
@@ -26,7 +26,7 @@ pub fn read(path: &Path) -> Result<Image, String> {
     decode(reader).map_err(unreadable)?.ok_or_else(|| format!("{name} is empty."))
 }
 
-fn decode(reader: ImageReader<BufReader<File>>) -> Result<Option<Image>, image::ImageError> {
+fn decode(reader: ImageReader<impl BufRead + Seek>) -> Result<Option<Image>, image::ImageError> {
     let mut decoder = reader.into_decoder()?;
     // A damaged file can claim any size, and asking for that much memory
     // would end the process.
@@ -44,9 +44,7 @@ fn decode(reader: ImageReader<BufReader<File>>) -> Result<Option<Image>, image::
 
 /// Read a PNG held in memory, such as one from the clipboard.
 pub fn from_png(bytes: &[u8]) -> Option<Image> {
-    let picture = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?.into_rgba8();
-    let px = picture.pixels().map(|p| premultiplied(p.0)).collect();
-    Image::from_pixels(i32::try_from(picture.width()).ok()?, i32::try_from(picture.height()).ok()?, px)
+    decode(ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png)).ok()?
 }
 
 fn premultiplied([r, g, b, a]: [u8; 4]) -> u32 {

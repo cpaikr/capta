@@ -84,8 +84,9 @@ enum Kind {
     Main,
 }
 
-/// The tools with their icon, name, key and what the tooltip adds.
-const TOOLS: [(Tool, Icon, &str, &str, &str); 10] = [
+/// The tools with their icon, name, key as egui names it, and what the
+/// tooltip adds.
+pub const TOOLS: [(Tool, Icon, &str, &str, &str); 10] = [
     (Tool::Select, Icon::Select, "Select", "V", "Move, resize or change what is there"),
     (Tool::Box, Icon::Box, "Box", "B", "Drag a box. Shift makes it square"),
     (Tool::Arrow, Icon::Arrow, "Arrow", "A", "Drag to what it points at. Shift keeps it straight"),
@@ -152,6 +153,13 @@ pub struct Bars<'a> {
 impl<'a> Bars<'a> {
     fn is_empty(&self) -> bool {
         self.editor.doc().canvas.is_empty()
+    }
+
+    /// Ask for `act` if its control was clicked.
+    fn ask(&mut self, clicked: bool, act: Act) {
+        if clicked {
+            *self.act = Some(act);
+        }
     }
 
     pub fn tools(&mut self, ui: &mut Ui) {
@@ -221,9 +229,8 @@ impl<'a> Bars<'a> {
         let (icon, name) = if self.copied { (Icon::Check, "Copied") } else { (Icon::Copy, label) };
         // As wide with either name, so nothing beside it jumps.
         let room = wide(ui, label, 14.0).max(wide(ui, "Copied", 14.0));
-        if self.main(ui, icon, name, room, !self.is_empty()).on_hover_text(tip).clicked() {
-            *self.act = Some(Act::Copy);
-        }
+        let clicked = self.main(ui, icon, name, room, !self.is_empty()).on_hover_text(tip).clicked();
+        self.ask(clicked, Act::Copy);
     }
 
     /// A button with an icon, and with its name if it is as large as `NAMED`.
@@ -246,9 +253,7 @@ impl<'a> Bars<'a> {
             self.icons.paint(ui.painter(), icon, at, icons::size(), color);
         }
         let tip = if named || tip.starts_with(name) { tip.to_owned() } else { format!("{name}: {tip}") };
-        if response.on_hover_text(tip).clicked() {
-            *self.act = Some(act);
-        }
+        self.ask(response.on_hover_text(tip).clicked(), act);
     }
 
     /// The orange button, with room for a name of width `room`.
@@ -269,9 +274,7 @@ impl<'a> Bars<'a> {
         let (color, response) = button(ui, vec2(galley.size().x + 20.0, 28.0), name, kind, enabled);
         ui.painter().galley(response.rect.center() - galley.size() / 2.0, galley, color);
         let response = if tip.is_empty() { response } else { response.on_hover_text(tip) };
-        if response.clicked() {
-            *self.act = Some(act);
-        }
+        self.ask(response.clicked(), act);
     }
 
     /// Something that is on or off.
@@ -289,17 +292,13 @@ impl<'a> Bars<'a> {
         }
         ui.painter().galley(pos2(rect.left() + 27.0, rect.center().y - galley.size().y / 2.0), galley, color);
         response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, name));
-        if response.on_hover_text(tip).clicked() {
-            *self.act = Some(act);
-        }
+        self.ask(response.on_hover_text(tip).clicked(), act);
     }
 
     fn small(&mut self, ui: &mut Ui, icon: Icon, name: &str, enabled: bool, act: Act) {
         let (color, response) = button(ui, vec2(28.0, 26.0), name, Kind::Plain, enabled);
         self.icons.paint(ui.painter(), icon, response.rect.center(), 16.0, color);
-        if response.on_hover_text(name).clicked() {
-            *self.act = Some(act);
-        }
+        self.ask(response.on_hover_text(name).clicked(), act);
     }
 
     /// The settings of the selected mark, or of what the tool will draw.
@@ -374,9 +373,7 @@ impl<'a> Bars<'a> {
             let on = *color == chosen;
             let response = swatch(ui, *color, on);
             response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, *name));
-            if response.on_hover_text(*name).clicked() {
-                *self.act = Some(Act::Color(*color));
-            }
+            self.ask(response.on_hover_text(*name).clicked(), Act::Color(*color));
         }
     }
 
@@ -402,9 +399,7 @@ impl<'a> Bars<'a> {
                     painter.hline(at.x - 9.0..=at.x + 9.0, at.y, Stroke::new(thick, color));
                 }
             }
-            if response.on_hover_text(name).clicked() {
-                *self.act = Some(Act::Size(size));
-            }
+            self.ask(response.on_hover_text(name).clicked(), Act::Size(size));
         }
     }
 
@@ -540,9 +535,7 @@ impl<'a> Bars<'a> {
             // Nothing else says how large the image is.
             Layout::Floating => format!("{}\n{name}", self.size()),
         };
-        if response.on_hover_text(tip).clicked() {
-            *self.act = Some(act);
-        }
+        self.ask(response.on_hover_text(tip).clicked(), act);
         self.closer(ui, !from_right);
     }
 
@@ -572,9 +565,8 @@ impl<'a> Bars<'a> {
             let (paste, add) = (wide(ui, "Paste", 14.0), wide(ui, "Add a file", 13.0));
             let width = paste + 46.0 + 8.0 + add + 20.0;
             ui.allocate_ui_with_layout(vec2(width, 36.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                if self.main(ui, Icon::Paste, "Paste", paste, true).on_hover_text("Ctrl+V").clicked() {
-                    *self.act = Some(Act::Paste);
-                }
+                let clicked = self.main(ui, Icon::Paste, "Paste", paste, true).on_hover_text("Ctrl+V").clicked();
+                self.ask(clicked, Act::Paste);
                 self.word(ui, "Add a file", "Ctrl+O", Kind::Plain, true, Act::AddFile);
             });
         });
