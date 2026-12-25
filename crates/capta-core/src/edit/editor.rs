@@ -16,8 +16,9 @@ const SMALLEST: i32 = 3;
 /// The smallest a picture can be scaled or trimmed to.
 const SMALLEST_PICTURE: i32 = 8;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tool {
+    #[default]
     Select,
     Crop,
     /// Choose part of the image to copy.
@@ -256,7 +257,7 @@ struct Writing {
     before: Document,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Editor {
     doc: Document,
     undo: Vec<Step>,
@@ -276,18 +277,7 @@ impl Editor {
         if doc.marks.is_empty() {
             doc.style = looks.style;
         }
-        Editor {
-            doc,
-            undo: Vec::new(),
-            redo: Vec::new(),
-            tool: Tool::Select,
-            looks,
-            selected: None,
-            area: None,
-            gesture: None,
-            writing: None,
-            guides: Vec::new(),
-        }
+        Editor { doc, looks, ..Editor::default() }
     }
 
     pub const fn doc(&self) -> &Document {

@@ -480,11 +480,8 @@ impl Document {
     /// of them in this style. `None` without pictures.
     fn content(&self, style: Style) -> Option<Rect> {
         let pictures = self.pictures.iter().map(|p| p.clip).reduce(|a, b| a.union(&b))?;
-        let mut all = pictures;
-        for extent in self.marks.iter().filter_map(|m| m.extent(style)) {
-            all = all.union(&grown(pictures, extent));
-        }
-        Some(all)
+        let extents = self.marks.iter().filter_map(|m| m.extent(style));
+        Some(extents.fold(pictures, |all, extent| all.union(&grown(pictures, extent))))
     }
 
     /// Whether the canvas just holds its content. If so it keeps doing that
@@ -561,16 +558,9 @@ impl Document {
     /// Drop the marks that `keep`, which may change them, says no to. Returns
     /// where the others were before.
     fn keep_marks(&mut self, mut keep: impl FnMut(&mut Mark) -> bool) -> Vec<usize> {
-        let mut origins = Vec::with_capacity(self.marks.len());
-        let mut index = 0;
-        self.marks.retain_mut(|m| {
-            let kept = keep(m);
-            if kept {
-                origins.push(index);
-            }
-            index += 1;
-            kept
-        });
+        let all = std::mem::take(&mut self.marks).into_iter().enumerate();
+        let (origins, marks) = all.filter_map(|(i, mut m)| keep(&mut m).then_some((i, m))).unzip();
+        self.marks = marks;
         origins
     }
 

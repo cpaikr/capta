@@ -39,16 +39,8 @@ impl Snap {
 
     /// The nearest line within reach of any of `edges`, and how far to move.
     fn nearest(lines: &[Line], edges: [i32; 2], reach: i32) -> Option<(i32, Line)> {
-        let mut best: Option<(i32, Line)> = None;
-        for line in lines {
-            for edge in edges {
-                let by = line.at - edge;
-                if by.abs() <= reach && best.is_none_or(|(b, _)| by.abs() < b.abs()) {
-                    best = Some((by, *line));
-                }
-            }
-        }
-        best
+        let moves = lines.iter().flat_map(|line| edges.map(|edge| (line.at - edge, *line)));
+        moves.filter(|(by, _)| by.abs() <= reach).min_by_key(|(by, _)| by.abs())
     }
 
     /// `r` moved so its edges line up, with guides to show it.
