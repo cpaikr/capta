@@ -551,11 +551,7 @@ impl App {
             }
             Err(NoRepeat::OffScreen) => {
                 log::info("the last region is no longer on the monitors");
-                self.tray.notify(
-                    "capta: region not repeated",
-                    "The last region is no longer wholly on the screens, which have changed since.",
-                    false,
-                );
+                self.tray.notify("capta: region not repeated", "Part of the last region is not on any screen.", false);
             }
         }
     }
