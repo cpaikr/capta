@@ -76,8 +76,8 @@ pub fn apply(ctx: &Context, fonts: &mut Fonts) {
     });
 }
 
-/// Windows' own fonts where they are installed. egui's stand in elsewhere, and
-/// for the few characters those lack.
+/// Windows' own fonts, or else a Mac's. egui's stand in where neither is
+/// installed, and for the few characters those lack.
 fn definitions(fonts: &mut Fonts) -> FontDefinitions {
     let mut all = FontDefinitions::default();
     let wanted: [(&str, &[&str]); 2] =

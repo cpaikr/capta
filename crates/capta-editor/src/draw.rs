@@ -580,7 +580,7 @@ mod tests {
             let doc = document(vec![picture(0, Rect::new(0, 0, 120, 80))], marks);
             let first = painter(&image).flatten(&doc, area).expect("an image");
             assert_eq!(painter(&turned).flatten(&doc, area), Some(first.clone()), "{cover:?}");
-            assert_ne!(pixel(&first, 8, 8), 0xFF20_2020, "it is not simply black");
+            assert_ne!(pixel(&first, 8, 8), 0xFF00_0000, "it is not simply black");
         }
     }
 

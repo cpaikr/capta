@@ -229,7 +229,7 @@ impl Test {
         let name = |n: &Node<'_>| n.accesskit_node().label().unwrap_or_default();
         let controls: Vec<_> = self
             .harness
-            .query_all_by(|n| matches!(n.role(), Role::Button | Role::RadioButton))
+            .query_all_by(|n| matches!(n.role(), Role::Button | Role::RadioButton | Role::CheckBox))
             .map(|n| (name(&n), n.rect().shrink(0.5)))
             .collect();
         assert!(controls.len() > 10, "{what}: {controls:?}");

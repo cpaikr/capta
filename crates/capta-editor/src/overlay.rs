@@ -11,8 +11,6 @@ use crate::view::Placed;
 use crate::window::REACH;
 use crate::writing::Writing;
 
-/// Diameter of a round grip and side of a square one, in points.
-const GRIP: f32 = 9.0;
 const SELECTED_TEXT: Color32 = Color32::from_rgba_premultiplied(0x5A, 0x31, 0x00, 0x5A);
 
 pub fn paint(painter: &Painter, editor: &Editor, placed: Placed, hover: Option<Pointer>) {
@@ -78,12 +76,12 @@ fn grips(painter: &Painter, grips: &[(Grip, Point)], placed: Placed, picture: bo
         };
         match grip {
             Grip::From | Grip::To | Grip::Tip => {
-                painter.circle(at, GRIP / 2.0 + 0.5, Color32::WHITE, line);
+                painter.circle(at, 5.0, Color32::WHITE, line);
             }
             // Bars, because a picture's sides trim it instead of scaling.
             Grip::Top | Grip::Bottom if picture => square(vec2(22.0, 5.0)),
             Grip::Left | Grip::Right if picture => square(vec2(5.0, 22.0)),
-            _ => square(vec2(GRIP - 1.0, GRIP - 1.0)),
+            _ => square(vec2(8.0, 8.0)),
         }
     }
 }

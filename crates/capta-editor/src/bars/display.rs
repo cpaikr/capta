@@ -34,7 +34,7 @@ fn paint_sample(ui: &Ui, painter: &mut Painter, style: Style, rect: egui::Rect) 
     ui.painter().image(picture.id(), rect, all, Color32::WHITE);
 }
 
-/// A page with one mark of each kind, for `scale` pixels per point.
+/// A page with the marks that differ by style, for `scale` pixels per point.
 fn sample(painter: &mut Painter, style: Style, scale: f64, size: Vec2) -> Document {
     let px = |v: f64| round(v * scale);
     let at = |x: f64, y: f64| Point::new(px(x), px(y));

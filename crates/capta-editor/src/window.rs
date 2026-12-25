@@ -31,7 +31,7 @@ use crate::writing::{Reply, Writing};
 pub const REACH: f32 = 7.0;
 /// Seconds without a change before the edits are saved.
 const SETTLE: f64 = 0.8;
-/// Seconds news stays in the status line.
+/// Seconds a message stays. A bad one stays three times as long.
 const NEWS: f64 = 4.0;
 /// Seconds the Copy button says that it did.
 const COPIED: f64 = 1.5;

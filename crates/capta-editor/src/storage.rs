@@ -81,7 +81,7 @@ impl Storage {
 
     pub fn send(&self, job: Job) {
         if let Some(jobs) = &self.jobs {
-            // Only fails when the thread is gone, which ends the process.
+            // Only fails if the thread did not start, which `flush` reports.
             let _ = jobs.send(job);
         }
     }
@@ -106,7 +106,7 @@ impl Storage {
         }
     }
 
-    /// Wait until everything sent so far is written, and take no more.
+    /// Wait until what was sent so far is written or has failed, and take no more.
     pub fn finish(&mut self) {
         self.jobs = None;
         if let Some(thread) = self.thread.take() {

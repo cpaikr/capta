@@ -1,8 +1,8 @@
 //! Saved captures: for each one a folder with its pictures as PNG files, and a
 //! row in a database with its edits.
 //!
-//! Both processes use it at the same time. The tray adds captures and the
-//! editor changes them.
+//! Both processes use it at the same time: both add captures, and the editor
+//! changes them.
 
 use std::fs;
 use std::io::ErrorKind;
