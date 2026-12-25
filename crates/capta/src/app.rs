@@ -349,16 +349,13 @@ impl App {
             log::info("delayed capture started early");
         }
         match self.begin() {
-            Ok(capture) => {
-                self.capture = Some(capture);
-                self.freeze();
-            }
+            Ok(capture) => self.capture = Some(capture),
             Err(e) => self.report("Capture could not start", e),
         }
     }
 
     /// Everything needed for capture mode. On an error, whatever was set up
-    /// is dropped again in reverse order, which removes the hook and overlay.
+    /// is dropped again, which removes the hook and overlay.
     fn begin(&mut self) -> Result<Capture, String> {
         let started = Instant::now();
         // The preview of the last capture must not be in this one.
@@ -426,7 +423,7 @@ impl App {
             ms_since(started)
         ));
         self.detection.warm_up();
-        Ok(Capture {
+        let mut capture = Capture {
             hook,
             timer,
             overlay,
@@ -434,7 +431,6 @@ impl App {
             session,
             desktop,
             frozen,
-            freezing,
             pointer,
             delay: settings.delay,
             preview: settings.preview,
@@ -442,45 +438,11 @@ impl App {
             grab_ms,
             number,
             stats: Stats::default(),
-        })
-    }
-
-    /// Frozen mode, once the overlay is up: wait for the copy of every
-    /// monitor and show that picture from now on. The overlay is kept out of
-    /// the copy. Waiting here, before any input is handled, means a capture
-    /// never ends without its picture.
-    fn freeze(&mut self) {
-        let Some(capture) = &mut self.capture else { return };
-        let Some(freezing) = capture.freezing.take() else { return };
-        let received = freezing.recv_timeout(FREEZE_TIMEOUT);
-        watchdog::beat();
-        match received {
-            Ok(Ok(copy)) => {
-                capture.frozen = Some(copy.picture);
-                capture.overlay.repaint_all();
-                log::info(format_args!(
-                    "screen copied from {:.1} to {:.1} ms, frozen at {:.1} ms",
-                    copy.began_ms,
-                    copy.done_ms,
-                    ms_since(capture.started)
-                ));
-                if let Err(e) = capture.redraw() {
-                    self.finish(End::Cancelled);
-                    self.report("Capture stopped", format!("drawing the overlay failed: {e}"));
-                }
-            }
-            Ok(Err(e)) => {
-                self.finish(End::Cancelled);
-                self.report("Capture could not start", format!("copying the screen: {e}"));
-            }
-            Err(_) => {
-                self.finish(End::Cancelled);
-                self.report(
-                    "Capture could not start",
-                    format!("copying the screen took more than {} s", FREEZE_TIMEOUT.as_secs()),
-                );
-            }
+        };
+        if let Some(freezing) = freezing {
+            capture.freeze(&freezing)?;
         }
+        Ok(capture)
     }
 
     fn tick(&mut self) {
@@ -825,8 +787,6 @@ struct Capture {
     desktop: Rect,
     /// The picture of every monitor in frozen mode, once taken.
     frozen: Option<Image>,
-    /// Frozen mode, with the picture still being copied.
-    freezing: Option<Receiver<Result<ScreenCopy, String>>>,
     pointer: Option<Pointer>,
     /// The countdown length for a delay asked for during this capture.
     delay: Duration,
@@ -917,6 +877,27 @@ impl Capture {
         let magnified = magnify(self.frozen.as_ref(), self.desktop, view.cursor, live_ok, &mut self.grab_ms);
         let backdrop = self.frozen.as_ref().map_or(Backdrop::Live, Backdrop::Frozen);
         self.overlay.draw(backdrop, &view, magnified.as_ref())
+    }
+
+    /// Frozen mode, once the overlay is up: wait for the copy of every
+    /// monitor and show that picture from now on. The overlay is kept out of
+    /// the copy. Waiting here, before any input is handled, means a capture
+    /// never ends without its picture.
+    fn freeze(&mut self, freezing: &Receiver<Result<ScreenCopy, String>>) -> Result<(), String> {
+        let received = freezing.recv_timeout(FREEZE_TIMEOUT);
+        watchdog::beat();
+        let copy = received
+            .map_err(|_| format!("copying the screen took more than {} s", FREEZE_TIMEOUT.as_secs()))?
+            .map_err(|e| format!("copying the screen: {e}"))?;
+        self.frozen = Some(copy.picture);
+        self.overlay.repaint_all();
+        log::info(format_args!(
+            "screen copied from {:.1} to {:.1} ms, frozen at {:.1} ms",
+            copy.began_ms,
+            copy.done_ms,
+            ms_since(self.started)
+        ));
+        self.redraw().map_err(|e| format!("drawing the overlay failed: {e}"))
     }
 
     /// Remove the hooks, the timer and the overlay, in that order.
