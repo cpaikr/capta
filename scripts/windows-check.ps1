@@ -11,6 +11,10 @@ $data = Join-Path $env:LOCALAPPDATA 'capta'
 $out = Join-Path $root '.tmp/windows'
 New-Item -ItemType Directory -Force $out | Out-Null
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+Add-Type -Namespace Win32 -Name User -MemberDefinition @'
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+'@
 
 function Keys([string]$keys) { [Windows.Forms.SendKeys]::SendWait($keys) }
 
@@ -24,6 +28,13 @@ function Picture([string]$name) {
   $picture.Save((Join-Path $out "$name.png"))
   $graphics.Dispose()
   $picture.Dispose()
+}
+
+# .NET's MainWindowHandle can be a helper window that nobody sees.
+function InFront([int]$process) {
+  $owner = [uint32]0
+  [void][Win32.User]::GetWindowThreadProcessId([Win32.User]::GetForegroundWindow(), [ref]$owner)
+  $owner -eq $process
 }
 
 function Until([string]$what, [scriptblock]$check, [int]$seconds = 30) {
@@ -59,11 +70,11 @@ try {
   Keys '^%{F10}'
   Logged 'editor' 'editor started'
   $editor = Get-Process capta | Where-Object Id -ne $tray.Id
-  Until 'the editor shows its window' { $editor.Refresh(); $editor.MainWindowHandle -ne 0 }
+  Until 'the editor is in front' { InFront $editor.Id }
   Start-Sleep 5
   Picture '2-editor'
 
-  [void]$editor.CloseMainWindow()
+  Keys '%{F4}'
   Logged 'editor' 'editor closed'
   Logged 'capta' 'capta \S+ started' # no error up to here
 } finally {
