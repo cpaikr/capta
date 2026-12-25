@@ -277,26 +277,18 @@ mod tests {
     use super::*;
     use crate::scratch::Scratch;
 
-    fn scratch(name: &str) -> Scratch {
-        Scratch::new(&format!("library-{name}"))
-    }
-
     fn plain(width: i32, height: i32, color: u32) -> Image {
         let count = usize::try_from(width * height).expect("a size");
         Image::from_pixels(width, height, vec![color; count]).expect("the sizes agree")
     }
 
-    fn source() -> Source {
-        Source { app: "excel.exe".into(), title: "Book1".into() }
-    }
-
     #[test]
     fn a_new_capture_opens_as_it_was_taken() {
-        let dir = scratch("new");
+        let dir = Scratch::new("library-new");
         let library = Library::open(&dir).expect("open");
         let id = Library::reserve(&dir).expect("a place");
         let image = plain(700, 400, 0xFF11_2233);
-        library.add(id, &image, &source()).expect("add");
+        library.add(id, &image, &Source::default()).expect("add");
         let saved = library.load(id).expect("load");
         assert_eq!(saved.doc.canvas, Rect::new(0, 0, 700, 400));
         assert_eq!(saved.images, vec![(ImageId(0), image)]);
@@ -306,11 +298,11 @@ mod tests {
 
     #[test]
     fn edits_and_pasted_pictures_come_back() {
-        let dir = scratch("edits");
+        let dir = Scratch::new("library-edits");
         let library = Library::open(&dir).expect("open");
         let id = Library::reserve(&dir).expect("a place");
         let (first, second) = (plain(100, 50, 0xFF00_0000), plain(30, 30, 0xFFFF_FFFF));
-        library.add(id, &first, &source()).expect("add");
+        library.add(id, &first, &Source::default()).expect("add");
         let Saved { mut doc, next, .. } = library.load(id).expect("load");
         assert_eq!(next, ImageId(1));
         doc.add_picture(ImageId(1), 30, 30);
@@ -325,7 +317,7 @@ mod tests {
 
     #[test]
     fn captures_of_one_moment_stay_apart_and_the_newest_comes_first() {
-        let dir = scratch("order");
+        let dir = Scratch::new("library-order");
         let library = Library::open(&dir).expect("open");
         let ids: Vec<CaptureId> = (0..4).map(|_| Library::reserve(&dir).expect("a place")).collect();
         assert!(ids.windows(2).all(|w| w[0].0 < w[1].0), "{ids:?}");
@@ -338,7 +330,7 @@ mod tests {
     #[test]
     fn processes_that_open_a_new_library_together_all_can() {
         for round in 0..20 {
-            let dir = scratch(&format!("together-{round}"));
+            let dir = Scratch::new(&format!("library-together-{round}"));
             thread::scope(|s| {
                 let open = || Library::open(&dir).map(drop);
                 let all: Vec<_> = (0..4).map(|_| s.spawn(open)).collect();
@@ -351,7 +343,7 @@ mod tests {
 
     #[test]
     fn edits_that_cannot_be_kept_say_so() {
-        let dir = scratch("refused");
+        let dir = Scratch::new("library-refused");
         let library = Library::open(&dir).expect("open");
         let id = Library::reserve(&dir).expect("a place");
         let image = plain(10, 10, 0xFF00_0000);
@@ -359,7 +351,7 @@ mod tests {
         let mut doc = Document::new();
         doc.add_picture(ImageId(0), 10, 10);
         assert!(library.keep(id, &doc, &image).is_err(), "there is no row for it");
-        library.add(id, &image, &source()).expect("add");
+        library.add(id, &image, &Source::default()).expect("add");
         library.keep(id, &doc, &image).expect("keep");
         doc.add_picture(ImageId(1), 10, 10);
         assert!(library.keep(id, &doc, &image).is_err(), "its second picture is missing");
@@ -368,7 +360,7 @@ mod tests {
 
     #[test]
     fn what_the_editor_remembers_survives_and_defaults_when_missing() {
-        let dir = scratch("memory");
+        let dir = Scratch::new("library-memory");
         let library = Library::open(&dir).expect("open");
         assert_eq!(library.memory(), Memory::default());
         let mut memory = Memory { window: Some((1200.0, 800.0)), ..Memory::default() };

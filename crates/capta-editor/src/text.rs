@@ -93,16 +93,12 @@ fn up(v: f32) -> i32 {
 mod tests {
     use super::*;
 
-    fn lines(fonts: &mut Fonts, text: &str, line: f32) -> Vec<String> {
-        let layout = fonts.lay_out(text, 16.0, BALLOON_WEIGHT, Some(line));
-        layout.lines().map(|l| text[l.text_range()].trim_end().to_owned()).collect()
-    }
-
     #[test]
     fn korean_wraps_at_spaces_and_long_words_still_fit() {
         let mut fonts = Fonts::default();
         let text = "전기 대비 증가한 매출채권의 회수 가능성을 확인해 주세요";
-        let wrapped = lines(&mut fonts, text, 160.0);
+        let layout = fonts.lay_out(text, 16.0, BALLOON_WEIGHT, Some(160.0));
+        let wrapped: Vec<_> = layout.lines().map(|l| text[l.text_range()].trim_end()).collect();
         assert!(wrapped.len() > 2, "{wrapped:?}");
         assert_eq!(wrapped.join(" "), text, "broken only at spaces");
         let long = "가나다라마바사아자차카타파하가나다라마바사아자차카타파하";

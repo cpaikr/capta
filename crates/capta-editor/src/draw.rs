@@ -503,11 +503,9 @@ mod tests {
         Image::from_pixels(width, height, (0..width * height).map(pixel).collect()).expect("sizes match")
     }
 
-    fn painter(images: &[(u32, &Image)]) -> Painter {
+    fn painter(image: &Image) -> Painter {
         let mut painter = Painter::default();
-        for (id, image) in images {
-            painter.store(ImageId(*id), image).expect("small enough");
-        }
+        painter.store(ImageId(0), image).expect("small enough");
         painter
     }
 
@@ -536,7 +534,7 @@ mod tests {
     #[test]
     fn an_unmarked_capture_comes_out_exactly_as_it_was() {
         let image = noise(300, 200);
-        let mut p = painter(&[(0, &image)]);
+        let mut p = painter(&image);
         let doc = document(vec![picture(0, Rect::new(-40, -30, 260, 170))], Vec::new());
         assert_eq!(p.flatten(&doc, doc.canvas), Some(image.clone()));
         let part = Rect::new(-10, 5, 60, 45);
@@ -546,7 +544,7 @@ mod tests {
     #[test]
     fn what_nothing_covers_is_white() {
         let image = noise(20, 20);
-        let mut p = painter(&[(0, &image)]);
+        let mut p = painter(&image);
         let doc = document(vec![picture(0, Rect::new(0, 0, 20, 20))], Vec::new());
         let out = p.flatten(&doc, Rect::new(10, 10, 40, 40)).expect("an image");
         assert_eq!(pixel(&out, 0, 0), pixel(&image, 10, 10));
@@ -582,8 +580,8 @@ mod tests {
         ];
         for style in STYLES {
             let doc = Document { style, ..document(vec![picture(0, Rect::new(0, 0, 200, 150))], marks.clone()) };
-            let first = painter(&[(0, &image)]).flatten(&doc, doc.canvas).expect("an image");
-            let second = painter(&[(0, &other)]).flatten(&doc, doc.canvas).expect("an image");
+            let first = painter(&image).flatten(&doc, doc.canvas).expect("an image");
+            let second = painter(&other).flatten(&doc, doc.canvas).expect("an image");
             assert_eq!(first, second, "{style:?}");
             assert_eq!(pixel(&first, 155, 45), 0xFF00_0000);
         }
@@ -606,8 +604,8 @@ mod tests {
         for cover in [Cover::Pixelate, Cover::Blur] {
             let marks = vec![mark(Shape::Redact { area, cover }, Look { color: RED, size: 0 })];
             let doc = document(vec![picture(0, Rect::new(0, 0, 120, 80))], marks);
-            let first = painter(&[(0, &image)]).flatten(&doc, area).expect("an image");
-            assert_eq!(painter(&[(0, &turned)]).flatten(&doc, area), Some(first.clone()), "{cover:?}");
+            let first = painter(&image).flatten(&doc, area).expect("an image");
+            assert_eq!(painter(&turned).flatten(&doc, area), Some(first.clone()), "{cover:?}");
             assert_ne!(pixel(&first, 8, 8), 0xFF20_2020, "it is not simply black");
         }
     }
@@ -616,7 +614,7 @@ mod tests {
     /// twice as long with every further one.
     #[test]
     fn many_pixelated_areas_on_one_another_are_all_kept_for_the_next_drawing() {
-        let mut p = painter(&[(0, &noise(60, 60))]);
+        let mut p = painter(&noise(60, 60));
         let cover = |i| Shape::Redact { area: Rect::new(i, i, 40 + i, 40 + i), cover: Cover::Pixelate };
         let marks: Vec<Mark> = (0..12).map(|i| mark(cover(i), Looks::default().highlight)).collect();
         let doc = document(vec![picture(0, Rect::new(0, 0, 60, 60))], marks);
@@ -627,7 +625,7 @@ mod tests {
     #[test]
     fn screen_pieces_match_the_whole_image() {
         let image = noise(260, 180);
-        let mut p = painter(&[(0, &image)]);
+        let mut p = painter(&image);
         let looks = Looks::default();
         let text = Shape::Balloon {
             area: Rect::new(120, 90, 240, 160),
@@ -669,7 +667,7 @@ mod tests {
     fn marks_draw_only_inside_their_bounds() {
         // Grey, or their white edges would not show.
         let image = Image::from_pixels(400, 400, vec![0xFF80_8080; 160_000]).expect("sizes match");
-        let mut p = painter(&[(0, &image)]);
+        let mut p = painter(&image);
         let plain = document(vec![picture(0, Rect::new(0, 0, 400, 400))], Vec::new());
         let blank = p.flatten(&plain, plain.canvas).expect("an image");
         let area = Rect::new(150, 160, 260, 230);
@@ -743,7 +741,7 @@ mod tests {
         // Black lines 1 px wide, 8 px apart, at a quarter of the size.
         let lines = |i: i32| if i % 400 % 8 == 0 { 0xFF00_0000 } else { 0xFFFF_FFFF };
         let image = Image::from_pixels(400, 80, (0..32_000).map(lines).collect()).expect("sizes match");
-        let mut p = painter(&[(0, &image)]);
+        let mut p = painter(&image);
         let shown = Picture { source: Rect::new(0, 0, 400, 80), ..picture(0, Rect::new(0, 0, 100, 20)) };
         let doc = document(vec![shown], Vec::new());
         let out = p.flatten(&doc, doc.canvas).expect("an image");
@@ -759,7 +757,7 @@ mod tests {
         let middle = Rect::new(33, 21, 97, 74);
         let color = |i: i32| if middle.contains(Point::new(i % 130, i / 130)) { 0xFFFF_FFFF } else { 0xFFFF_0000 };
         let image = Image::from_pixels(130, 100, (0..130 * 100).map(color).collect()).expect("sizes match");
-        let mut painter = painter(&[(0, &image)]);
+        let mut painter = painter(&image);
         for (width, height) in [(64, 53), (32, 26), (23, 19), (7, 5), (131, 110), (400, 331)] {
             let place = Rect::at(Point::new(10, 10), width, height);
             let shown = Picture { image: ImageId(0), source: middle, place, clip: place };
@@ -775,7 +773,7 @@ mod tests {
         let secret = Rect::new(20, 10, 60, 30);
         let color = |i: i32| if secret.contains(Point::new(i % 100, i / 100)) { 0xFFFF_0000 } else { 0xFFFF_FFFF };
         let image = Image::from_pixels(100, 80, (0..100 * 80).map(color).collect()).expect("sizes match");
-        let mut painter = painter(&[(0, &image)]);
+        let mut painter = painter(&image);
         for to in [37, 61, 133, 250, 600, 1400] {
             let mut doc = Document::new();
             doc.add_picture(ImageId(0), 100, 80);
@@ -798,7 +796,7 @@ mod tests {
         // Stripes four pixels wide, which 16-pixel squares turn to grey.
         let color = |i: i32| if i % 64 / 4 % 2 == 0 { 0xFF00_0000 } else { 0xFFFF_FFFF };
         let image = Image::from_pixels(64, 64, (0..64 * 64).map(color).collect()).expect("sizes match");
-        let mut painter = painter(&[(0, &image)]);
+        let mut painter = painter(&image);
         for scale in [1, 2, 5] {
             let place = Rect::new(0, 0, 64 * scale, 64 * scale);
             let shown = Picture { source: Rect::new(0, 0, 64, 64), ..picture(0, place) };
@@ -814,7 +812,7 @@ mod tests {
         let image = Image::from_pixels(2, 1, vec![0xFFFF_FFFF, 0xFF00_0000]).expect("sizes match");
         let marks = vec![mark(Shape::Highlight { area: Rect::new(0, 0, 2, 1) }, Look { color: YELLOW, size: 0 })];
         let doc = document(vec![picture(0, Rect::new(0, 0, 2, 1))], marks);
-        let out = painter(&[(0, &image)]).flatten(&doc, doc.canvas).expect("an image");
+        let out = painter(&image).flatten(&doc, doc.canvas).expect("an image");
         assert!(difference(pixel(&out, 0, 0), 0xFFFF_EB3B) <= 1, "{:x}", pixel(&out, 0, 0));
         assert_eq!(pixel(&out, 1, 0), 0xFF00_0000);
     }
@@ -826,7 +824,7 @@ mod tests {
         for (style, size) in STYLES.into_iter().flat_map(|style| [2, 3, 6, 10].map(|size| (style, size))) {
             let line = mark(Shape::Box { area: Rect::new(60, 50, 240, 150) }, Look { color: RED, size });
             let doc = Document { style, ..document(vec![picture(0, whole)], vec![line]) };
-            let drawn = painter(&[(0, &paper)]).flatten(&doc, whole).expect("an image");
+            let drawn = painter(&paper).flatten(&doc, whole).expect("an image");
             let editor = Editor::new(doc, Looks::default());
             let places = (0..200).flat_map(|y| (0..300).map(move |x| Point::new(x, y)));
             for at in places.filter(|at| difference(pixel(&drawn, at.x, at.y), 0xFFFF_FFFF) > 100) {

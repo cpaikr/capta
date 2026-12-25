@@ -168,20 +168,15 @@ mod tests {
 
     #[test]
     fn a_damaged_file_that_claims_to_be_huge_is_refused() {
-        // A PNG header for 20,000,000 pixels a side, and nothing after it.
-        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
-        png.extend(20_000_000_u32.to_be_bytes().repeat(2));
-        png.extend([8, 6, 0, 0, 0]);
-        let sum = png[12..].iter().fold(u32::MAX, |sum, byte| {
-            (0..8).fold(sum ^ u32::from(*byte), |s, _| if s & 1 == 1 { s >> 1 ^ 0xEDB8_8320 } else { s >> 1 })
-        });
-        png.extend((!sum).to_be_bytes());
-        png.extend(b"\0\0\0\0IDAT\x35\xaf\x06\x1e");
+        // A PNG that claims 20,000,000 pixels a side, with an empty data chunk
+        // and no pixels after it. The checksums are right.
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\x01\x31\x2d\0\x01\x31\x2d\0\x08\x06\0\0\0\xd4\xef\x02\xd0\
+            \0\0\0\0IDAT\x35\xaf\x06\x1e";
         let dir = scratch("huge");
         let path = dir.join("huge.png");
-        fs::write(&path, &png).expect("write");
+        fs::write(&path, png).expect("write");
         assert_eq!(read(&path).expect_err("too large"), "huge.png is too large to open.");
-        assert_eq!(from_png(&png), None);
+        assert_eq!(from_png(png), None);
     }
 
     #[test]

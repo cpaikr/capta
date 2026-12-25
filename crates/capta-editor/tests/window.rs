@@ -148,6 +148,11 @@ impl Test {
         self.harness.run_steps(3);
     }
 
+    fn send(&mut self, event: Event) {
+        self.harness.event(event);
+        self.steps();
+    }
+
     /// Run until `done`, for what the library's thread has to do first.
     fn until(&mut self, what: &str, mut done: impl FnMut(&mut Test) -> bool) {
         for _ in 0..400 {
@@ -213,8 +218,7 @@ impl Test {
         self.harness.run_steps(1);
         for pressed in [true, false] {
             let (button, modifiers) = (PointerButton::Primary, Modifiers::NONE);
-            self.harness.event(Event::PointerButton { pos, button, pressed, modifiers });
-            self.steps();
+            self.send(Event::PointerButton { pos, button, pressed, modifiers });
         }
     }
 
@@ -239,14 +243,12 @@ impl Test {
 
     fn compose(&mut self, steps: &[&str]) {
         for text in steps {
-            self.harness.event(Event::Ime(ImeEvent::Preedit { text: (*text).into(), active_range_chars: None }));
-            self.steps();
+            self.send(Event::Ime(ImeEvent::Preedit { text: (*text).into(), active_range_chars: None }));
         }
     }
 
     /// What Copy puts on the clipboard.
     fn copied(&mut self) -> Image {
-        self.desk.borrow_mut().copied = None;
         // It says so for a moment, in case this is the second time.
         self.harness.run_steps(100);
         self.button("Copy");
@@ -368,8 +370,7 @@ fn korean_typed_into_a_balloon_is_kept_even_when_closed_midway() {
     t.key(Key::T);
     t.drag((-150.0, -100.0), (20.0, 40.0));
     t.compose(&["ㄱ", "그", "금", ""]);
-    t.harness.event(Event::Ime(ImeEvent::Commit("금".into())));
-    t.steps();
+    t.send(Event::Ime(ImeEvent::Commit("금".into())));
     assert!(t.harness.output().platform_output.ime.is_some(), "the input method is on");
     // These letters are text and not the keys of tools.
     for (key, text) in [(Key::B, "b"), (Key::C, "c")] {
@@ -398,12 +399,10 @@ fn a_click_elsewhere_keeps_the_syllable_and_a_double_click_types_again() {
     assert!(t.harness.output().platform_output.ime.is_none(), "the input method is off");
     t.compose(&[""]);
     t.key(Key::V);
-    let inside = (-80.0, 18.0);
-    t.drag(inside, inside);
-    t.drag(inside, inside);
+    t.click(-80.0, 18.0);
+    t.click(-80.0, 18.0);
     t.key(Key::End);
-    t.harness.event(Event::Text("!".into()));
-    t.steps();
+    t.send(Event::Text("!".into()));
     t.key(Key::Escape);
     assert_eq!(texts(&t.close()[0]), ["한!"]);
 }
@@ -413,8 +412,7 @@ fn copy_while_typing_takes_the_text_and_not_the_image() {
     let mut t = Test::pasted("text");
     t.key(Key::T);
     t.click(0.0, 0.0);
-    t.harness.event(Event::Text("sum".into()));
-    t.steps();
+    t.send(Event::Text("sum".into()));
     t.ctrl(Key::A);
     t.ctrl(Key::C);
     assert_eq!(t.desk.borrow().text.as_deref(), Some("sum"));
@@ -556,17 +554,14 @@ fn what_a_tool_was_set_to_is_remembered_the_next_time() {
 fn every_control_can_be_reached_in_small_windows_too() {
     for mut t in [Test::pasted("fits"), Test::floating("fits-floating")] {
         for tool in ["Box", "Arrow", "Text", "Sticker", "Highlight", "Black out", "Crop", "Cut out", "Copy part"] {
-            t.harness.set_size(vec2(SIZE.0, SIZE.1));
-            t.steps();
             t.button(tool);
-            for size in [SIZE, (820.0, 420.0)] {
+            // The large size comes last, because the next step needs it.
+            for size in [(820.0, 420.0), SIZE] {
                 t.fits(tool, size);
             }
-            t.harness.set_size(vec2(SIZE.0, SIZE.1));
-            t.steps();
             // What was drawn stays selected, which adds more settings.
             t.drag((-100.0, -50.0), (100.0, 50.0));
-            for size in [SIZE, (820.0, 420.0)] {
+            for size in [(820.0, 420.0), SIZE] {
                 t.fits(tool, size);
             }
             t.key(Key::Escape);
@@ -661,8 +656,7 @@ fn a_menu_closes_without_doing_anything_to_the_image() {
         t.button("Display");
         t.key(Key::Escape);
         assert!(t.harness.query_by_label("Solid").is_none());
-        t.harness.event(Event::Text("still typing".into()));
-        t.steps();
+        t.send(Event::Text("still typing".into()));
         let saved = t.close();
         assert_eq!((saved[0].doc.marks.len(), texts(&saved[0])), (2, vec!["still typing"]));
     }
@@ -776,12 +770,10 @@ fn a_press_on_the_rim_of_a_bar_is_not_for_the_image() {
     assert!(t.harness.query_by_label("Delete (Del)").is_some(), "the box is still selected");
     t.key(Key::T);
     t.click(-60.0, -60.0);
-    t.harness.event(Event::Text("ab".into()));
-    t.steps();
+    t.send(Event::Text("ab".into()));
     let rim = above(&t, "Text size 26");
     t.drag_on_screen(rim, rim);
-    t.harness.event(Event::Text("c".into()));
-    t.steps();
+    t.send(Event::Text("c".into()));
     t.key(Key::Escape);
     // Larger than the window, so that it lies under all of them.
     t.paste(2400, 1600, PAPER);
@@ -798,8 +790,7 @@ fn floating_settings_stay_under_the_pointer_that_uses_them() {
     let mut t = Test::floating("held");
     t.key(Key::T);
     t.drag((-100.0, 100.0), (0.0, -50.0));
-    t.harness.event(Event::Text("a note of some length".into()));
-    t.steps();
+    t.send(Event::Text("a note of some length".into()));
     t.key(Key::Escape);
     t.key(Key::V);
     let place = |t: &Test| t.place("Pointer");
@@ -1011,8 +1002,7 @@ fn what_is_typed_is_saved_while_typing() {
     t.until("the text", |_| read(&library).first().is_some_and(|saved| texts(saved) == ["금"]));
     // Which leaves the typing as it was.
     t.compose(&["그", ""]);
-    t.harness.event(Event::Ime(ImeEvent::Commit("그".into())));
-    t.steps();
+    t.send(Event::Ime(ImeEvent::Commit("그".into())));
     assert_eq!(texts(&t.close()[0]), ["그"]);
 }
 
