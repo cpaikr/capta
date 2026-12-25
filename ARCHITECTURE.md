@@ -106,8 +106,9 @@ does not break it.
 
 In the editor, a thread does all of this. What it cannot write it keeps and
 tries again every 2 s, in order for each capture, so edits never name a picture
-that is not there. A library that could not be opened is tried again too. The window saves 0.8 s after the last change, before it shows another
-capture, and when it closes.
+that is not there. A library that could not be opened is tried again too. The
+window saves 0.8 s after the last change, or at once while it is minimised, before
+it shows another capture, and when it closes.
 
 The library lives in the user's local app data, outside the repository.
 

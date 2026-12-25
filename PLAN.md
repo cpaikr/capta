@@ -347,8 +347,8 @@ but never linked or run. Check on the owner's PC, in this order:
    syllable, Backspace inside one, a double consonant with Shift, and the
    candidate window's place. If it fails, compare `windows-reactor` before
    building further on egui.
-3. That the editor comes to the front, each when it is closed and when it is already
-   open: from the hotkey, the preview, the pencil button and the tray menu. Also
+3. That the editor comes to the front, each when it is closed, already open and
+   minimised: from the hotkey, the preview, the pencil button and the tray menu. Also
    that Office does not show its key tips after the hotkey.
 4. Ctrl+Alt+F10 right after a capture, after a copy from the editor, after a
    copy in another program, during a capture, and while the editor closes.

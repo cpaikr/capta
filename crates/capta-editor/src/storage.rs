@@ -93,6 +93,10 @@ impl Storage {
     /// Wait until everything sent so far is written, or has failed. Another
     /// program that holds the library must not freeze the window for long.
     pub fn flush(&self) -> Result<(), String> {
+        if self.jobs.is_none() {
+            // `finish` has written what could be.
+            return Ok(());
+        }
         let (answer, written) = mpsc::channel();
         self.send(Job::Flush(answer));
         match written.recv_timeout(PATIENCE) {

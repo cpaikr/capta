@@ -106,6 +106,7 @@ impl Test {
                 let memory = library.as_ref().map(Library::memory).unwrap_or_default();
                 Window::new(ui.ctx(), start.take().expect("made once"), library, memory)
             });
+            window.behind(ui.ctx());
             window.frame(ui);
         };
         let size = vec2(SIZE.0, SIZE.1);
@@ -904,6 +905,36 @@ fn edits_that_cannot_be_saved_hold_the_window_open_once() {
     t.until("the news", |t| t.harness.query_by_label_contains("Everything is saved again").is_some());
     let saved = read(&t.library);
     assert_eq!((saved[0].doc.pictures.len(), saved[0].images.len()), (2, 2));
+}
+
+#[test]
+fn a_minimised_window_still_hears_and_saves() {
+    let mut t = Test::pasted("minimised");
+    t.key(Key::B);
+    t.drag((-50.0, -50.0), (50.0, 50.0));
+    let ctx = t.harness.ctx.clone();
+    let mut input = eframe::egui::RawInput::default();
+    input.viewports.entry(ViewportId::ROOT).or_default().minimized = Some(true);
+    for _ in 0..2 {
+        t.desk.borrow_mut().asked.push(Ask::Open(Open::Nothing));
+        let window = t.harness.state_mut().as_mut().expect("a window");
+        let told = ctx.run_logic(&input, |ctx| window.behind(ctx)).viewport_commands;
+        assert!(told[&ViewportId::ROOT].contains(&ViewportCommand::Minimized(false)));
+    }
+    // The box is saved, although no time passes for the window.
+    let saved = |_| {
+        std::thread::sleep(Duration::from_millis(5));
+        read(&t.library).first().is_some_and(|s| s.doc.marks.len() == 1)
+    };
+    assert!((0..400).any(saved));
+}
+
+#[test]
+fn a_shutdown_closes_the_window_without_a_warning() {
+    let mut t = Test::pasted("shutdown");
+    t.desk.borrow_mut().asked.push(Ask::End);
+    t.harness.step();
+    assert!(t.closes(), "everything is saved already");
 }
 
 #[test]

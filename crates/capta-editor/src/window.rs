@@ -146,8 +146,6 @@ pub struct Window {
     warning: bool,
     /// The image that files are being chosen for, as a `session`.
     adding: u32,
-    /// The last frame that `behind` ran in.
-    ran: Option<u64>,
     memory: Memory,
 }
 
@@ -193,7 +191,6 @@ impl Window {
             warned: None,
             warning: false,
             adding: 0,
-            ran: None,
             memory,
         };
         if let Some(text) = broken {
@@ -213,7 +210,6 @@ impl Window {
             1 => ctx.send_viewport_cmd(ViewportCommand::Focus),
             _ => {}
         }
-        self.behind(&ctx);
         self.drops(&ctx);
         self.keys(&ctx);
         self.settle_sizes();
@@ -235,11 +231,12 @@ impl Window {
         }
     }
 
-    /// What goes on whether the window can be seen or not.
-    fn behind(&mut self, ctx: &Context) {
-        // Both `logic` and `ui` come here in a frame that is drawn.
-        let frame = ctx.cumulative_frame_nr();
-        if self.ran.replace(frame) == Some(frame) {
+    /// What goes on whether the window can be seen or not. Call it before
+    /// [`Window::frame`].
+    pub fn behind(&mut self, ctx: &Context) {
+        // The warning is not on screen before the last pass of a frame, and a
+        // second pass still has the time from before the wait for the library.
+        if ctx.current_pass_index() > 0 {
             return;
         }
         if std::mem::take(&mut self.warning) {
@@ -451,7 +448,8 @@ impl Window {
             return;
         }
         let left = self.seen.1 + SETTLE - now;
-        if left > 0.0 {
+        // While the window is minimised its time stands still.
+        if left > 0.0 && ctx.input(|i| i.viewport().visible()) != Some(false) {
             ctx.request_repaint_after_secs(left_f32(left));
         } else {
             self.store();
@@ -473,6 +471,7 @@ impl Window {
         }
         self.warning = true;
         ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
         self.tell(ctx, format!("{lost} Close again to leave without saving."), true);
     }
 
