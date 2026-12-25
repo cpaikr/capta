@@ -481,7 +481,7 @@ impl Document {
     /// Whether the canvas just holds its content. If so it keeps doing that
     /// when things move; a cropped canvas only grows for what is changed.
     fn is_tight(&self) -> bool {
-        self.pictures.is_empty() || self.content(self.style) == Some(self.canvas)
+        self.canvas.is_empty() || self.content(self.style) == Some(self.canvas)
     }
 
     /// Note whether the canvas is cropped after a change. What only the other
@@ -1163,6 +1163,22 @@ mod tests {
         d.marks[1] = sticker(230, 50, Label::Number);
         d.settle(&cropped, &[Item::Mark(1)]);
         assert_eq!(d.canvas, Rect::new(0, 0, 254, 300));
+    }
+
+    #[test]
+    fn a_canvas_cropped_to_no_picture_grows_like_any_other() {
+        let mut d = one();
+        d.marks = vec![sticker(500, 50, Label::Number)];
+        d.settle(&one(), &[Item::Mark(0)]);
+        d.crop(Rect::new(480, 30, 520, 70));
+        let cropped = d.clone();
+        assert_eq!((d.canvas, d.pictures.len()), (Rect::new(480, 30, 520, 70), 0));
+        d.marks.push(sticker(515, 60, Label::Number));
+        d.settle(&cropped, &[Item::Mark(1)]);
+        assert_eq!(d.canvas, Rect::new(480, 30, 539, 70));
+        let mut d = cropped;
+        d.add_picture(ImageId(1), 100, 50);
+        assert_eq!(d.canvas, Rect::new(480, 30, 580, 136), "what the crop left, and the picture below it");
     }
 
     #[test]
