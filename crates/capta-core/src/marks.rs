@@ -22,7 +22,7 @@ pub const HANDLE_EDGE: u32 = 0xFF20_2020;
 /// The toolbar.
 pub const TOOLBAR_BACKGROUND: u32 = 0xFF20_2020;
 pub const TOOLBAR_EDGE: u32 = 0xFF50_5050;
-pub const TOOLBAR_HOVER: u32 = 0xFF3C_3C3C;
+pub const TOOLBAR_HOVER: u32 = 0xFF38_3838;
 pub const TOOLBAR_PRESSED: u32 = 0xFF55_5555;
 pub const FIELD_BACKGROUND: u32 = 0xFF33_3333;
 pub const FIELD_EDITING: u32 = 0xFF00_0000;

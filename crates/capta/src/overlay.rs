@@ -260,7 +260,8 @@ impl Overlay {
                 if let Some(b) = background {
                     self.surface.canvas().fill(r, b);
                 }
-                draw_text(&mut self.surface, icon_font, &icon.encode_utf16().collect::<Vec<_>>(), r, TEXT_COLOR);
+                let color = if control == Control::Capture { ON_ACCENT } else { TEXT_COLOR };
+                draw_text(&mut self.surface, icon_font, &icon.encode_utf16().collect::<Vec<_>>(), r, color);
             }
         }
         let times: Vec<u16> = "\u{d7}".encode_utf16().collect();
@@ -293,10 +294,12 @@ const ICON_CAPTURE: &str = "\u{E722}";
 const ICON_EDIT: &str = "\u{E70F}";
 const ICON_AGAIN: &str = "\u{E72C}";
 const ICON_CANCEL: &str = "\u{E711}";
-const ACCENT_HOVER: u32 = 0xFFFF_A640;
+const ACCENT_HOVER: u32 = 0xFFFF_A02B;
 /// GDI colours, `0x00BBGGRR`.
-const TEXT_COLOR: u32 = 0x00FF_FFFF;
-const DIM_TEXT_COLOR: u32 = 0x00B0_B0B0;
+const TEXT_COLOR: u32 = 0x00F2_F2F2;
+const DIM_TEXT_COLOR: u32 = 0x00B8_B8B8;
+/// On the orange button.
+const ON_ACCENT: u32 = 0x0000_1420;
 
 /// Segoe UI with letters `height` pixels tall. Delete it with
 /// `release_font` once no longer needed.
