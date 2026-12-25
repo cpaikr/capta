@@ -11,6 +11,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use capta_core::geom::{Point, Rect};
 use capta_core::image::Image;
 use capta_editor::library::CaptureId;
 use capta_editor::{Ask, Host, Open, Pasted, Start};
@@ -27,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{Error, Owned, PCWSTR, w};
 
 use crate::messages::{WM_APP_CLOSING, WM_APP_OPEN};
-use crate::{clipboard, dialogs, files, log};
+use crate::{clipboard, dialogs, files, log, screen};
 
 /// The first argument of the editor's process. What to open follows as the
 /// number of `Open::code`.
@@ -202,6 +203,12 @@ fn unopened(e: &Error) -> String {
 }
 
 impl Host for Windows {
+    fn screen(&self) -> Option<(Rect, f32)> {
+        // The main screen has the origin, and the window opens on it.
+        let (_, dpi) = screen::monitor_at(Point::default());
+        Some((screen::monitor(Point::default()).work, f32::from(u16::try_from(dpi).ok()?) / 96.0))
+    }
+
     fn connect(&mut self, wake: Wake) {
         self.wake = Some(wake.clone());
         let (closed, told) = mpsc::channel();

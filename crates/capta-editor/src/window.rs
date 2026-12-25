@@ -5,11 +5,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use capta_core::edit::{Document, Editor, ImageId, Item, MAX_LINE, PADDING, Pointer, Shape, Tool};
-use capta_core::geom::Point;
+use capta_core::geom::{Point, Rect};
 use capta_core::image::Image;
 use eframe::egui::{
     self, Context, Event, EventFilter, Frame, Id, Key, Margin, Modifiers, MouseWheelUnit, Panel, PointerButton, Popup,
-    Pos2, Sense, Ui, ViewportCommand,
+    Pos2, Sense, Ui, Vec2, ViewportCommand, pos2, vec2,
 };
 
 use crate::bars::{self, Act, Bars, Samples};
@@ -50,14 +50,19 @@ pub struct Start {
 pub fn run(start: Start) -> Result<(), String> {
     let library = Library::open(&start.library);
     let memory = library.as_ref().map(Library::memory).unwrap_or_default();
-    let (width, height) = memory.window.unwrap_or((1240.0, 820.0));
+    let size = memory.window.unwrap_or((1240.0, 820.0)).into();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("capta")
+        .with_inner_size(size)
+        .with_min_inner_size([820.0, 420.0])
+        .with_maximized(memory.maximized)
+        .with_icon(window_icon());
+    if let Some((screen, scale)) = start.host.screen() {
+        let (at, size) = fit(size, screen, scale);
+        viewport = viewport.with_position(at).with_inner_size(size);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("capta")
-            .with_inner_size([width, height])
-            .with_min_inner_size([820.0, 420.0])
-            .with_maximized(memory.maximized)
-            .with_icon(window_icon()),
+        viewport,
         persist_window: false,
         // The window does copy, cut and paste itself: see `Host`.
         clipboard_shortcuts: false,
@@ -67,6 +72,17 @@ pub fn run(start: Start) -> Result<(), String> {
         Ok(Box::new(Window::new(&cc.egui_ctx, start, library, memory)) as Box<dyn eframe::App>)
     };
     eframe::run_native("capta", options, Box::new(make)).map_err(|e| format!("The editor could not be opened: {e}"))
+}
+
+/// Where to open a window so that all of it is on `screen`: in the middle, and
+/// no larger than there is room for. The answer is in points.
+fn fit(size: Vec2, screen: Rect, scale: f32) -> (Pos2, Vec2) {
+    // Windows' title bar and borders. Most of a border cannot be seen.
+    const FRAME: Vec2 = vec2(16.0, 39.0);
+    let corner = pos2(to_f32(screen.left), to_f32(screen.top)) / scale;
+    let room = vec2(to_f32(screen.width()), to_f32(screen.height())) / scale;
+    let size = size.min(room - FRAME);
+    (corner + (room - size - FRAME) / 2.0, size)
 }
 
 fn window_icon() -> egui::IconData {
@@ -1050,4 +1066,19 @@ fn tool_for(key: Key) -> Option<Tool> {
 #[expect(clippy::cast_possible_truncation, reason = "a few seconds")]
 const fn left_f32(seconds: f64) -> f32 {
     seconds as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_opens_inside_the_screen() {
+        // 1920 x 1080 at 150 %, with a taskbar of 48 points.
+        let (at, size) = fit(vec2(1240.0, 820.0), Rect::new(0, 0, 1920, 1008), 1.5);
+        assert_eq!((at, size), (pos2(12.0, 0.0), vec2(1240.0, 633.0)));
+        // Where there is room it keeps its size, also beside a taskbar on the left.
+        let (at, size) = fit(vec2(1240.0, 820.0), Rect::new(60, 0, 1920, 1200), 1.0);
+        assert_eq!((at, size), (pos2(362.0, 170.5), vec2(1240.0, 820.0)));
+    }
 }
