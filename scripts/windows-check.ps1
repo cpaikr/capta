@@ -1,7 +1,8 @@
-# Takes a capture with real keys on a real Windows desktop and opens it in the
-# editor. Pictures of the screen and both logs go to .tmp/windows.
-# It sends keys, replaces the clipboard and adds to the capture library, so run
-# it only on a machine that is thrown away, such as a CI runner.
+# Uses capta with real keys and clicks on a real Windows desktop: captures of a
+# button in a window of its own, the tray menu, the preview and the editor.
+# Pictures of the screen and both logs go to .tmp/windows.
+# It replaces the clipboard and capta's settings and adds to the capture
+# library, so run it only on a machine that is thrown away, such as a CI runner.
 param([Parameter(Mandatory)][switch]$Isolated)
 $ErrorActionPreference = 'Stop'
 
@@ -9,17 +10,41 @@ $root = Split-Path $PSScriptRoot
 $exe = Join-Path $root 'target/debug/capta.exe'
 $data = Join-Path $env:LOCALAPPDATA 'capta'
 $out = Join-Path $root '.tmp/windows'
-New-Item -ItemType Directory -Force $out | Out-Null
-Add-Type -AssemblyName System.Drawing, System.Windows.Forms
-Add-Type -Namespace Win32 -Name User -MemberDefinition @'
-[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+New-Item -ItemType Directory -Force $out, $data | Out-Null
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient, UIAutomationTypes
+Add-Type @'
+using System; using System.Runtime.InteropServices; using System.Threading;
+public static class Win {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int l, t, r, b; }
+  [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
+  [DllImport("user32.dll")] static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string name, IntPtr title);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint process);
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int what, out RECT r, int size);
+  public static uint InFront() { uint p; GetWindowThreadProcessId(GetForegroundWindow(), out p); return p; }
+  public static bool Shown(string name) { return IsWindowVisible(FindWindow(name, IntPtr.Zero)); }
+  // What can be seen of a window, without its wide invisible borders.
+  public static RECT Frame(IntPtr h) { RECT r; DwmGetWindowAttribute(h, 9, out r, 16); return r; }
+  static uint Scaled(int at, int size) { return (uint)((at * 65536L + size - 1) / size); }
+  // Movements that the mouse hook sees, unlike those of SetCursorPos.
+  public static void Move(int x, int y) {
+    mouse_event(0x8001, Scaled(x, GetSystemMetrics(0)), Scaled(y, GetSystemMetrics(1)), 0, UIntPtr.Zero); Thread.Sleep(40);
+  }
+  static void Button(uint flags) { mouse_event(flags, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(40); }
+  public static void Click(int x, int y) { Move(x, y); Button(2); Button(4); }
+  public static void RightClick(int x, int y) { Move(x, y); Button(8); Button(16); }
+  public static void Drag(int x, int y, int toX, int toY) {
+    Move(x, y); Button(2); Move((x + toX) / 2, (y + toY) / 2); Move(toX, toY); Button(4);
+  }
+}
 '@
 
 function Keys([string]$keys) { [Windows.Forms.SendKeys]::SendWait($keys) }
 
-# The overlay and the preview are not in it, because capta keeps them out of
-# copies of the screen.
+# The overlay, the countdown and the preview are not in it, because capta keeps
+# them out of copies of the screen.
 function Picture([string]$name) {
   $screen = [Windows.Forms.SystemInformation]::VirtualScreen
   $picture = [Drawing.Bitmap]::new($screen.Width, $screen.Height)
@@ -30,56 +55,185 @@ function Picture([string]$name) {
   $picture.Dispose()
 }
 
-# .NET's MainWindowHandle can be a helper window that nobody sees.
-function InFront([int]$process) {
-  $owner = [uint32]0
-  [void][Win32.User]::GetWindowThreadProcessId([Win32.User]::GetForegroundWindow(), [ref]$owner)
-  $owner -eq $process
-}
-
-function Until([string]$what, [scriptblock]$check, [int]$seconds = 30) {
+function Until([string]$what, [scriptblock]$check, [int]$seconds = 15) {
   $end = [DateTime]::UtcNow.AddSeconds($seconds)
   while (-not (& $check)) {
     if ([DateTime]::UtcNow -gt $end) { throw "Not after $seconds s: $what" }
-    Start-Sleep -Milliseconds 100
+    Start-Sleep -Milliseconds 50
   }
   Write-Host "ok  $what"
 }
 
-# Wait for a line in one of capta's logs, and stop at an error in it.
+# Wait for a line in one of capta's logs after those already waited for, and
+# stop at an error in it.
+$read = @{ capta = 0; editor = 0 }
 function Logged([string]$log, [string]$pattern) {
   Until "$log.log: $pattern" {
-    $lines = Get-Content (Join-Path $data "$log.log") -ErrorAction Ignore
+    $lines = @(Get-Content (Join-Path $data "$log.log") -ErrorAction Ignore)
     if ($lines -match ' ERROR ') { throw "$log.log has an error" }
-    $lines -match $pattern
+    for ($i = $read[$log]; $i -lt $lines.Count; $i++) {
+      if ($lines[$i] -match $pattern) { $read[$log] = $i + 1; return $true }
+    }
+    $false
   }
 }
 
+function Settings([string]$text) { Set-Content (Join-Path $data 'settings.toml') $text }
+
+# A control of another program by its name, as a screen reader finds it.
+function Control([IntPtr]$window, [string]$name) {
+  $by = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $name)
+  try { [Windows.Automation.AutomationElement]::FromHandle($window).FindFirst('Descendants', $by) } catch {}
+}
+function Press([IntPtr]$window, [string]$name, [switch]$Right) {
+  Until "'$name' is there" { Control $window $name }
+  $r = (Control $window $name).Current.BoundingRectangle
+  $x, $y = [int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)
+  if ($Right) { [Win]::RightClick($x, $y) } else { [Win]::Click($x, $y) }
+}
+
+# The window to capture. It counts the clicks that reach its button.
+$target = [hashtable]::Synchronized(@{ clicks = 0; at = $null })
+$space = [RunspaceFactory]::CreateRunspace()
+$space.ApartmentState = 'STA'
+$space.Open()
+$window = [PowerShell]::Create()
+$window.Runspace = $space
+[void]$window.AddScript({
+    param($target)
+    $form = [Windows.Forms.Form]@{ Text = 'Target'; StartPosition = 'Manual'; Location = '100, 60'; Size = '420, 300' }
+    $target.form = $form
+    $button = [Windows.Forms.Button]@{ Text = 'Click'; Location = '60, 50'; Size = '200, 100' }
+    $button.Add_Click({ $target.clicks++ })
+    $form.Controls.Add($button)
+    $form.Add_Shown({ $target.at = $button.RectangleToScreen($button.ClientRectangle); $form.Activate() })
+    [void]$form.ShowDialog()
+  }).AddArgument($target)
+[void]$window.BeginInvoke()
+Until 'the window to capture' { $target.at }
+$at = $target.at
+$x, $y = ($at.X + 100), ($at.Y + 50)
+$button = "copied 200 x 100 at $($at.X), $($at.Y) "
+
+# After every way out of a capture, clicks reach the programs again.
+function Free {
+  Until 'the overlay is gone' { -not [Win]::Shown('capta.overlay') }
+  $before = $target.clicks
+  [Win]::Click($x, $y)
+  Until 'a click reaches the button' { $target.clicks -eq $before + 1 }
+}
+function Start-Capture([string]$keys = '^%{F12}') {
+  if ($keys) { Keys $keys }
+  Logged 'capta' 'capture started'
+  Until 'the overlay is there' { [Win]::Shown('capta.overlay') }
+  Start-Sleep -Milliseconds 600 # to find what is under the pointer
+}
+# The rest of a capture: `act` finishes it, and `wanted` is in the log then.
+function Finish([string]$what, [scriptblock]$act, [string]$wanted, [switch]$Covered) {
+  Write-Host "--  $what"
+  $before = $target.clicks
+  & $act
+  Logged 'capta' $wanted
+  if ($target.clicks -ne $before) { throw 'a click of the capture reached the button' }
+  if (-not $Covered) { Free }
+  if ($wanted -like 'copied*') { Logged 'capta' 'saved to the library' }
+}
+# The icon is new, so Windows keeps it behind the arrow.
+function Menu {
+  Press ([Win]::FindWindow('Shell_TrayWnd', 0)) 'Show Hidden Icons'
+  $hidden = 'TopLevelWindowForOverflowXamlIsland'
+  Until 'the hidden icons' { [Win]::Shown($hidden) }
+  Press ([Win]::FindWindow($hidden, 0)) 'capta: Ctrl+Alt+F12 to capture' -Right
+  Until 'the tray menu' { [Win]::Shown('#32768') }
+}
+function Preview { Until 'the preview is there' { [Win]::Shown('capta.preview') } }
+
+Settings "delay_seconds = 1"
 $tray = Start-Process $exe -PassThru
 try {
   Logged 'capta' 'capta \S+ started'
+  [Win]::Move($x, $y)
+
+  Start-Capture
+  Finish 'a click' { [Win]::Click($x, $y) } $button
+  Preview
+  Start-Capture
+  Finish 'Enter, with the preview still there' { Keys '{ENTER}' } $button
+  Preview
+  Start-Capture
+  Finish 'a drag' { [Win]::Drag(150, 120, 349, 269) } 'copied 200 x 150 at 150, 120 '
+  Start-Capture
+  Finish 'Esc' { Keys '{ESC}' } 'capture ended: Cancelled'
+  Start-Capture
+  Finish 'a right click' { [Win]::RightClick($x, $y) } 'capture ended: Cancelled'
+  foreach ($n in 1, 2) {
+    Start-Capture
+    Keys 'd'
+    Until 'the countdown is there' { [Win]::Shown('capta.countdown') }
+    Start-Capture ''
+    if ([Win]::Shown('capta.countdown')) { throw 'the countdown is still there' }
+    Finish "a delayed capture, $n" { Keys '{ENTER}' } $button
+  }
+
+  Settings "capture = `"live`"`nadjust_region = true"
+  Start-Capture
+  [Win]::Drag(150, 120, 349, 269)
+  Finish 'a typed size, live' { Keys '{TAB}300{TAB}210{ENTER}{ENTER}' } 'copied 300 x 210 at 150, 120 '
   Picture '1-tray'
 
-  Keys '^%{F12}'
-  Logged 'capta' 'capture started'
-  Start-Sleep 1 # to find what is under the pointer
-  Keys '{ENTER}'
-  Logged 'capta' 'copied \d+ x \d+'
-  Logged 'capta' 'saved to the library'
+  Menu
+  Picture '2-menu'
+  Finish 'the last region again, from the menu' { Keys 'r' } 'copied 300 x 210 at 150, 120 '
+  Preview
 
-  Keys '^%{F10}'
+  Write-Host '--  the preview opens the editor'
+  $r = [Win]::Frame([Win]::FindWindow('capta.preview', 0))
+  [Win]::Click(($r.l + $r.r) / 2, ($r.t + $r.b) / 2)
   Logged 'editor' 'editor started'
   $editor = Get-Process capta | Where-Object Id -ne $tray.Id
-  Until 'the editor is in front' { InFront $editor.Id }
-  Start-Sleep 5
-  Picture '2-editor'
+  Until 'the editor is in front' { [Win]::InFront() -eq $editor.Id }
+  Start-Sleep 3
+  Picture '3-editor'
+  $r = [Win]::Frame([Win]::GetForegroundWindow())
+  $free = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+  if ($r.l -lt $free.Left -or $r.t -lt $free.Top -or $r.r -gt $free.Right -or $r.b -gt $free.Bottom) {
+    throw "the editor is at $($r.l), $($r.t) to $($r.r), $($r.b), and the screen has room for $free"
+  }
+
+  function Copied([int]$width, [int]$height) {
+    [Windows.Forms.Clipboard]::SetText('before')
+    Press ([Win]::GetForegroundWindow()) 'Copy'
+    Until "an image of $width x $height is on the clipboard" {
+      $image = [Windows.Forms.Clipboard]::GetImage()
+      $image -and $image.Width -eq $width -and $image.Height -eq $height
+    }
+  }
+  Copied 300 210
+
+  # The toolbar is in the middle under the region, and the pencil is its second
+  # button.
+  Start-Capture
+  [Win]::Drag(200, 300, 599, 499)
+  Finish 'the pencil, while the editor is open' { [Win]::Click(400 - 131 + 50, 500 + 28) } `
+    'copied 400 x 200 at 200, 300 ' -Covered
+  Until 'the editor is in front again' { [Win]::InFront() -eq $editor.Id }
+  Start-Sleep 2
+  Picture '4-other'
+  Copied 400 200
 
   Keys '%{F4}'
   Logged 'editor' 'editor closed'
-  Logged 'capta' 'capta \S+ started' # no error up to here
+  Free
+  Menu
+  Keys 'x'
+  Logged 'capta' 'capta stopped'
+  Until 'capta has ended' { $tray.HasExited }
+  if ($tray.ExitCode) { throw "capta ended with $($tray.ExitCode)" }
 } finally {
-  Picture '3-end'
+  Picture '9-end'
+  Get-Process capta -ErrorAction Ignore | Stop-Process -Force
+  # An open window would keep this process alive.
+  [void]$target.form.BeginInvoke([Action]$target.form.Close)
   Copy-Item (Join-Path $data '*.log') $out
   Get-ChildItem $out -Filter *.log | ForEach-Object { Write-Host "--- $($_.Name)"; Get-Content $_ | Write-Host }
-  Get-Process capta -ErrorAction Ignore | Stop-Process -Force
 }

@@ -47,10 +47,10 @@ On Windows itself, from any computer:
 gh workflow run windows.yml --ref BRANCH
 ```
 
-This runs the tests on a Windows machine that is thrown away afterwards. It also
-takes a capture there with real keys and opens it in the editor
-(`scripts/windows-check.ps1`). Pictures and logs are in the run's `windows`
-artifact. Each run costs money, so nothing starts it by itself.
+This runs the tests on a Windows machine that is thrown away afterwards. A second
+machine uses capta with real keys and clicks: captures, the tray menu, the
+preview and the editor (`scripts/windows-check.ps1`). Pictures and logs are in the
+run's `windows` artifact. Each run costs money, so nothing starts it by itself.
 
 Tests must not need a real mouse or a particular app open. Report what was only
 checked by hand, and what was not checked at all.

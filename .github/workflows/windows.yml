@@ -15,8 +15,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Two machines side by side: the tests, and the desktop with its pictures.
   check:
     if: github.actor == 'sjunepark' && github.triggering_actor == 'sjunepark'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [tests, desktop]
     runs-on: blacksmith-2vcpu-windows-2025
     timeout-minutes: 45
     steps:
@@ -27,19 +32,21 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          key: ${{ matrix.part }}
           cache-on-failure: true
-      - run: cargo test --locked --no-fail-fast
-      # The rest also runs when a test failed, because it shows other things.
-      - if: ${{ !cancelled() }}
+      - if: matrix.part == 'tests'
+        run: cargo test --locked --no-fail-fast
+      - if: matrix.part == 'desktop'
         run: cargo build --locked
       # wgpu switches Direct3D's debug layer on in debug builds. On this machine
       # the layer is older than Direct3D itself, and then no adapter works.
-      - if: ${{ !cancelled() }}
+      - if: matrix.part == 'desktop'
         shell: pwsh
         run: ./scripts/windows-check.ps1 -Isolated
+        timeout-minutes: 5
         env:
           WGPU_VALIDATION: 0
-      - if: ${{ !cancelled() }}
+      - if: ${{ matrix.part == 'desktop' && !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
