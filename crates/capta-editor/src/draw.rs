@@ -66,9 +66,12 @@ pub struct Painter {
 
 impl Painter {
     /// Keep `image` for the pictures that show `id`. `None` if it is larger than
-    /// can be shown.
+    /// can be shown, or read again from the library.
     #[must_use]
     pub fn store(&mut self, id: ImageId, image: &Image) -> Option<()> {
+        if u64::try_from(image.pixels().len() * 4).ok() > image::Limits::default().max_alloc {
+            return None;
+        }
         let mut pixels = Pixmap::new(u16::try_from(image.width()).ok()?, u16::try_from(image.height()).ok()?);
         for (to, from) in pixels.data_mut().iter_mut().zip(image.pixels()) {
             let [b, g, r, a] = from.to_le_bytes();
@@ -853,5 +856,9 @@ mod tests {
     fn an_image_too_large_to_draw_is_refused() {
         let wide = Image::from_pixels(70_000, 1, vec![0; 70_000]).expect("sizes match");
         assert_eq!(Painter::default().store(ImageId(0), &wide), None);
+        // Not too large to draw, but `files::read` would refuse the picture that
+        // the library keeps. The system gives this much without filling it.
+        let large = Image::from_pixels(20_000, 9_000, vec![0; 180_000_000]).expect("sizes match");
+        assert_eq!(Painter::default().store(ImageId(0), &large), None);
     }
 }
