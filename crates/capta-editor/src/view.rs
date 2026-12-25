@@ -213,17 +213,15 @@ impl Tiles {
         *self = Tiles::default();
     }
 
-    /// Draw the visible part of the document. Returns how many tiles had to be
-    /// drawn again.
-    pub fn paint(&mut self, screen: &egui::Painter, painter: &mut Painter, placed: Placed) -> usize {
+    /// Draw the visible part of the document.
+    pub fn paint(&mut self, screen: &egui::Painter, painter: &mut Painter, placed: Placed) {
         let canvas = placed.rect(self.shown.canvas);
         let screen = screen.with_clip_rect(canvas.intersect(screen.clip_rect()));
         let from = placed.in_image(screen.clip_rect().min);
         let to = placed.in_image(screen.clip_rect().max);
         let Some(seen) = Rect::new(from.x - 1, from.y - 1, to.x + 1, to.y + 1).intersect(&self.shown.canvas) else {
-            return 0;
+            return;
         };
-        let mut drawn = 0;
         for row in seen.top.div_euclid(TILE)..=(seen.bottom - 1).div_euclid(TILE) {
             for column in seen.left.div_euclid(TILE)..=(seen.right - 1).div_euclid(TILE) {
                 let area = tile((column, row));
@@ -232,7 +230,6 @@ impl Tiles {
                     let pixels = painter.paint(&self.shown, area);
                     let size = [usize::from(pixels.width()), usize::from(pixels.height())];
                     let image = ColorImage::from_rgba_premultiplied(size, pixels.data_as_u8_slice());
-                    drawn += 1;
                     if let Some((texture, fresh)) = kept {
                         texture.set(image, FILTER);
                         *fresh = true;
@@ -246,7 +243,6 @@ impl Tiles {
                 screen.image(texture.id(), placed.rect(area), all, Color32::WHITE);
             }
         }
-        drawn
     }
 }
 
