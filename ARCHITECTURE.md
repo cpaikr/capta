@@ -4,9 +4,10 @@
 machine, the overlay, the mouse and keyboard hooks, the clipboard copy,
 highlighting with its detection thread, the capture controls (keys,
 adjusting a region, repeat and delay), and the adjust step's toolbar. Milestone 4
-is built too: the editor, saving every capture, and the preview. Its Windows part
-compiles but has not run yet (see "Waiting for Windows" in `PLAN.md`). The grid,
-search, size warning and trash of the library are still intended design.
+is built too: the editor, saving every capture, and the preview. It runs on the
+Windows machine in CI and has not been tried on a PC yet (see "Waiting for
+Windows" in `PLAN.md`). The grid, search, size warning and trash of the library
+are still intended design.
 
 ## Three crates
 

@@ -12,8 +12,8 @@ Ctrl+Alt+F12 or the tray icon, then click the highlighted control, scroll to
 widen it out to the window or screen, or drag a region. The result is on the
 clipboard. Ctrl+Alt+F11 copies the last region again, and the tray menu offers
 a delayed capture. The selection can optionally be adjusted on screen first, with
-a toolbar for its size. The editor is built but has not been tried on Windows
-yet. Of the library, captures are saved and can be opened again; browsing by day,
+a toolbar for its size. The editor is built but has not been tried on a PC yet.
+Of the library, captures are saved and can be opened again; browsing by day,
 search and the trash are still to come.
 
 ### Capture keys

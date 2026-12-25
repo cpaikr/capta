@@ -72,6 +72,10 @@ first. See milestone 8.
 - **egui for the editor and library.** The grid, search and Korean text input are
   too much to build by hand. Microsoft's `windows-reactor` (WinUI) looks more
   native but was still a preview with open crash bugs on 2026-12-17.
+- **The editor is drawn with Direct3D 12 (`wgpu`), not OpenGL,** since
+  2026-12-25. Where Windows has only its basic OpenGL, as in a remote desktop
+  session or without a graphics driver, the editor ended at once. Direct3D draws
+  in software there. The price is a slower start and more memory, see Targets.
 - **The editor's tools, look and order of work** were agreed with the owner on
   2026-12-24. Tools come before storage, and new marks are red. Left out: a stamp
   library, a freehand pen and templates.
@@ -249,7 +253,7 @@ first. See milestone 8.
 | --- | --- |
 | Language | Rust 1.95, which `eframe` 0.38 needs |
 | Tray, hotkeys, overlay, hook, detection, clipboard, preview | `windows` 0.101, called directly with no helper crates |
-| Editor and library window | `eframe`/`egui` 0.38 with OpenGL (`glow`), in its own process |
+| Editor and library window | `eframe`/`egui` 0.38 with Direct3D 12 (`wgpu` 30), in its own process |
 | Drawing marks and text | `vello_cpu` 0.4 and `parley` 0.13, the newest that share egui 0.38's versions |
 | Stored edits | JSON through `serde` |
 | Library index | `rusqlite` 0.44 with bundled SQLite |
@@ -343,29 +347,27 @@ but never linked or run. Check on the owner's PC, in this order:
    syllable, Backspace inside one, a double consonant with Shift, and the
    candidate window's place. If it fails, compare `windows-reactor` before
    building further on egui.
-3. That the editor starts at all where only basic OpenGL is available, such as
-   in a remote desktop session. If not, switch `eframe` to `wgpu`.
-4. That it comes to the front, each when it is closed and when it is already
+3. That the editor comes to the front, each when it is closed and when it is already
    open: from the hotkey, the preview, the pencil button and the tray menu. Also
    that Office does not show its key tips after the hotkey.
-5. Ctrl+Alt+F10 right after a capture, after a copy from the editor, after a
+4. Ctrl+Alt+F10 right after a capture, after a copy from the editor, after a
    copy in another program, during a capture, and while the editor closes.
-6. That a copy pastes into Excel, Word, Outlook and KakaoTalk, and that images
+5. That a copy pastes into Excel, Word, Outlook and KakaoTalk, and that images
    copied from them paste into the editor, transparent ones included. Whether
    Win+V, the cloud clipboard or a remote desktop changes the clipboard's number,
    after which Ctrl+Alt+F10 would open a flat image.
-7. The preview: its place at other DPIs and on a second monitor, and that it is
+6. The preview: its place at other DPIs and on a second monitor, and that it is
    never in the next shot, frozen or live.
-8. The open and save dialogs, with the window redrawing behind them. The look in
+7. The open and save dialogs, with the window redrawing behind them. The look in
    Segoe UI and at 150 %: the names under the tools in a window half a screen wide,
    both styles of marks with Korean text, the Display menu, and the floating tools,
    whose settings must not jump when a button is clicked.
-9. Shutting down or logging off just after an edit: the edit must be there next
+8. Shutting down or logging off just after an edit: the edit must be there next
    time.
-10. Startup time and memory of the editor (see Targets), and what the tray uses
-    while idle. The tray may now load `opengl32.dll` and `dwrite.dll`, because
-    both processes are one program. If that shows in its memory, load them on
-    demand in the linker settings.
+9. Startup time and memory of the editor (see Targets), and what the tray uses
+   while idle. The tray may now load `dwrite.dll` and Direct3D, because both
+   processes are one program. If that shows in its memory, load them on demand
+   in the linker settings.
 
 ## Targets
 
@@ -396,7 +398,12 @@ Guesses to test against, not measurements:
   open question above. Milestone 3 leaves idle memory as it was: at start a
   working set of 19.3-22.5 MB with 2.2 MB private (old build 20.1-22.5 MB
   and 2.2 MB), and 21.7-31.8 MB with 2.5-3.4 MB private after test runs.
-- Preview click to usable editor: under 500 ms.
+- Preview click to usable editor: under 500 ms. Not measured on a PC yet. The
+  Windows machine in CI has two slow cores and no graphics card, so everything is
+  drawn in software. There a release build took a median of 0.3 s from its start
+  to its first picture, and 0.8 s until a capture of 1600 x 1000 showed. With
+  OpenGL, which Mesa drew in software, it was 0.2 s and 0.3 s. The editor's private
+  memory was 290 MB instead of 75 to 95 MB (12 starts each, 2026-12-25).
 
 ## Next step
 
