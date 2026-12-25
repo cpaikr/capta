@@ -13,8 +13,8 @@ use capta_editor::library::{CaptureId, Layout, Library, Saved, Source};
 use capta_editor::{Ask, Host, Open, Pasted, Start, Window};
 use eframe::egui::accesskit::Role;
 use eframe::egui::{
-    Event, ImeEvent, Key, Modifiers, PointerButton, Pos2, Rect, Ui, ViewportCommand, ViewportEvent, ViewportId, pos2,
-    vec2,
+    Event, ImeEvent, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Rect, TouchPhase, Ui,
+    ViewportCommand, ViewportEvent, ViewportId, pos2, vec2,
 };
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, Node};
@@ -484,6 +484,25 @@ fn an_earlier_capture_can_be_added_from_the_strip() {
     t.until("the picture", |t| t.harness.query_by_label("400 × 376 px").is_some());
     let saved = t.close();
     assert_eq!(saved.iter().map(|s| s.doc.pictures.len()).collect::<Vec<_>>(), [1, 2]);
+}
+
+#[test]
+fn the_mouse_wheel_moves_the_strip() {
+    let mut t = Test::pasted("wheel");
+    let library = Library::open(&t.library).expect("open");
+    for _ in 0..12 {
+        let id = Library::reserve(&t.library).expect("a place");
+        library.add(id, &plain(100, 60, PAPER), &Source::default()).expect("add");
+    }
+    t.key(Key::R);
+    t.until("the strip", |t| t.harness.query_all_by_label("Capture, Just now").count() > 8);
+    let first = t.place("New image");
+    t.harness.hover_at(first.center());
+    let (unit, source, delta) = (MouseWheelUnit::Line, MouseWheelSource::Wheel, vec2(0.0, -3.0));
+    let (phase, modifiers) = (TouchPhase::Move, Modifiers::NONE);
+    t.harness.event(Event::MouseWheel { unit, source, delta, phase, modifiers });
+    t.harness.run_steps(30);
+    assert!(t.place("New image").left() < first.left() - 50.0);
 }
 
 #[test]

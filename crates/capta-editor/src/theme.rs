@@ -71,6 +71,8 @@ pub fn apply(ctx: &Context, fonts: &mut Fonts) {
     ctx.global_style_mut(|style| {
         style.interaction.tooltip_delay = 0.45;
         style.interaction.selectable_labels = false;
+        // An ordinary mouse wheel moves the strip of captures sideways.
+        style.always_scroll_the_only_direction = true;
         let v = &mut style.visuals;
         v.panel_fill = BAR;
         v.window_fill = Color32::from_rgb(0x2B, 0x2B, 0x2B);
