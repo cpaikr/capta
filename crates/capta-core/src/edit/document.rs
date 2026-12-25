@@ -409,8 +409,9 @@ impl Mark {
                 let mid = area.center();
                 let (body, point) = ends(mid, tip.unwrap_or(mid));
                 if body {
-                    // Beside what it points at, at the same distance as before.
-                    let (old, new) = tip.map_or((mid, moved(mid)), |t| (t, moved(t)));
+                    // Beside what it points at, at the same distance as before,
+                    // if that is on the same picture.
+                    let (old, new) = tip.filter(|_| point).map_or((mid, moved(mid)), |t| (t, moved(t)));
                     *area = area.offset(new.x - old.x, new.y - old.y);
                 }
                 if point {
@@ -1077,6 +1078,17 @@ mod tests {
         assert_eq!(d.marks[0], before.marks[0]);
         assert_eq!(d.marks[1], redact(Rect::new(420, 14, 460, 34)));
         assert_eq!(d.marks[2], arrow((300, 200), (500, 44), Bend::Right), "each end stays on its own picture");
+    }
+
+    #[test]
+    fn a_text_that_points_at_another_picture_goes_along_when_its_own_is_scaled() {
+        let mut d = one();
+        d.add_picture(ImageId(1), 400, 300); // 0, 316 to 400, 616
+        let tip = Some(Point::new(200, 100));
+        let note = |area| mark(Shape::Balloon { area, tip, text: "here".into(), line: None });
+        d.marks = vec![note(Rect::new(150, 446, 250, 486))];
+        d.fit_picture(1, Rect::new(0, 316, 800, 916));
+        assert_eq!(d.marks, [note(Rect::new(350, 596, 450, 636))]);
     }
 
     #[test]
