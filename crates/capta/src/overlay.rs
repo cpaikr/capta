@@ -16,12 +16,10 @@ use std::time::Instant;
 
 use capta_core::capture::{ToolbarView, View};
 use capta_core::geom::Rect;
-use capta_core::highlight::LevelKind;
-use capta_core::image::{Backdrop, Canvas, Image};
+use capta_core::image::{Backdrop, Image};
 use capta_core::marks::{
     ACCENT, CENTER_DARK, CENTER_LIGHT, DASH_LIGHT, FIELD_BACKGROUND, FIELD_EDITING, FIELD_SELECTED, HANDLE_EDGE,
-    HANDLE_FILL, LABEL_BACKGROUND, LOUPE_FRAME, Loupe, Marks, Style, TOOLBAR_BACKGROUND, TOOLBAR_EDGE, TOOLBAR_HOVER,
-    label_text, scale,
+    HANDLE_FILL, LOUPE_FRAME, Loupe, Marks, Style, TOOLBAR_BACKGROUND, TOOLBAR_EDGE, TOOLBAR_HOVER, label_text, scale,
 };
 use capta_core::toolbar::Control;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -33,25 +31,23 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IDC_ARROW, LoadCursorW, MA_NOACTIVATE,
-    RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowDisplayAffinity,
-    SetWindowPos, ShowWindow, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WDA_EXCLUDEFROMCAPTURE,
-    WM_DPICHANGED, WM_MOUSEACTIVATE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, HWND_TOPMOST, IDC_HAND, LoadCursorW, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, ULW_ALPHA,
+    UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WM_DPICHANGED,
+    WNDCLASSEXW, WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_POPUP,
 };
-use windows::core::{Error, Result, w};
+use windows::core::{Error, PCWSTR, Result, w};
 
 use crate::screen::{Dib, monitor_at};
 
-const CLASS: windows::core::PCWSTR = w!("capta.overlay");
+const CLASS: PCWSTR = w!("capta.overlay");
 
 unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         // The overlay spans monitors with different scaling on purpose, and
         // works in physical pixels. Keep Windows from resizing it.
         WM_DPICHANGED => LRESULT(0),
-        #[expect(clippy::cast_possible_wrap, reason = "small constant")]
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         // SAFETY: default handling with the arguments we were given.
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
@@ -66,49 +62,13 @@ pub struct OverlayWindow {
 }
 
 impl OverlayWindow {
-    /// Register the class and create the hidden window. Call once at startup.
+    /// Create the hidden window. Call once at startup.
     pub fn create() -> Result<OverlayWindow> {
-        // SAFETY: the class struct is fully initialised and the name is
-        // static. The window is destroyed in Drop.
-        unsafe {
-            let instance = GetModuleHandleW(None)?.into();
-            let class = WNDCLASSEXW {
-                cbSize: size_of::<WNDCLASSEXW>().try_into().unwrap_or(0),
-                lpfnWndProc: Some(overlay_proc),
-                hInstance: instance,
-                lpszClassName: CLASS,
-                hCursor: LoadCursorW(None, IDC_ARROW)?,
-                ..Default::default()
-            };
-            if RegisterClassExW(&raw const class) == 0 {
-                return Err(Error::from_thread());
-            }
-            let hwnd = CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                CLASS,
-                w!("capta"),
-                WS_POPUP,
-                0,
-                0,
-                1,
-                1,
-                None,
-                None,
-                Some(instance),
-                None,
-            )?;
-            let excluded_from_capture = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok();
-            Ok(OverlayWindow { hwnd, excluded_from_capture })
-        }
-    }
-}
-
-impl Drop for OverlayWindow {
-    fn drop(&mut self) {
+        let style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        let hwnd = create_window(CLASS, Some(overlay_proc), w!("capta"), style, Rect::new(0, 0, 1, 1))?;
         // SAFETY: our own window.
-        unsafe {
-            let _ = DestroyWindow(self.hwnd);
-        }
+        let excluded_from_capture = unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) }.is_ok();
+        Ok(OverlayWindow { hwnd, excluded_from_capture })
     }
 }
 
@@ -149,18 +109,7 @@ impl Overlay {
         // The first frame also moves and sizes the window to `desktop`. If a
         // step fails, dropping `overlay` hides the window again.
         overlay.draw(backdrop, view, magnified)?;
-        // SAFETY: our own window; shown without taking the focus.
-        unsafe {
-            SetWindowPos(
-                overlay.hwnd,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            )?;
-        }
+        show_on_top(overlay.hwnd)?;
         Ok(overlay)
     }
 
@@ -175,12 +124,7 @@ impl Overlay {
         let started = Instant::now();
         let (monitor, dpi) = monitor_at(view.cursor);
         let style = Style::for_dpi(dpi);
-        let text = match view.level.and_then(level_word) {
-            Some(word) => format!("{}    {word}", label_text(view)),
-            None if view.toolbar.is_some() => format!("{}    Enter: copy", label_text(view)),
-            None => label_text(view),
-        };
-        let text: Vec<u16> = text.encode_utf16().collect();
+        let text: Vec<u16> = label_text(view).encode_utf16().collect();
         let font = self.font_for(dpi, Face::Text);
         let label_size = measure(self.surface.dc, font, &text);
         let marks = Marks::layout(view, monitor, &style, label_size);
@@ -205,108 +149,79 @@ impl Overlay {
         let dashed = marks.handles.is_some();
         let lines: Vec<Rect> = marks.crosshair.iter().flatten().copied().map(to_canvas).collect();
         let handles: Vec<Rect> = marks.handles.iter().flatten().copied().map(to_canvas).collect();
-        let edge = style.frame.max(1);
-        // The toolbar goes over the other marks wherever they were repainted.
-        let toolbar = marks
-            .toolbar
-            .filter(|t| dirty.iter().any(|d| d.intersect(&to_canvas(t.layout.bounds)).is_some()))
-            .map(|t| self.toolbar_parts(&t, to_canvas));
-        {
-            let (w, h) = (self.surface.width(), self.surface.height());
-            let mut canvas = Canvas::new(self.surface.pixels(), w, h).ok_or_else(Error::empty)?;
-            for d in &dirty {
-                canvas.paint_backdrop(*d, backdrop, selection);
-                for part in frame.iter().filter_map(|f| f.intersect(d)) {
-                    if dashed {
-                        canvas.fill_dashed(part, style.dash, ACCENT, DASH_LIGHT);
-                    } else {
-                        canvas.fill(part, ACCENT);
-                    }
-                }
-                for part in lines.iter().filter_map(|l| l.intersect(d)) {
+        let mut canvas = self.surface.canvas();
+        for d in &dirty {
+            canvas.paint_backdrop(*d, backdrop, selection);
+            for part in frame.iter().filter_map(|f| f.intersect(d)) {
+                if dashed {
+                    canvas.fill_dashed(part, style.dash, ACCENT, DASH_LIGHT);
+                } else {
                     canvas.fill(part, ACCENT);
                 }
-                for h in &handles {
-                    if let Some(part) = h.intersect(d) {
-                        canvas.fill(part, HANDLE_EDGE);
-                    }
-                    if let Some(part) = h.inflate(-edge).intersect(d) {
-                        canvas.fill(part, HANDLE_FILL);
-                    }
+            }
+            for part in lines.iter().filter_map(|l| l.intersect(d)) {
+                canvas.fill(part, ACCENT);
+            }
+            for h in &handles {
+                if let Some(part) = h.intersect(d) {
+                    canvas.fill(part, HANDLE_EDGE);
+                }
+                if let Some(part) = h.inflate(-style.frame).intersect(d) {
+                    canvas.fill(part, HANDLE_FILL);
                 }
             }
-            if let Some(t) = &toolbar {
-                t.paint(&mut canvas);
-            }
         }
-        if let Some(t) = &toolbar {
-            t.write(self.surface.dc);
-            let (w, h) = (self.surface.width(), self.surface.height());
-            if let Some(mut canvas) = Canvas::new(self.surface.pixels(), w, h) {
-                // GDI leaves alpha at zero where it drew text.
-                canvas.make_opaque(t.bounds);
-            }
+        // The toolbar goes over the other marks wherever they were repainted.
+        if let Some(t) = marks.toolbar
+            && dirty.iter().any(|d| d.intersect(&to_canvas(t.layout.bounds)).is_some())
+        {
+            self.draw_toolbar(&t, to_canvas);
         }
         // The loupe goes on top of everything and is always in `dirty`.
-        if let Some(loupe) = marks.loupe {
-            self.draw_loupe(&loupe.offset(-origin.x, -origin.y), magnified, style.zoom, (font, &text))?;
+        if let Some(l) = marks.loupe {
+            let loupe = Loupe {
+                bounds: to_canvas(l.bounds),
+                magnifier: to_canvas(l.magnifier),
+                center: to_canvas(l.center),
+                label: to_canvas(l.label),
+            };
+            self.draw_loupe(&loupe, magnified, style.zoom, (font, &text));
         }
 
         let full = self.last.is_none();
         self.last = Some((marks, style));
-        if full {
-            self.push(None)?;
-        } else {
-            for d in &dirty {
-                self.push(Some(*d))?;
-            }
+        let parts: Vec<Option<Rect>> = if full { vec![None] } else { dirty.into_iter().map(Some).collect() };
+        for part in parts {
+            update_layered(self.hwnd, self.surface.dc, self.desktop, part)?;
         }
         self.frame_ms.push(started.elapsed().as_secs_f64() * 1000.0);
         Ok(())
     }
 
     /// Draw the loupe, given in canvas coordinates, with `label` in its font.
-    fn draw_loupe(
-        &mut self,
-        loupe: &Loupe,
-        magnified: Option<&Image>,
-        zoom: i32,
-        label: (HFONT, &[u16]),
-    ) -> Result<()> {
-        {
-            let (w, h) = (self.surface.width(), self.surface.height());
-            let mut canvas = Canvas::new(self.surface.pixels(), w, h).ok_or_else(Error::empty)?;
-            canvas.fill(loupe.bounds, LOUPE_FRAME);
-            match magnified {
-                Some(m) => canvas.magnify(m, loupe.magnifier.top_left(), zoom),
-                None => canvas.fill(loupe.magnifier, CENTER_DARK),
-            }
-            canvas.outline(loupe.center.inflate(1), 1, CENTER_DARK);
-            canvas.outline(loupe.center, 1, CENTER_LIGHT);
-            canvas.fill(loupe.label, LABEL_BACKGROUND);
+    fn draw_loupe(&mut self, loupe: &Loupe, magnified: Option<&Image>, zoom: i32, label: (HFONT, &[u16])) {
+        let mut canvas = self.surface.canvas();
+        canvas.fill(loupe.bounds, LOUPE_FRAME);
+        match magnified {
+            Some(m) => canvas.magnify(m, loupe.magnifier.top_left(), zoom),
+            None => canvas.fill(loupe.magnifier, CENTER_DARK),
         }
-        draw_text(self.surface.dc, label.0, label.1, loupe.label, TEXT_COLOR);
-        let (w, h) = (self.surface.width(), self.surface.height());
-        if let Some(mut canvas) = Canvas::new(self.surface.pixels(), w, h) {
-            // GDI leaves alpha at zero where it drew text.
-            canvas.make_opaque(loupe.label);
-        }
-        Ok(())
+        canvas.outline(loupe.center.inflate(1), 1, CENTER_DARK);
+        canvas.outline(loupe.center, 1, CENTER_LIGHT);
+        draw_text(&mut self.surface, label.0, label.1, loupe.label, TEXT_COLOR);
     }
 
-    /// Work out what to draw for the toolbar, in canvas coordinates: its
-    /// shapes, and its text and icons with their fonts.
-    fn toolbar_parts(&mut self, t: &ToolbarView, to_canvas: impl Fn(Rect) -> Rect) -> ToolbarParts {
+    /// Draw the toolbar. `to_canvas` turns desktop into canvas coordinates.
+    fn draw_toolbar(&mut self, t: &ToolbarView, to_canvas: impl Fn(Rect) -> Rect) {
         let layout = &t.layout;
         let dpi = layout.dpi;
         let text_font = self.font_for(dpi, Face::Text);
         let icon_font = self.font_for(dpi, Face::Icons);
         let thin = scale(1, dpi);
-        let mut fills = vec![
-            (to_canvas(layout.bounds), TOOLBAR_EDGE),
-            (to_canvas(layout.bounds).inflate(-thin), TOOLBAR_BACKGROUND),
-        ];
-        let mut texts = Vec::new();
+        let bounds = to_canvas(layout.bounds);
+        let mut canvas = self.surface.canvas();
+        canvas.fill(bounds, TOOLBAR_EDGE);
+        canvas.fill(bounds.inflate(-thin), TOOLBAR_BACKGROUND);
         for control in Control::ALL {
             let r = to_canvas(layout.rect(control));
             let hover = t.hover == Some(control);
@@ -317,23 +232,24 @@ impl Overlay {
                 let (tw, th) = measure(self.surface.dc, text_font, &shown);
                 let text_left = r.left + (r.width() - tw) / 2;
                 let text_top = r.top + (r.height() - th) / 2;
+                let mut canvas = self.surface.canvas();
                 if let Some(e) = entry {
-                    fills.push((r, ACCENT));
-                    fills.push((r.inflate(-thin), FIELD_EDITING));
+                    canvas.fill(r, ACCENT);
+                    canvas.fill(r.inflate(-thin), FIELD_EDITING);
                     if e.fresh && tw > 0 {
                         // The size the next digit replaces, shown selected.
                         let selected = Rect::new(text_left - thin, text_top, text_left + tw + thin, text_top + th);
-                        fills.push((selected, FIELD_SELECTED));
+                        canvas.fill(selected, FIELD_SELECTED);
                     } else {
                         // The caret, after the last digit.
                         let x = text_left + tw;
-                        fills.push((Rect::new(x, text_top, x + thin, text_top + th), CENTER_LIGHT));
+                        canvas.fill(Rect::new(x, text_top, x + thin, text_top + th), CENTER_LIGHT);
                     }
                 } else {
-                    fills.push((r, if hover { ACCENT } else { TOOLBAR_EDGE }));
-                    fills.push((r.inflate(-thin), FIELD_BACKGROUND));
+                    canvas.fill(r, if hover { ACCENT } else { TOOLBAR_EDGE });
+                    canvas.fill(r.inflate(-thin), FIELD_BACKGROUND);
                 }
-                texts.push((shown, r, text_font, TEXT_COLOR));
+                draw_text(&mut self.surface, text_font, &shown, r, TEXT_COLOR);
             } else {
                 let (icon, background) = match control {
                     Control::Capture => (ICON_CAPTURE, Some(if hover { ACCENT_HOVER } else { ACCENT })),
@@ -342,18 +258,14 @@ impl Overlay {
                     Control::Cancel | Control::Width | Control::Height => (ICON_CANCEL, hover.then_some(TOOLBAR_HOVER)),
                 };
                 if let Some(b) = background {
-                    fills.push((r, b));
+                    self.surface.canvas().fill(r, b);
                 }
-                texts.push((icon.encode_utf16().collect(), r, icon_font, TEXT_COLOR));
+                let color = if control == Control::Capture { ON_ACCENT } else { TEXT_COLOR };
+                draw_text(&mut self.surface, icon_font, &icon.encode_utf16().collect::<Vec<_>>(), r, color);
             }
         }
-        texts.push(("\u{d7}".encode_utf16().collect(), to_canvas(layout.times), text_font, DIM_TEXT_COLOR));
-        ToolbarParts { bounds: to_canvas(layout.bounds), fills, texts }
-    }
-
-    /// Send the bitmap to the compositor: all of it, or only `dirty`.
-    fn push(&self, dirty: Option<Rect>) -> Result<()> {
-        update_layered(self.hwnd, self.surface.dc, self.desktop, dirty)
+        let times: Vec<u16> = "\u{d7}".encode_utf16().collect();
+        draw_text(&mut self.surface, text_font, &times, to_canvas(layout.times), DIM_TEXT_COLOR);
     }
 
     fn font_for(&mut self, dpi: u32, face: Face) -> HFONT {
@@ -382,33 +294,12 @@ const ICON_CAPTURE: &str = "\u{E722}";
 const ICON_EDIT: &str = "\u{E70F}";
 const ICON_AGAIN: &str = "\u{E72C}";
 const ICON_CANCEL: &str = "\u{E711}";
-const ACCENT_HOVER: u32 = 0xFFFF_A640;
+const ACCENT_HOVER: u32 = 0xFFFF_A02B;
 /// GDI colours, `0x00BBGGRR`.
-const TEXT_COLOR: u32 = 0x00FF_FFFF;
-const DIM_TEXT_COLOR: u32 = 0x00B0_B0B0;
-
-/// The toolbar, worked out and ready to draw: shapes first, then text.
-struct ToolbarParts {
-    bounds: Rect,
-    /// Rectangles filled in order, each over the ones before.
-    fills: Vec<(Rect, u32)>,
-    /// Text centred in a rectangle, in a font and GDI colour.
-    texts: Vec<(Vec<u16>, Rect, HFONT, u32)>,
-}
-
-impl ToolbarParts {
-    fn paint(&self, canvas: &mut Canvas<'_>) {
-        for (r, color) in &self.fills {
-            canvas.fill(*r, *color);
-        }
-    }
-
-    fn write(&self, dc: HDC) {
-        for (text, r, font, color) in &self.texts {
-            draw_text(dc, *font, text, *r, *color);
-        }
-    }
-}
+const TEXT_COLOR: u32 = 0x00F2_F2F2;
+const DIM_TEXT_COLOR: u32 = 0x00B8_B8B8;
+/// On the orange button.
+const ON_ACCENT: u32 = 0x0000_1420;
 
 /// Segoe UI with letters `height` pixels tall. Delete it with
 /// `release_font` once no longer needed.
@@ -447,12 +338,7 @@ impl Drop for Overlay {
         // The window keeps a copy of its last bitmap, as large as the desktop.
         // Replace it with one pixel so it does not stay in memory while idle.
         if let Ok(pixel) = Dib::new(1, 1) {
-            let _ = update_layered(
-                self.hwnd,
-                pixel.dc,
-                Rect::new(self.desktop.left, self.desktop.top, self.desktop.left + 1, self.desktop.top + 1),
-                None,
-            );
+            let _ = update_layered(self.hwnd, pixel.dc, Rect::at(self.desktop.top_left(), 1, 1), None);
         }
         for (_, _, font) in self.fonts.drain(..) {
             release_font(self.surface.dc, font);
@@ -460,15 +346,46 @@ impl Drop for Overlay {
     }
 }
 
-/// The word for a highlighted level in the label. Elements need none: the
-/// highlight shows what they are.
-fn level_word(kind: LevelKind) -> Option<&'static str> {
-    match kind {
-        LevelKind::Element | LevelKind::ChildWindow => None,
-        LevelKind::Window => Some("Window"),
-        LevelKind::WorkArea => Some("Screen without taskbar"),
-        LevelKind::Screen => Some("Screen"),
+/// Create a window of capta's own at `area`, not shown yet, whose messages
+/// `proc` answers.
+pub fn create_window(class: PCWSTR, proc: WNDPROC, title: PCWSTR, style: WINDOW_EX_STYLE, area: Rect) -> Result<HWND> {
+    // SAFETY: the class struct is fully initialised and the names are static.
+    unsafe {
+        let instance = GetModuleHandleW(None)?.into();
+        let info = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>().try_into().unwrap_or(0),
+            lpfnWndProc: proc,
+            hInstance: instance,
+            lpszClassName: class,
+            // Only the countdown and the preview are ever under the pointer.
+            hCursor: LoadCursorW(None, IDC_HAND)?,
+            ..Default::default()
+        };
+        // Fails when the class is there from an earlier window, which does no
+        // harm. After any other failure there is no window either.
+        RegisterClassExW(&raw const info);
+        CreateWindowExW(
+            style,
+            class,
+            title,
+            WS_POPUP,
+            area.left,
+            area.top,
+            area.width(),
+            area.height(),
+            None,
+            None,
+            Some(instance),
+            None,
+        )
     }
+}
+
+/// Show a window over all others, without giving it the focus.
+pub fn show_on_top(hwnd: HWND) -> Result<()> {
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+    // SAFETY: a window of our own.
+    unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) }
 }
 
 /// Give a layered window the bitmap in `dc`, placed at `area`: all of it, or
@@ -477,12 +394,11 @@ pub(crate) fn update_layered(hwnd: HWND, dc: HDC, area: Rect, dirty: Option<Rect
     let position = POINT { x: area.left, y: area.top };
     let size = SIZE { cx: area.width(), cy: area.height() };
     let source = POINT::default();
+    #[expect(clippy::cast_possible_truncation, reason = "small constants")]
     let blend = BLENDFUNCTION {
-        #[expect(clippy::cast_possible_truncation, reason = "small constants")]
         BlendOp: AC_SRC_OVER as u8,
         BlendFlags: 0,
         SourceConstantAlpha: 255,
-        #[expect(clippy::cast_possible_truncation, reason = "small constants")]
         AlphaFormat: AC_SRC_ALPHA as u8,
     };
     let dirty = dirty.map(|d| RECT { left: d.left, top: d.top, right: d.right, bottom: d.bottom });
@@ -525,15 +441,17 @@ fn measure(dc: HDC, font: HFONT, text: &[u16]) -> (i32, i32) {
     (size.cx, size.cy)
 }
 
-/// Draw `text` centred in `area`, in `color` (`0x00BBGGRR`).
-pub(crate) fn draw_text(dc: HDC, font: HFONT, text: &[u16], area: Rect, color: u32) {
+/// Draw `text` centred in `area`, in `color` (`0x00BBGGRR`), and make `area`
+/// opaque again, because GDI leaves alpha at zero where it draws text.
+pub(crate) fn draw_text(surface: &mut Dib, font: HFONT, text: &[u16], area: Rect, color: u32) {
     let mut text = text.to_vec();
     let mut r = RECT { left: area.left, top: area.top, right: area.right, bottom: area.bottom };
     // SAFETY: valid DC and font; DrawTextW reads `text` and writes only `r`.
     unsafe {
-        SelectObject(dc, font.into());
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, COLORREF(color));
-        DrawTextW(dc, &mut text, &raw mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(surface.dc, font.into());
+        SetBkMode(surface.dc, TRANSPARENT);
+        SetTextColor(surface.dc, COLORREF(color));
+        DrawTextW(surface.dc, &mut text, &raw mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
+    surface.canvas().make_opaque(area);
 }

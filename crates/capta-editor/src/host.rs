@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use capta_core::geom::Rect;
 use capta_core::image::Image;
 
 use crate::library::CaptureId;
@@ -26,7 +27,6 @@ pub enum Pasted {
 }
 
 /// What reaches the window from outside.
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
     /// Another process wants something shown.
     Open(Open),
@@ -41,6 +41,12 @@ pub enum Ask {
 
 /// Errors are sentences to show to the user.
 pub trait Host {
+    /// The main screen without its taskbar, in pixels, and how many pixels a
+    /// point has there. The window opens inside it.
+    fn screen(&self) -> Option<(Rect, f32)> {
+        None
+    }
+
     /// Called once, when the window is there. `wake` makes it call
     /// [`Host::asked`] soon, and can be called from any thread.
     fn connect(&mut self, wake: Arc<dyn Fn() + Send + Sync>);

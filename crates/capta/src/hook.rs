@@ -16,41 +16,37 @@
 //! back a page). They let everything else through meanwhile.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use capta_core::geom::Point;
 use capta_core::input::{Button, Filter, Input, Key, KeyInput, KeyVerdict, Keys, Press, Verdict};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
     GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VIRTUAL_KEY, VK_0, VK_1, VK_2, VK_3, VK_4, VK_5, VK_6, VK_7, VK_8, VK_9, VK_BACK, VK_CONTROL,
-    VK_D, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_LWIN, VK_MENU, VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4,
-    VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE,
-    VK_TAB, VK_UP,
+    GetAsyncKeyState, VIRTUAL_KEY, VK_0, VK_BACK, VK_CONTROL, VK_D, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_LWIN, VK_MENU,
+    VK_NUMPAD0, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
-    PostMessageW, PostQuitMessage, PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx,
-    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_TIMER,
-    WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1,
+    CallNextHookEx, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
+    PostQuitMessage, PostThreadMessageW, SetTimer, SetWindowsHookExW, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1,
 };
+use windows::core::Owned;
 
-use crate::messages::{WM_APP_BUTTON, WM_APP_HOOK_DRAIN, WM_APP_KEY, WM_APP_MOVE, WM_APP_WHEEL};
+use crate::messages::{WM_APP_BUTTON, WM_APP_HOOK_DRAIN, WM_APP_KEY, WM_APP_MOVE, WM_APP_WHEEL, post};
 
 /// How long the UI thread waits for the hook to be installed.
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(2);
 /// After capture, the longest the hook waits for owed releases.
 const DRAIN_LIMIT_MS: u32 = 3000;
 
-/// The window that receives the hook's messages.
-static TARGET: AtomicIsize = AtomicIsize::new(0);
 /// The newest cursor point, packed by [`pack`].
 static LATEST: AtomicU64 = AtomicU64::new(0);
 /// A move message is on its way, so the next move need not post another.
@@ -73,9 +69,8 @@ thread_local! {
 // A point travels in one LPARAM, which is only wide enough on 64-bit Windows.
 const _: () = assert!(size_of::<isize>() == 8);
 
-#[expect(clippy::cast_sign_loss, reason = "bit-for-bit packing of signed coordinates")]
 fn pack(p: Point) -> u64 {
-    (u64::from(p.x as u32) << 32) | u64::from(p.y as u32)
+    (u64::from(p.x.cast_unsigned()) << 32) | u64::from(p.y.cast_unsigned())
 }
 
 #[expect(clippy::cast_possible_truncation, clippy::cast_possible_wrap, reason = "inverse of pack")]
@@ -83,13 +78,9 @@ fn unpack(v: u64) -> Point {
     Point::new((v >> 32) as u32 as i32, v as u32 as i32)
 }
 
-#[expect(
-    clippy::cast_possible_wrap,
-    clippy::cast_possible_truncation,
-    reason = "bit-for-bit; isize is 64 bits wide, asserted above"
-)]
+#[expect(clippy::cast_possible_truncation, reason = "isize is 64 bits wide, asserted above")]
 fn point_lparam(p: Point) -> LPARAM {
-    LPARAM(pack(p) as isize)
+    LPARAM(pack(p).cast_signed() as isize)
 }
 
 /// The newest cursor point the hook saw. Also re-arms the move message, so call
@@ -105,19 +96,16 @@ const BUTTONS: [Button; 5] = [Button::Left, Button::Right, Button::Middle, Butto
 /// where.
 pub fn decode_button(wparam: WPARAM, lparam: LPARAM) -> Option<(Button, bool, Point)> {
     let button = *BUTTONS.get(wparam.0 >> 1)?;
-    #[expect(clippy::cast_sign_loss, reason = "bit-for-bit, see pack")]
-    let point = unpack(lparam.0 as u64);
+    let point = unpack(lparam.0.cast_unsigned() as u64);
     Some((button, wparam.0 & 1 == 1, point))
 }
 
 fn encode_button(button: Button, down: bool) -> WPARAM {
-    let index = BUTTONS.iter().position(|b| *b == button).unwrap_or(0);
-    WPARAM((index << 1) | usize::from(down))
+    WPARAM(((button as usize) << 1) | usize::from(down))
 }
 
-#[expect(clippy::cast_sign_loss, reason = "bit-for-bit; decode_wheel undoes it")]
 fn encode_wheel(delta: i32) -> WPARAM {
-    WPARAM(delta as isize as usize)
+    WPARAM((delta as isize).cast_unsigned())
 }
 
 /// Read a `WM_APP_WHEEL` message: how far the wheel turned, positive away
@@ -127,9 +115,9 @@ pub fn decode_wheel(wparam: WPARAM) -> i32 {
     wparam.0 as isize as i32
 }
 
-/// The virtual keys the hooks look at, and the key each one is. The digits
-/// on the number pad count as digits.
-const KEY_CODES: [(VIRTUAL_KEY, Key); 30] = [
+/// The virtual keys the hooks look at, and the key each one is, apart from the
+/// digits; see [`key_codes`].
+const KEY_CODES: [(VIRTUAL_KEY, Key); 10] = [
     (VK_LEFT, Key::Left),
     (VK_RIGHT, Key::Right),
     (VK_UP, Key::Up),
@@ -140,30 +128,16 @@ const KEY_CODES: [(VIRTUAL_KEY, Key); 30] = [
     (VK_D, Key::Delay),
     (VK_TAB, Key::Tab),
     (VK_BACK, Key::Backspace),
-    (VK_0, Key::Digit(0)),
-    (VK_1, Key::Digit(1)),
-    (VK_2, Key::Digit(2)),
-    (VK_3, Key::Digit(3)),
-    (VK_4, Key::Digit(4)),
-    (VK_5, Key::Digit(5)),
-    (VK_6, Key::Digit(6)),
-    (VK_7, Key::Digit(7)),
-    (VK_8, Key::Digit(8)),
-    (VK_9, Key::Digit(9)),
-    (VK_NUMPAD0, Key::Digit(0)),
-    (VK_NUMPAD1, Key::Digit(1)),
-    (VK_NUMPAD2, Key::Digit(2)),
-    (VK_NUMPAD3, Key::Digit(3)),
-    (VK_NUMPAD4, Key::Digit(4)),
-    (VK_NUMPAD5, Key::Digit(5)),
-    (VK_NUMPAD6, Key::Digit(6)),
-    (VK_NUMPAD7, Key::Digit(7)),
-    (VK_NUMPAD8, Key::Digit(8)),
-    (VK_NUMPAD9, Key::Digit(9)),
 ];
 
+/// All of them. The digits on the number pad count as digits.
+fn key_codes() -> impl Iterator<Item = (VIRTUAL_KEY, Key)> {
+    let digits = |first: VIRTUAL_KEY| (first.0..).map(VIRTUAL_KEY).zip((0..10).map(Key::Digit));
+    KEY_CODES.into_iter().chain(digits(VK_0)).chain(digits(VK_NUMPAD0))
+}
+
 fn key_of(vk: u32) -> Option<Key> {
-    KEY_CODES.iter().find(|(code, _)| u32::from(code.0) == vk).map(|(_, key)| *key)
+    key_codes().find(|(code, _)| u32::from(code.0) == vk).map(|(_, key)| key)
 }
 
 /// Tell the keyboard hook which keys the capture wants now. The others pass
@@ -186,7 +160,7 @@ fn encode_press(press: Press) -> WPARAM {
 
 /// Read a `WM_APP_KEY` message: which capture key went down.
 pub fn decode_press(wparam: WPARAM) -> Option<Press> {
-    let key = Key::from_index(wparam.0 & 0xFF)?;
+    let key = *Key::ALL.get(wparam.0 & 0xFF)?;
     Some(Press { key, shift: wparam.0 & 1 << 8 != 0, repeat: wparam.0 & 1 << 9 != 0 })
 }
 
@@ -209,13 +183,6 @@ fn classify(message: u32, info: &MSLLHOOKSTRUCT) -> Input {
     }
 }
 
-fn post(message: u32, wparam: WPARAM, lparam: LPARAM) {
-    let target = HWND(TARGET.load(Ordering::Relaxed) as *mut _);
-    // SAFETY: posting never waits. If the queue is full the message is lost,
-    // and a lost move is replaced by the next one.
-    let _ = unsafe { PostMessageW(Some(target), message, wparam, lparam) };
-}
-
 /// Run `decide` on this thread's filter, which is told whether capture is
 /// over. Once it is, and no release is owed any more, end the hook thread.
 fn filter<T>(decide: impl FnOnce(&mut Filter, bool) -> T) -> T {
@@ -235,11 +202,8 @@ fn filter<T>(decide: impl FnOnce(&mut Filter, bool) -> T) -> T {
     })
 }
 
-#[expect(clippy::cast_possible_wrap, reason = "HC_ACTION is 0")]
-const ACTION: i32 = HC_ACTION as i32;
-
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code == ACTION {
+    if code.cast_unsigned() == HC_ACTION {
         // SAFETY: for WH_MOUSE_LL with HC_ACTION, lParam points to an
         // MSLLHOOKSTRUCT that lives for this call.
         let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
@@ -257,11 +221,12 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
             }
             Verdict::Swallow { report } => {
                 if report {
+                    // The next move is posted behind the button, or a move
+                    // already on its way would hide where the drag went.
+                    MOVE_PENDING.store(false, Ordering::Release);
                     match input {
-                        Input::Down(button) | Input::Up(button) => {
-                            let down = matches!(input, Input::Down(_));
-                            post(WM_APP_BUTTON, encode_button(button, down), point_lparam(at));
-                        }
+                        Input::Down(button) => post(WM_APP_BUTTON, encode_button(button, true), point_lparam(at)),
+                        Input::Up(button) => post(WM_APP_BUTTON, encode_button(button, false), point_lparam(at)),
                         Input::Wheel(delta) => post(WM_APP_WHEEL, encode_wheel(delta), LPARAM(0)),
                         Input::Move | Input::SideWheel | Input::Other => {}
                     }
@@ -275,7 +240,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
 }
 
 unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code == ACTION {
+    if code.cast_unsigned() == HC_ACTION {
         // SAFETY: for WH_KEYBOARD_LL with HC_ACTION, lParam points to a
         // KBDLLHOOKSTRUCT that lives for this call.
         let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
@@ -291,14 +256,12 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 other_modifiers: [VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN].into_iter().any(pressed),
             };
             let wanted = Keys::from_bits(WANTED_KEYS.load(Ordering::Acquire));
-            match filter(|f, draining| if draining { f.drain_key(input) } else { f.decide_key(input, wanted) }) {
-                KeyVerdict::Pass => {}
-                KeyVerdict::Swallow(press) => {
-                    if let Some(press) = press {
-                        post(WM_APP_KEY, encode_press(press), LPARAM(0));
-                    }
-                    return LRESULT(1);
+            let verdict = filter(|f, draining| if draining { f.drain_key(input) } else { f.decide_key(input, wanted) });
+            if let KeyVerdict::Swallow(press) = verdict {
+                if let Some(press) = press {
+                    post(WM_APP_KEY, encode_press(press), LPARAM(0));
                 }
+                return LRESULT(1);
             }
         }
     }
@@ -316,10 +279,9 @@ pub struct Hook {
 }
 
 impl Hook {
-    /// Install the mouse and keyboard hooks, sending their messages to
-    /// `target`. `start` is the cursor point to report until the first move.
-    pub fn install(target: HWND, start: Point) -> Result<Hook, String> {
-        TARGET.store(target.0 as isize, Ordering::Relaxed);
+    /// Install the mouse and keyboard hooks. `start` is the cursor point to
+    /// report until the first move.
+    pub fn install(start: Point) -> Result<Hook, String> {
         want_keys(Keys::CAPTURE);
         LATEST.store(pack(start), Ordering::Release);
         MOVE_PENDING.store(false, Ordering::Release);
@@ -335,10 +297,7 @@ impl Hook {
             .map_err(|e| format!("could not start the hook thread: {e}"))?;
         match rx.recv_timeout(INSTALL_TIMEOUT) {
             Ok(Ok(thread_id)) => Ok(Hook { thread_id, join: Some(join) }),
-            Ok(Err(e)) => {
-                let _ = join.join();
-                Err(e)
-            }
+            Ok(Err(e)) => Err(e),
             Err(_) => {
                 abandoned.store(true, Ordering::SeqCst);
                 // The id may have arrived just now: stop that thread's loop too.
@@ -362,16 +321,11 @@ fn run_hook_thread(tx: &mpsc::Sender<Result<u32, String>>, gave_up: &AtomicBool)
         // Make sure this thread has a message queue before handing out its id.
         let _ = PeekMessageW(&raw mut msg, None, 0, 0, PM_NOREMOVE);
         let module = GetModuleHandleW(None).ok().map(Into::into);
-        let hooks =
-            SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0).and_then(|mouse| {
-                match SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0) {
-                    Ok(keyboard) => Ok([mouse, keyboard]),
-                    Err(e) => {
-                        let _ = UnhookWindowsHookEx(mouse);
-                        Err(e)
-                    }
-                }
-            });
+        let hooks = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0).and_then(|mouse| {
+            let mouse = Owned::new(mouse);
+            let keyboard = Owned::new(SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0)?);
+            Ok([mouse, keyboard])
+        });
         match hooks {
             Ok(hooks) => {
                 // Keys already down belong to the app that saw them go down.
@@ -380,7 +334,7 @@ fn run_hook_thread(tx: &mpsc::Sender<Result<u32, String>>, gave_up: &AtomicBool)
                 // shows here as down and is let through, or is not down yet
                 // and is the capture's: either way each press and its release
                 // go to the same place.
-                let held = KEY_CODES.into_iter().filter(|(vk, _)| pressed(*vk)).map(|(_, k)| k).collect();
+                let held = key_codes().filter(|(vk, _)| pressed(*vk)).map(|(_, k)| k).collect();
                 let owed = Keys::from_bits(OWED_KEYS.load(Ordering::Acquire));
                 FILTER.with(|f| f.set(Filter::new(held, owed)));
                 // Send first, then check: either the installer gets our id after
@@ -401,7 +355,7 @@ fn run_hook_thread(tx: &mpsc::Sender<Result<u32, String>>, gave_up: &AtomicBool)
                         }
                     }
                 }
-                unhook(hooks);
+                drop(hooks);
                 if DRAINING.get() {
                     OWED_KEYS.store(0, Ordering::Release);
                 }
@@ -409,17 +363,6 @@ fn run_hook_thread(tx: &mpsc::Sender<Result<u32, String>>, gave_up: &AtomicBool)
             Err(e) => {
                 let _ = tx.send(Err(format!("SetWindowsHookExW failed: {e}")));
             }
-        }
-    }
-}
-
-/// Remove both hooks. Kept apart so every path out of the hook thread does
-/// the same.
-fn unhook(hooks: [HHOOK; 2]) {
-    for hook in hooks {
-        // SAFETY: hooks this thread installed and has not removed yet.
-        unsafe {
-            let _ = UnhookWindowsHookEx(hook);
         }
     }
 }
@@ -488,7 +431,7 @@ mod tests {
         assert_eq!(key_of(0x44), Some(Key::Delay), "D");
         assert_eq!(key_of(u32::from(VK_RETURN.0)), Some(Key::Enter));
         assert_eq!(key_of(0x37), Some(Key::Digit(7)));
-        assert_eq!(key_of(u32::from(VK_NUMPAD7.0)), Some(Key::Digit(7)));
+        assert_eq!(key_of(0x69), Some(Key::Digit(9)), "9 on the number pad");
         assert_eq!(key_of(u32::from(VK_TAB.0)), Some(Key::Tab));
         assert_eq!(key_of(u32::from(VK_BACK.0)), Some(Key::Backspace));
         assert_eq!(key_of(0x41), None, "A");

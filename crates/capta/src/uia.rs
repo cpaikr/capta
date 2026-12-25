@@ -12,12 +12,12 @@ use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement,
-    IUIAutomationTreeWalker, UIA_BoundingRectanglePropertyId, UIA_IsOffscreenPropertyId,
-    UIA_NativeWindowHandlePropertyId, UIA_ProcessIdPropertyId,
+    CUIAutomation8, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationTreeWalker,
+    UIA_BoundingRectanglePropertyId, UIA_IsOffscreenPropertyId, UIA_NativeWindowHandlePropertyId,
+    UIA_ProcessIdPropertyId,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
-use windows::core::{Interface, Result};
+use windows::core::Result;
 
 use crate::window;
 
@@ -28,10 +28,9 @@ const CONNECTION_TIMEOUT_MS: u32 = 400;
 const TRANSACTION_TIMEOUT_MS: u32 = 800;
 
 pub struct Uia {
-    client: IUIAutomation,
+    client: IUIAutomation2,
     cache: IUIAutomationCacheRequest,
     walker: IUIAutomationTreeWalker,
-    own_pid: i32,
     root: HWND,
     /// Windows already woken, so each is asked once.
     warmed: HashSet<isize>,
@@ -66,11 +65,9 @@ impl Uia {
         // SAFETY: COM calls on an initialised thread; the objects are released
         // when `Uia` is dropped on the same thread.
         unsafe {
-            let client: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
-            if let Ok(client2) = client.cast::<IUIAutomation2>() {
-                client2.SetConnectionTimeout(CONNECTION_TIMEOUT_MS)?;
-                client2.SetTransactionTimeout(TRANSACTION_TIMEOUT_MS)?;
-            }
+            let client: IUIAutomation2 = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
+            client.SetConnectionTimeout(CONNECTION_TIMEOUT_MS)?;
+            client.SetTransactionTimeout(TRANSACTION_TIMEOUT_MS)?;
             let cache = client.CreateCacheRequest()?;
             for property in [
                 UIA_BoundingRectanglePropertyId,
@@ -81,14 +78,7 @@ impl Uia {
                 cache.AddProperty(property)?;
             }
             let walker = client.ControlViewWalker()?;
-            Ok(Uia {
-                client,
-                cache,
-                walker,
-                own_pid: i32::try_from(GetCurrentProcessId()).unwrap_or(-1),
-                root: GetDesktopWindow(),
-                warmed: HashSet::new(),
-            })
+            Ok(Uia { client, cache, walker, root: GetDesktopWindow(), warmed: HashSet::new() })
         }
     }
 
@@ -97,15 +87,14 @@ impl Uia {
         // SAFETY: a COM call with a valid cache request.
         let element = unsafe { self.client.ElementFromPointBuildCache(POINT { x: p.x, y: p.y }, &self.cache)? };
         // SAFETY: a cached property of the element just returned.
-        let pid = unsafe { element.CachedProcessId() }.unwrap_or(0);
-        Ok((pid != self.own_pid).then_some(Element(element)))
+        let own = unsafe { element.CachedProcessId().is_ok_and(|pid| pid.cast_unsigned() == GetCurrentProcessId()) };
+        Ok((!own).then_some(Element(element)))
     }
 
-    /// The element's parent, or `None` at the desktop or on failure.
+    /// The element's parent, or `None` if it has none or on failure.
     pub fn parent(&self, e: &Element) -> Option<Element> {
         // SAFETY: a COM call with a valid element and cache request.
-        let parent = Element(unsafe { self.walker.GetParentElementBuildCache(&e.0, &self.cache) }.ok()?);
-        (parent.window() != self.root).then_some(parent)
+        unsafe { self.walker.GetParentElementBuildCache(&e.0, &self.cache) }.ok().map(Element)
     }
 
     /// Whether the element is the top-level window `top` or the desktop, where

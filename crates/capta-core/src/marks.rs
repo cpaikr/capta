@@ -5,13 +5,13 @@
 
 use crate::capture::{ToolbarView, View};
 use crate::geom::{Point, Rect};
+use crate::highlight::LevelKind;
 use crate::image::{Canvas, Image};
 
 /// Opaque, because in frozen mode anything see-through would show the live
 /// screen behind the overlay instead of the frozen picture.
 pub const ACCENT: u32 = 0xFFFF_8C00;
 pub const LOUPE_FRAME: u32 = 0xFF20_2020;
-pub const LABEL_BACKGROUND: u32 = 0xFF20_2020;
 pub const CENTER_DARK: u32 = 0xFF00_0000;
 pub const CENTER_LIGHT: u32 = 0xFFFF_FFFF;
 /// The frame of a region being adjusted alternates these, and its handles
@@ -22,7 +22,7 @@ pub const HANDLE_EDGE: u32 = 0xFF20_2020;
 /// The toolbar.
 pub const TOOLBAR_BACKGROUND: u32 = 0xFF20_2020;
 pub const TOOLBAR_EDGE: u32 = 0xFF50_5050;
-pub const TOOLBAR_HOVER: u32 = 0xFF3C_3C3C;
+pub const TOOLBAR_HOVER: u32 = 0xFF38_3838;
 pub const TOOLBAR_PRESSED: u32 = 0xFF55_5555;
 pub const FIELD_BACKGROUND: u32 = 0xFF33_3333;
 pub const FIELD_EDITING: u32 = 0xFF00_0000;
@@ -74,14 +74,20 @@ pub fn magnifier_source(cursor: Point) -> Rect {
     Rect::at(Point::new(cursor.x - MAGNIFIER_REACH, cursor.y - MAGNIFIER_REACH), side, side)
 }
 
-/// The text under the magnifier: the cursor position, and the size once a drag
-/// has started.
+/// The text under the magnifier: the cursor position, the size once a drag has
+/// started, and then which level is highlighted or that Enter copies. An
+/// element needs no word: the highlight shows what it is.
 pub fn label_text(view: &View) -> String {
-    let at = format!("{}, {}", view.cursor.x, view.cursor.y);
-    match view.selection {
-        Some(s) => format!("{at}    {} \u{d7} {}", s.width(), s.height()),
-        None => at,
-    }
+    let size = view.selection.map_or_else(String::new, |s| format!("    {} \u{d7} {}", s.width(), s.height()));
+    let last = match (view.level, view.toolbar) {
+        (Some(LevelKind::Window), _) => "    Window",
+        (Some(LevelKind::WorkArea), _) => "    Screen without taskbar",
+        (Some(LevelKind::Screen), _) => "    Screen",
+        // While a size is typed, Enter only ends that.
+        (_, Some(ToolbarView { entry: None, .. })) => "    Enter: copy",
+        _ => "",
+    };
+    format!("{}, {}{size}{last}", view.cursor.x, view.cursor.y)
 }
 
 /// Everything drawn over the backdrop for one frame.
@@ -107,18 +113,6 @@ pub struct Loupe {
     /// The cell showing the pixel under the cursor.
     pub center: Rect,
     pub label: Rect,
-}
-
-impl Loupe {
-    #[must_use]
-    pub const fn offset(&self, dx: i32, dy: i32) -> Loupe {
-        Loupe {
-            bounds: self.bounds.offset(dx, dy),
-            magnifier: self.magnifier.offset(dx, dy),
-            center: self.center.offset(dx, dy),
-            label: self.label.offset(dx, dy),
-        }
-    }
 }
 
 impl Marks {
@@ -274,7 +268,7 @@ pub fn icon(size: i32) -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::toolbar::{Layout, Screen};
+    use crate::toolbar::{Entry, Field, Layout, Screen};
 
     const MONITOR: Rect = Rect::new(-1920, 0, 0, 1080);
 
@@ -391,6 +385,16 @@ mod tests {
         let layout = Layout::place(region, &[Screen { rect: MONITOR, dpi: 96 }], MONITOR);
         let toolbar = ToolbarView { layout, region, hover: layout.control_at(Point::new(x, y)), entry: None };
         View { toolbar: Some(toolbar), ..view(x, y, Some(region)) }
+    }
+
+    #[test]
+    fn the_label_says_what_enter_does_only_where_it_does() {
+        let mut v = adjusting_view(-500, 90, Rect::new(-900, 90, -500, 301));
+        assert_eq!(label_text(&v), "-500, 90    400 \u{d7} 211    Enter: copy");
+        v.toolbar.as_mut().expect("a toolbar").entry = Some(Entry::new(Field::Width, 400));
+        assert_eq!(label_text(&v), "-500, 90    400 \u{d7} 211", "Enter ends the typing");
+        let window = View { level: Some(LevelKind::Window), ..view(1, 2, None) };
+        assert_eq!(label_text(&window), "1, 2    Window");
     }
 
     #[test]

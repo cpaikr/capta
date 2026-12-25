@@ -11,8 +11,8 @@ use capta_editor::library::CaptureId;
 use capta_editor::{Pasted, files};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
-    OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::{CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT};
@@ -30,15 +30,13 @@ impl Open {
     fn new(owner: Option<HWND>) -> Result<Open> {
         // SAFETY: opening has no preconditions; closed again in Drop.
         let open = || unsafe { OpenClipboard(owner) };
-        let mut opened = open();
         for _ in 1..OPEN_TRIES {
-            if opened.is_ok() {
-                break;
+            if open().is_ok() {
+                return Ok(Open);
             }
             thread::sleep(OPEN_PAUSE);
-            opened = open();
         }
-        opened.map(|()| Open)
+        open().map(|()| Open)
     }
 
     /// A copy of what is there in `format`.
@@ -47,7 +45,6 @@ impl Open {
         // SAFETY: the clipboard is open. The handle belongs to it and stays
         // valid meanwhile, and only as many bytes as the block holds are read.
         unsafe {
-            IsClipboardFormatAvailable(format).ok()?;
             let memory = HGLOBAL(GetClipboardData(format).ok()?.0);
             let size = GlobalSize(memory);
             let from = GlobalLock(memory).cast::<u8>();

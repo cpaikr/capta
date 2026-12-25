@@ -21,9 +21,8 @@ use capta_core::geom::Point;
 use capta_core::highlight::{Lookup, Stage};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
-use crate::messages::WM_APP_FOUND;
+use crate::messages::{WM_APP_FOUND, post};
 use crate::uia::Uia;
 use crate::{log, screen, window};
 
@@ -46,7 +45,6 @@ struct Job {
     /// The newest point still to look up, with its capture's number.
     newest: Option<(u64, Point)>,
     warm: bool,
-    quit: bool,
 }
 
 struct Shared {
@@ -67,14 +65,12 @@ pub struct Detection {
 }
 
 impl Detection {
-    /// Start the thread. It wakes `target` with `WM_APP_FOUND` when answers
-    /// are waiting.
-    pub fn start(target: HWND) -> std::io::Result<Detection> {
+    /// Start the thread. It posts `WM_APP_FOUND` when answers are waiting.
+    pub fn start() -> std::io::Result<Detection> {
         let shared = Arc::new(Shared { job: Mutex::new(Job::default()), wake: Condvar::new() });
         let (tx, results) = mpsc::channel();
         let theirs = Arc::clone(&shared);
-        let target = target.0 as isize;
-        thread::Builder::new().name("detection".into()).spawn(move || run(&theirs, &tx, HWND(target as *mut _)))?;
+        thread::Builder::new().name("detection".into()).spawn(move || run(&theirs, &tx))?;
         Ok(Detection { shared, results })
     }
 
@@ -91,40 +87,27 @@ impl Detection {
         self.shared.wake.notify_one();
     }
 
-    /// Forget the point still waiting, at the end of a capture.
-    pub fn forget(&self) {
-        self.shared.job().newest = None;
-    }
-
-    /// Answers that have arrived, oldest first. Never waits.
-    pub fn results(&self) -> impl Iterator<Item = Found> + '_ {
-        self.results.try_iter()
+    /// The oldest answer not taken yet. Never waits.
+    pub fn result(&self) -> Option<Found> {
+        self.results.try_recv().ok()
     }
 }
 
-impl Drop for Detection {
-    fn drop(&mut self) {
-        // Not joined: a lookup stuck in a hung program must not delay exit.
-        self.shared.job().quit = true;
-        self.shared.wake.notify_one();
-    }
+/// What the window manager alone knows at `p`, and the top-level window there.
+/// Returns at once, whatever the program there is doing, so the UI thread may
+/// call it.
+pub fn windows_at(p: Point) -> (Lookup, Option<HWND>) {
+    let (top, children, window) = match window::at(p) {
+        Some(hit) => (Some(hit.top), hit.children, Some(hit.frame)),
+        None => (None, Vec::new(), None),
+    };
+    let monitor = screen::monitor(p);
+    (Lookup { at: p, stage: Stage::Windows, elements: Vec::new(), children, window, monitor }, top)
 }
 
-/// What the window manager alone knows at `p`. Returns at once, whatever the
-/// program there is doing, so the UI thread may call it.
-pub fn windows_at(p: Point) -> Lookup {
-    let hit = window::at(p);
-    Lookup {
-        at: p,
-        stage: Stage::Windows,
-        elements: Vec::new(),
-        children: hit.as_ref().map(|h| h.children.clone()).unwrap_or_default(),
-        window: hit.map(|h| h.frame),
-        monitor: screen::monitor(p),
-    }
-}
-
-fn run(shared: &Shared, tx: &Sender<Found>, target: HWND) {
+/// Runs until the process ends. Nobody waits for it, because a lookup stuck in
+/// a hung program must not delay exit.
+fn run(shared: &Shared, tx: &Sender<Found>) {
     // SAFETY: joins this thread to the multithreaded apartment, which UI
     // Automation clients should use. The thread lives until the process ends.
     let joined = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
@@ -138,40 +121,31 @@ fn run(shared: &Shared, tx: &Sender<Found>, target: HWND) {
     };
     let send = |found: Found| {
         if tx.send(found).is_ok() {
-            // SAFETY: posting never waits. The message carries nothing, so a
-            // stray copy only makes the UI thread look for answers.
-            let _ = unsafe { PostMessageW(Some(target), WM_APP_FOUND, WPARAM(0), LPARAM(0)) };
+            // The message carries nothing, so a stray copy only makes the UI
+            // thread look for answers.
+            post(WM_APP_FOUND, WPARAM(0), LPARAM(0));
         }
     };
     loop {
-        let (point, warm) = {
+        let point = {
             let mut job = shared.job();
-            while job.newest.is_none() && !job.warm && !job.quit {
+            while job.newest.is_none() && !job.warm {
                 job = shared.wake.wait(job).unwrap_or_else(PoisonError::into_inner);
             }
-            if job.quit {
-                return;
-            }
-            match job.newest.take() {
-                Some(point) => (Some(point), false),
-                None => (None, std::mem::take(&mut job.warm)),
-            }
+            // A waiting point goes first, and the windows are woken after it.
+            job.warm &= job.newest.is_some();
+            job.newest.take()
         };
-        let newer_waiting = || {
-            let job = shared.job();
-            job.newest.is_some() || job.quit
-        };
+        let newer_waiting = || shared.job().newest.is_some();
         if let Some((capture, p)) = point {
             answer(uia.as_ref(), p, &newer_waiting, &mut |lookup, took| send(Found { capture, lookup, took }));
-        } else if warm && let Some(uia) = uia.as_mut() {
+        } else if let Some(uia) = uia.as_mut() {
             let started = Instant::now();
             let woken = uia.warm_up(newer_waiting);
-            let mut job = shared.job();
-            if job.newest.is_some() {
+            if newer_waiting() {
                 // Interrupted by a point: carry on afterwards.
-                job.warm = true;
+                shared.job().warm = true;
             }
-            drop(job);
             log::info(format_args!("woke {woken} windows in {:.0} ms", started.elapsed().as_secs_f64() * 1000.0));
         }
     }
@@ -181,51 +155,36 @@ fn run(shared: &Shared, tx: &Sender<Found>, target: HWND) {
 /// up on the parents once `newer_waiting` says a newer point arrived.
 fn answer(uia: Option<&Uia>, p: Point, newer_waiting: &dyn Fn() -> bool, send: &mut dyn FnMut(Lookup, Duration)) {
     let started = Instant::now();
-    let hit = window::at(p);
-    let top = hit.as_ref().map(|h| h.top);
-    let mut lookup = Lookup {
-        at: p,
-        stage: Stage::Final,
-        elements: Vec::new(),
-        children: hit.as_ref().map(|h| h.children.clone()).unwrap_or_default(),
-        window: hit.map(|h| h.frame),
-        monitor: screen::monitor(p),
-    };
+    let (mut lookup, top) = windows_at(p);
+    lookup.stage = Stage::Final;
     // Without UI Automation, over capta's own window, or with the program not
-    // answering, the windows are the answer.
-    let Some(uia) = uia else {
-        send(lookup, started.elapsed());
-        return;
-    };
-    let Ok(Some(leaf)) = uia.element_at(p) else {
-        send(lookup, started.elapsed());
-        return;
-    };
-    // The window level comes from the window manager, whose frame leaves out
-    // the invisible borders, so the window's own element is not used.
-    if uia.is_window(&leaf, top) {
-        send(lookup, started.elapsed());
-        return;
-    }
-    lookup.elements.extend(leaf.rect());
-    send(Lookup { stage: Stage::Leaf, ..lookup.clone() }, started.elapsed());
+    // answering, the windows are the answer. So they are over the window's own
+    // element, because that level comes from the window manager, whose frame
+    // leaves out the invisible borders.
+    if let Some(uia) = uia
+        && let Ok(Some(leaf)) = uia.element_at(p)
+        && !uia.is_window(&leaf, top)
+    {
+        lookup.elements.extend(leaf.rect());
+        send(Lookup { stage: Stage::Leaf, ..lookup.clone() }, started.elapsed());
 
-    // The walk gets its own budget, so a slow leaf does not cut it short.
-    let walk_started = Instant::now();
-    let mut current = leaf;
-    for _ in 0..MAX_PARENTS {
-        if newer_waiting() {
-            return;
+        // The walk gets its own budget, so a slow leaf does not cut it short.
+        let walk_started = Instant::now();
+        let mut current = leaf;
+        for _ in 0..MAX_PARENTS {
+            if newer_waiting() {
+                return;
+            }
+            if walk_started.elapsed() > PARENT_BUDGET {
+                break;
+            }
+            let Some(parent) = uia.parent(&current) else { break };
+            if uia.is_window(&parent, top) {
+                break;
+            }
+            lookup.elements.extend(parent.rect());
+            current = parent;
         }
-        if walk_started.elapsed() > PARENT_BUDGET {
-            break;
-        }
-        let Some(parent) = uia.parent(&current) else { break };
-        if uia.is_window(&parent, top) {
-            break;
-        }
-        lookup.elements.extend(parent.rect());
-        current = parent;
     }
     send(lookup, started.elapsed());
 }

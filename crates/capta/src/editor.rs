@@ -11,23 +11,23 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use capta_core::geom::{Point, Rect};
 use capta_core::image::Image;
 use capta_editor::library::CaptureId;
 use capta_editor::{Ask, Host, Open, Pasted, Start};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, INPUT, SendInput};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
-    GetMessageW, GetWindowThreadProcessId, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, WM_DESTROY,
-    WM_ENDSESSION, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    AllowSetForegroundWindow, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
+    GetWindowThreadProcessId, MSG, PostMessageW, PostQuitMessage, WM_DESTROY, WM_ENDSESSION, WS_EX_TOOLWINDOW,
 };
 use windows::core::{Error, Owned, PCWSTR, w};
 
 use crate::messages::{WM_APP_CLOSING, WM_APP_OPEN};
-use crate::{clipboard, dialogs, files, log};
+use crate::overlay::create_window;
+use crate::{clipboard, dialogs, files, log, screen};
 
 /// The first argument of the editor's process. What to open follows as the
 /// number of `Open::code`.
@@ -88,13 +88,10 @@ fn tell(inbox: HWND, open: Open) -> windows::core::Result<()> {
         GetWindowThreadProcessId(inbox, Some(&raw mut process));
     }
     let_forward(process);
+    #[expect(clippy::cast_possible_truncation, reason = "capta is built for 64-bit Windows only")]
+    let code = LPARAM(open.code() as isize);
     // SAFETY: posting never waits.
-    unsafe { PostMessageW(Some(inbox), WM_APP_OPEN, WPARAM(0), LPARAM(code(open))) }
-}
-
-#[expect(clippy::cast_possible_truncation, reason = "capta is built for 64-bit Windows only")]
-const fn code(open: Open) -> isize {
-    open.code() as isize
+    unsafe { PostMessageW(Some(inbox), WM_APP_OPEN, WPARAM(0), code) }
 }
 
 /// Run the editor until its window is closed. If there is one already, that
@@ -102,7 +99,7 @@ const fn code(open: Open) -> isize {
 pub fn run(open: Open) -> Result<(), String> {
     let started = Instant::now();
     let _only = loop {
-        if let Some(claim) = claim().map_err(|e| e.to_string())? {
+        if let Some(claim) = claim(w!("Local\\capta-editor")).map_err(|e| e.to_string())? {
             break claim;
         }
         if let Some(inbox) = inbox() {
@@ -121,12 +118,12 @@ pub fn run(open: Open) -> Result<(), String> {
     ended
 }
 
-/// The right to be the only editor, held until the process ends.
-fn claim() -> windows::core::Result<Option<Owned<HANDLE>>> {
+/// The right to be the only process of this name, held until it is dropped.
+pub fn claim(name: PCWSTR) -> windows::core::Result<Option<Owned<HANDLE>>> {
     // SAFETY: a named mutex of which only the existence matters, closed when
     // dropped. The error code is read before anything else can change it.
     unsafe {
-        let mutex = CreateMutexW(None, false, w!("Local\\capta-editor"))?;
+        let mutex = CreateMutexW(None, false, name)?;
         let taken = GetLastError() == ERROR_ALREADY_EXISTS;
         let mutex = Owned::new(mutex);
         Ok((!taken).then_some(mutex))
@@ -142,7 +139,7 @@ struct Windows {
     /// The editor's window, once it has been in front.
     window: HWND,
     inbox: Option<JoinHandle<()>>,
-    /// Told when everything is saved.
+    /// Dropped when everything is saved, which the inbox waits for at a shutdown.
     closed: Option<Sender<()>>,
     dialog: Option<JoinHandle<()>>,
 }
@@ -202,6 +199,12 @@ fn unopened(e: &Error) -> String {
 }
 
 impl Host for Windows {
+    fn screen(&self) -> Option<(Rect, f32)> {
+        // The main screen has the origin, and the window opens on it.
+        let (_, dpi) = screen::monitor_at(Point::default());
+        Some((screen::monitor(Point::default()).work, f32::from(u16::try_from(dpi).ok()?) / 96.0))
+    }
+
     fn connect(&mut self, wake: Wake) {
         self.wake = Some(wake.clone());
         let (closed, told) = mpsc::channel();
@@ -311,36 +314,12 @@ fn listen(inbox: Inbox) -> windows::core::Result<()> {
     INBOX.with(|cell| {
         let _ = cell.set(inbox);
     });
-    // SAFETY: plain class registration, a window that is never shown, and its
-    // message loop, all on this thread. It is a top-level window because
-    // message-only ones do not hear of a shutdown.
+    // Never shown. A top-level window, because message-only ones do not hear
+    // of a shutdown.
+    create_window(CLASS, Some(inbox_proc), w!("capta editor"), WS_EX_TOOLWINDOW, Rect::default())?;
+    let mut msg = MSG::default();
+    // SAFETY: the standard message loop, on the window's thread.
     unsafe {
-        let instance = GetModuleHandleW(None)?.into();
-        let class = WNDCLASSEXW {
-            cbSize: size_of::<WNDCLASSEXW>().try_into().unwrap_or(0),
-            lpfnWndProc: Some(inbox_proc),
-            hInstance: instance,
-            lpszClassName: CLASS,
-            ..Default::default()
-        };
-        if RegisterClassExW(&raw const class) == 0 {
-            return Err(Error::from_thread());
-        }
-        CreateWindowExW(
-            WS_EX_TOOLWINDOW,
-            CLASS,
-            w!("capta editor"),
-            WS_POPUP,
-            0,
-            0,
-            0,
-            0,
-            None,
-            None,
-            Some(instance),
-            None,
-        )?;
-        let mut msg = MSG::default();
         while GetMessageW(&raw mut msg, None, 0, 0).0 > 0 {
             DispatchMessageW(&raw const msg);
         }
@@ -371,8 +350,6 @@ unsafe extern "system" fn inbox_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
 
 #[cfg(test)]
 mod tests {
-    use capta_editor::library::CaptureId;
-
     use super::*;
 
     #[test]

@@ -21,36 +21,31 @@ use capta_core::settings::{CaptureMode, Settings};
 use capta_editor::Open;
 use capta_editor::library::CaptureId;
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, VK_F10, VK_F11, VK_F12,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer, MSG, PBT_APMSUSPEND,
-    PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetTimer, TranslateMessage,
-    WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP,
-    WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, MSG, PBT_APMSUSPEND, PostQuitMessage,
+    RegisterWindowMessageW, SetTimer, TranslateMessage, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP,
+    WM_POWERBROADCAST, WM_RBUTTONUP, WM_TIMER, WS_EX_TOOLWINDOW,
 };
 use windows::core::{Error, w};
 
-use crate::countdown::{self, Countdown};
+use crate::countdown::Countdown;
 use crate::detection::{self, Detection, Found};
 use crate::hook::{self, Hook};
 use crate::messages::{
     HOTKEY_CAPTURE, HOTKEY_EDITOR, HOTKEY_REPEAT, TIMER_AFTER_MENU, TIMER_CAPTURE, TIMER_COUNTDOWN, TIMER_PREVIEW,
     WM_APP_BUTTON, WM_APP_COUNTDOWN_CLICKED, WM_APP_FOUND, WM_APP_KEY, WM_APP_MOVE, WM_APP_PREVIEW_CLICKED,
-    WM_APP_SAVED, WM_APP_TRAY, WM_APP_WHEEL,
+    WM_APP_SAVED, WM_APP_TRAY, WM_APP_WHEEL, post, send_to,
 };
-use crate::overlay::{Overlay, OverlayWindow};
-use crate::preview::{self, Preview};
+use crate::overlay::{Overlay, OverlayWindow, create_window};
+use crate::preview::Preview;
 use crate::saver::{After, Saved, Saver};
 use crate::screen::{self, Pointer};
 use crate::tray::{self, Command, Tray};
 use crate::{clipboard, editor, files, log, watchdog, window};
 
-pub const HOTKEY_TEXT: &str = "Ctrl+Alt+F12";
-pub const REPEAT_HOTKEY_TEXT: &str = "Ctrl+Alt+F11";
-pub const EDITOR_HOTKEY_TEXT: &str = "Ctrl+Alt+F10";
 /// Checks the time limit and keeps the watchdog fed while the mouse is still.
 const TICK_MS: u32 = 50;
 /// Lets the tray menu fade before a capture chosen from it freezes the screen.
@@ -71,10 +66,13 @@ thread_local! {
 /// `App` so it can be recognised while the app is busy.
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
-/// Run the tray app until Exit. Returns the process exit code.
+/// Run the tray app until Exit.
 pub fn run() -> Result<(), Error> {
-    let hwnd = create_control_window()?;
-    let detection = Detection::start(hwnd).map_err(|e| Error::new(E_FAIL, e.to_string()))?;
+    // Never shown. A top-level window, because only those receive broadcasts
+    // such as the taskbar restarting.
+    let hwnd = create_window(w!("capta.tray"), Some(control_proc), w!("capta"), WS_EX_TOOLWINDOW, Rect::default())?;
+    send_to(hwnd);
+    let detection = Detection::start().map_err(|e| Error::new(E_FAIL, e.to_string()))?;
     let app = App::new(hwnd, OverlayWindow::create()?, detection)?;
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     log::info(format_args!("capta {} started", env!("CARGO_PKG_VERSION")));
@@ -88,56 +86,15 @@ pub fn run() -> Result<(), Error> {
     }
     // Dropping the app ends any capture and removes the tray icon.
     APP.with(|cell| cell.borrow_mut().take());
-    // SAFETY: our own window, no longer referenced.
-    unsafe {
-        let _ = DestroyWindow(hwnd);
-    }
     log::info("capta stopped");
     Ok(())
 }
 
-fn create_control_window() -> Result<HWND, Error> {
-    // SAFETY: plain class registration and window creation. The window is
-    // never shown; it is top-level so it receives broadcasts such as the
-    // taskbar restarting.
-    unsafe {
-        let instance = GetModuleHandleW(None)?.into();
-        let class = WNDCLASSEXW {
-            cbSize: size_of::<WNDCLASSEXW>().try_into().unwrap_or(0),
-            lpfnWndProc: Some(control_proc),
-            hInstance: instance,
-            lpszClassName: w!("capta.tray"),
-            ..Default::default()
-        };
-        if RegisterClassExW(&raw const class) == 0 {
-            return Err(Error::from_thread());
-        }
-        CreateWindowExW(
-            WS_EX_TOOLWINDOW,
-            w!("capta.tray"),
-            w!("capta"),
-            WS_POPUP,
-            0,
-            0,
-            0,
-            0,
-            None,
-            None,
-            Some(instance),
-            None,
-        )
-    }
-}
-
 unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_APP_TRAY {
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "the low word holds the mouse message"
-        )]
-        let event = (lparam.0 as usize & 0xFFFF) as u32;
-        if event == WM_LBUTTONUP || event == WM_RBUTTONUP {
+        // The low word holds the mouse message.
+        let event = lparam.0.cast_unsigned() & 0xFFFF;
+        if event == WM_LBUTTONUP as usize || event == WM_RBUTTONUP as usize {
             open_menu(hwnd);
         }
         return LRESULT(0);
@@ -149,8 +106,7 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
     let handled = APP.with(|cell| match cell.try_borrow_mut() {
         Ok(mut app) => app.as_mut().and_then(|a| a.handle(msg, wparam, lparam)),
         Err(_) if msg == WM_DISPLAYCHANGE || msg == TASKBAR_CREATED.load(Ordering::Relaxed) => {
-            // SAFETY: posting to our own window never waits.
-            let _ = unsafe { PostMessageW(Some(hwnd), msg, wparam, lparam) };
+            post(msg, wparam, lparam);
             Some(LRESULT(0))
         }
         Err(_) => None,
@@ -190,23 +146,20 @@ struct App {
     hwnd: HWND,
     tray: Tray,
     overlay_window: OverlayWindow,
-    taskbar_created: u32,
     detection: Detection,
     /// Captures begun so far; numbers each one, so a late answer from the
     /// detection thread is never applied to the next capture.
     captures: u64,
     capture: Option<Capture>,
-    /// A delayed capture counting down.
     delay: Option<Delay>,
     menu_open: bool,
     /// When the tray menu last closed; it takes a moment to fade.
     menu_closed: Option<Instant>,
     /// A command chosen from the tray menu, waiting for the menu to fade.
-    after_menu: Option<Command>,
-    /// The last area copied, for repeating it. Kept in memory only.
+    after_menu: Option<(Command, Timer)>,
+    /// The last area taken, for repeating it. Kept in memory only.
     last_region: Option<Rect>,
     saver: Saver,
-    /// The last capture that was copied.
     last: Option<Last>,
     /// What to show in the editor once the capture in progress has ended.
     edit_next: Option<Open>,
@@ -218,17 +171,19 @@ struct App {
 impl App {
     fn new(hwnd: HWND, overlay_window: OverlayWindow, detection: Detection) -> Result<App, Error> {
         let tray = Tray::new(hwnd)?;
-        tray.add()?;
         // SAFETY: registering a message name has no preconditions.
-        let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
-        TASKBAR_CREATED.store(taskbar_created, Ordering::Relaxed);
+        TASKBAR_CREATED.store(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }, Ordering::Relaxed);
+        // There may be no taskbar yet, for example while signing in. It says
+        // when it is there, and the icon is added then.
+        if let Err(e) = tray.add() {
+            log::warn(format_args!("could not add the tray icon: {e}"));
+        }
         let library = files::library_dir().map_err(|e| Error::new(E_FAIL, e.to_string()))?;
-        let saver = Saver::start(library, hwnd).map_err(|e| Error::new(E_FAIL, e.to_string()))?;
+        let saver = Saver::start(library).map_err(|e| Error::new(E_FAIL, e.to_string()))?;
         let app = App {
             hwnd,
             tray,
             overlay_window,
-            taskbar_created,
             detection,
             captures: 0,
             capture: None,
@@ -245,14 +200,12 @@ impl App {
         };
         // Electron apps expose their elements only once asked, so ask early.
         app.detection.warm_up();
-        countdown::register(hwnd)?;
-        preview::register(hwnd)?;
         let modifiers = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
         let mut taken = Vec::new();
         let hotkeys = [
-            (HOTKEY_CAPTURE, VK_F12, HOTKEY_TEXT),
-            (HOTKEY_REPEAT, VK_F11, REPEAT_HOTKEY_TEXT),
-            (HOTKEY_EDITOR, VK_F10, EDITOR_HOTKEY_TEXT),
+            (HOTKEY_CAPTURE, VK_F12, "Ctrl+Alt+F12"),
+            (HOTKEY_REPEAT, VK_F11, "Ctrl+Alt+F11"),
+            (HOTKEY_EDITOR, VK_F10, "Ctrl+Alt+F10"),
         ];
         for (id, key, text) in hotkeys {
             // SAFETY: registers a hotkey for our own window; Windows removes it
@@ -302,18 +255,13 @@ impl App {
                     self.feed(event);
                 }
             }
-            WM_TIMER if wparam.0 == TIMER_CAPTURE => self.tick(),
-            WM_TIMER if wparam.0 == TIMER_AFTER_MENU => {
-                // SAFETY: our own one-shot timer.
-                unsafe {
-                    let _ = KillTimer(Some(self.hwnd), TIMER_AFTER_MENU);
-                }
-                match self.after_menu.take() {
-                    Some(Command::Capture) => self.start_capture(),
-                    Some(Command::Repeat) => self.repeat(),
-                    _ => {}
-                }
-            }
+            WM_TIMER if wparam.0 == TIMER_CAPTURE => self.feed(Event::Tick),
+            // One-shot: dropping the timer stops it.
+            WM_TIMER if wparam.0 == TIMER_AFTER_MENU => match self.after_menu.take().map(|(command, _)| command) {
+                Some(Command::Capture) => self.start_capture(),
+                Some(Command::Repeat) => self.repeat(),
+                _ => {}
+            },
             WM_TIMER if wparam.0 == TIMER_COUNTDOWN => self.count_down(),
             WM_TIMER if wparam.0 == TIMER_PREVIEW => {
                 // It stays while the pointer is on it.
@@ -325,22 +273,14 @@ impl App {
                 }
             }
             WM_DISPLAYCHANGE => self.feed(Event::DisplayChanged),
-            WM_POWERBROADCAST => {
-                if wparam.0 == PBT_APMSUSPEND as usize {
-                    self.feed(Event::Suspending);
-                }
-                return Some(LRESULT(1));
+            WM_POWERBROADCAST if wparam.0 == PBT_APMSUSPEND as usize => self.feed(Event::Cancel),
+            WM_ENDSESSION if wparam.0 != 0 => {
+                self.edit_next = None;
+                self.feed(Event::Cancel);
+                // Windows ends the process once this returns.
+                self.saver.finish();
             }
-            WM_QUERYENDSESSION => return Some(LRESULT(1)),
-            WM_ENDSESSION => {
-                if wparam.0 != 0 {
-                    self.edit_next = None;
-                    self.feed(Event::Cancel);
-                    // Windows ends the process once this returns.
-                    self.saver.finish();
-                }
-            }
-            m if m == self.taskbar_created => {
+            m if m == TASKBAR_CREATED.load(Ordering::Relaxed) => {
                 if let Err(e) = self.tray.add() {
                     log::error(format_args!("could not add the tray icon again: {e}"));
                 }
@@ -354,11 +294,9 @@ impl App {
         match command {
             // Both copy the screen, so they wait for the menu to fade.
             Command::Capture | Command::Repeat => {
-                self.after_menu = Some(command);
-                // SAFETY: our own timer, killed when it fires.
-                unsafe {
-                    SetTimer(Some(self.hwnd), TIMER_AFTER_MENU, MENU_DELAY_MS, None);
-                }
+                // First, or dropping an old timer would stop the new one.
+                self.after_menu = None;
+                self.after_menu = Some((command, Timer::start(self.hwnd, TIMER_AFTER_MENU, MENU_DELAY_MS)));
             }
             Command::Delay => {
                 let length = self.load_settings().delay;
@@ -382,8 +320,7 @@ impl App {
                 self.settings_problem = None;
                 settings
             }
-            Err(e) => {
-                let problem = e.to_string();
+            Err(problem) => {
                 if self.settings_problem.as_ref() != Some(&problem) {
                     log::warn(format_args!("{problem}; using the defaults"));
                     self.tray.notify("capta: settings not applied", &format!("{problem}. Using the defaults."), false);
@@ -403,16 +340,13 @@ impl App {
             log::info("delayed capture started early");
         }
         match self.begin() {
-            Ok(capture) => {
-                self.capture = Some(capture);
-                self.freeze();
-            }
+            Ok(capture) => self.capture = Some(capture),
             Err(e) => self.report("Capture could not start", e),
         }
     }
 
     /// Everything needed for capture mode. On an error, whatever was set up
-    /// is dropped again in reverse order, which removes the hook and overlay.
+    /// is dropped again, which removes the hook and overlay.
     fn begin(&mut self) -> Result<Capture, String> {
         let started = Instant::now();
         // The preview of the last capture must not be in this one.
@@ -421,10 +355,9 @@ impl App {
         let cursor = screen::cursor_pos();
         let desktop = screen::virtual_desktop();
         let pointer = if settings.include_cursor { Pointer::take() } else { None };
-        // Copying every monitor took 90-270 ms on a busy PC, so frozen mode
-        // copies on a helper thread, from now, while the overlay appears, and
-        // shows the picture once it is there (see `freeze`). That needs the
-        // overlay kept out of screen copies; without that, copy first.
+        // Copying every monitor is slow (see ARCHITECTURE.md), so frozen mode does
+        // it on a helper thread while the overlay appears. That needs the overlay
+        // kept out of screen copies; without that, copy first.
         let excluded = self.overlay_window.excluded_from_capture;
         let mut frozen = None;
         let mut freezing = None;
@@ -443,15 +376,12 @@ impl App {
             double_click,
             double_click_reach,
         };
-        let (session, first_look_up) = Session::start(desktop, &screen::screens(), cursor, options, started.elapsed());
+        let session = Session::start(desktop, &screen::screens(), cursor, options, started.elapsed());
         // Numbered now, so a capture that fails to start never shares its
         // number with the next one.
         self.captures += 1;
-        let number = self.captures;
-        if let LookUp::Element(p) = first_look_up {
-            self.detection.look_up(number, p);
-        }
         let view = session.view();
+        self.detection.look_up(self.captures, view.cursor);
         let armed = watchdog::Armed::arm();
         let mut grab_ms = Vec::new();
         // Before the overlay is shown, a live copy cannot include it.
@@ -460,7 +390,7 @@ impl App {
         // The hooks go in first: once the overlay is visible, a key pressed at
         // once must already be the capture's, not the app's underneath. If
         // the overlay then fails, dropping the hook removes it.
-        let hook = Hook::install(self.hwnd, cursor)?;
+        let hook = Hook::install(cursor)?;
         let hooked_ms = ms_since(started);
         watchdog::beat();
         let overlay = Overlay::show(&self.overlay_window, desktop, backdrop, &view, magnified.as_ref())
@@ -471,74 +401,25 @@ impl App {
             log::warn("the overlay cannot be kept out of screen copies; the live magnifier shows black");
         }
         log::info(format_args!(
-            "capture started: {:?}, desktop {} x {} at {}, {}; hook ready at {hooked_ms:.1} ms, overlay shown at {:.1} ms",
+            "capture started: {:?}, desktop {desktop:?}; hook ready at {hooked_ms:.1} ms, overlay shown at {:.1} ms",
             settings.capture,
-            desktop.width(),
-            desktop.height(),
-            desktop.left,
-            desktop.top,
             ms_since(started)
         ));
         self.detection.warm_up();
-        Ok(Capture {
+        let mut capture = Capture {
             hook,
             timer,
             overlay,
             armed,
             session,
-            desktop,
-            frozen,
-            freezing,
-            pointer,
-            delay: settings.delay,
-            preview: settings.preview,
+            rest: Leftovers { desktop, frozen, pointer, settings, grab_ms },
             started,
-            grab_ms,
-            number,
             stats: Stats::default(),
-        })
-    }
-
-    /// Frozen mode, once the overlay is up: wait for the copy of every
-    /// monitor and show that picture from now on. The overlay is kept out of
-    /// the copy. Waiting here, before any input is handled, means a capture
-    /// never ends without its picture.
-    fn freeze(&mut self) {
-        let Some(capture) = &mut self.capture else { return };
-        let Some(freezing) = capture.freezing.take() else { return };
-        let received = freezing.recv_timeout(FREEZE_TIMEOUT);
-        watchdog::beat();
-        match received {
-            Ok(Ok(copy)) => {
-                capture.frozen = Some(copy.picture);
-                capture.overlay.repaint_all();
-                log::info(format_args!(
-                    "screen copied from {:.1} to {:.1} ms, frozen at {:.1} ms",
-                    copy.began_ms,
-                    copy.done_ms,
-                    ms_since(capture.started)
-                ));
-                if let Err(e) = capture.redraw() {
-                    self.finish(End::Cancelled);
-                    self.report("Capture stopped", format!("drawing the overlay failed: {e}"));
-                }
-            }
-            Ok(Err(e)) => {
-                self.finish(End::Cancelled);
-                self.report("Capture could not start", format!("copying the screen: {e}"));
-            }
-            Err(_) => {
-                self.finish(End::Cancelled);
-                self.report(
-                    "Capture could not start",
-                    format!("copying the screen took more than {} s", FREEZE_TIMEOUT.as_secs()),
-                );
-            }
+        };
+        if let Some(freezing) = freezing {
+            capture.freeze(&freezing)?;
         }
-    }
-
-    fn tick(&mut self) {
-        self.feed(Event::Tick);
+        Ok(capture)
     }
 
     fn feed(&mut self, event: Event) {
@@ -577,22 +458,18 @@ impl App {
                 return;
             }
             let now = capture.started.elapsed();
+            if let Some(LookUp::Element(p)) = look_up {
+                self.detection.look_up(self.captures, p);
+            }
             step = match (look_up, pointer_moved) {
                 (Some(LookUp::Windows(p)), _) => {
                     let started = Instant::now();
-                    let windows = detection::windows_at(p);
+                    let (windows, _) = detection::windows_at(p);
                     capture.stats.windows_ms.push(ms_since(started));
                     capture.session.handle(now, Event::Found(windows))
                 }
-                (Some(LookUp::Element(p)), moved) => {
-                    self.detection.look_up(capture.number, p);
-                    match moved {
-                        Some((_, got)) => capture.session.handle(now, Event::Moved(got)),
-                        None => return,
-                    }
-                }
-                (None, Some((_, got))) => capture.session.handle(now, Event::Moved(got)),
-                (None, None) => return,
+                (_, Some((_, got))) => capture.session.handle(now, Event::Moved(got)),
+                (_, None) => return,
             };
         }
     }
@@ -600,21 +477,19 @@ impl App {
     /// Hand the detection thread's answers to the capture they belong to.
     fn collect_found(&mut self) {
         // Always drain, so answers for an ended capture do not pile up.
-        let found: Vec<Found> = self.detection.results().collect();
-        for f in found {
-            let Some(capture) = &mut self.capture else { return };
-            if f.capture != capture.number {
-                continue;
+        while let Some(f) = self.detection.result() {
+            if let Some(capture) = &mut self.capture
+                && f.capture == self.captures
+            {
+                capture.stats.record(&f);
+                self.feed(Event::Found(f.lookup));
             }
-            capture.stats.record(&f);
-            self.feed(Event::Found(f.lookup));
         }
     }
 
     /// Leave capture mode, then act on how it ended.
     fn finish(&mut self, end: End) {
         let Some(mut capture) = self.capture.take() else { return };
-        self.detection.forget();
         let level = capture.session.view().level;
         let stats = std::mem::take(&mut capture.stats);
         let (leftovers, frame_ms) = capture.close();
@@ -631,12 +506,14 @@ impl App {
             summary(&stats.windows_ms)
         ));
         match end {
-            End::Take(area) | End::Edit(area) => match self.take(area, &leftovers, matches!(end, End::Edit(_))) {
-                Ok(()) => self.last_region = Some(area),
-                Err(e) => self.report("Capture failed", e),
-            },
-            End::Cancelled | End::Suspending => {}
-            End::Delay => self.start_delay(leftovers.delay),
+            End::Take(area) | End::Edit(area) => {
+                self.last_region = Some(area);
+                if let Err(e) = self.take(area, &leftovers, matches!(end, End::Edit(_))) {
+                    self.report("Capture failed", e);
+                }
+            }
+            End::Cancelled => {}
+            End::Delay => self.start_delay(leftovers.settings.delay),
             End::TimedOut => self.tray.notify(
                 "capta: capture ended",
                 &format!(
@@ -660,19 +537,13 @@ impl App {
         if self.capture.is_some() || self.menu_open {
             return;
         }
-        match capture::repeat(self.last_region, &screen::monitors()) {
+        let monitors: Vec<Rect> = screen::screens().into_iter().map(|s| s.rect).collect();
+        match capture::repeat(self.last_region, &monitors) {
             Ok(area) => {
                 self.preview = None;
                 let settings = self.load_settings();
                 let pointer = if settings.include_cursor { Pointer::take() } else { None };
-                let leftovers = Leftovers {
-                    desktop: area,
-                    frozen: None,
-                    pointer,
-                    delay: settings.delay,
-                    preview: settings.preview,
-                    grab_ms: Vec::new(),
-                };
+                let leftovers = Leftovers { desktop: area, frozen: None, pointer, settings, grab_ms: Vec::new() };
                 log::info("repeating the last region");
                 if let Err(e) = self.take(area, &leftovers, false) {
                     self.report("Repeat failed", e);
@@ -684,21 +555,14 @@ impl App {
             }
             Err(NoRepeat::OffScreen) => {
                 log::info("the last region is no longer on the monitors");
-                self.tray.notify(
-                    "capta: region not repeated",
-                    "The last region is no longer wholly on the screens, which have changed since.",
-                    false,
-                );
+                self.tray.notify("capta: region not repeated", "Part of the last region is not on any screen.", false);
             }
         }
     }
 
-    /// Count down `length`, then start a capture. Any countdown already
-    /// running starts again.
+    /// Count down `length`, then start a capture.
     fn start_delay(&mut self, length: Duration) {
-        self.delay = None;
-        let Some(seconds) = capture::seconds_left(length, Duration::ZERO) else { return self.start_capture() };
-        match Countdown::show(screen::cursor_pos(), seconds) {
+        match Countdown::show(screen::cursor_pos(), length.as_secs()) {
             Ok(window) => {
                 let timer = Timer::start(self.hwnd, TIMER_COUNTDOWN, COUNTDOWN_TICK_MS);
                 self.delay = Some(Delay { window, _timer: timer, started: Instant::now(), length });
@@ -782,6 +646,10 @@ impl App {
             }
             Err(e) => {
                 log::error(format_args!("a capture was not saved: {e}"));
+                if after.sequence == 0 {
+                    self.tray.notify("capta: capture lost", &format!("It was neither copied nor saved. {e}"), true);
+                    return;
+                }
                 self.tray.notify("capta: capture copied but not saved", &format!("It is on the clipboard. {e}"), true);
             }
         }
@@ -809,8 +677,9 @@ impl App {
         }
     }
 
-    /// Copy `area`, then hand it to the storage thread. With `edit`, it opens
-    /// in the editor once it is saved.
+    /// Copy `area`, then hand it to the storage thread, also if another
+    /// program kept the clipboard to itself. With `edit`, it opens in the
+    /// editor once it is saved.
     fn take(&mut self, area: Rect, leftovers: &Leftovers, edit: bool) -> Result<(), String> {
         let started = Instant::now();
         let mut image = if let Some(frozen) = &leftovers.frozen {
@@ -825,21 +694,17 @@ impl App {
         {
             log::warn(format_args!("could not draw the mouse pointer: {e}"));
         }
-        clipboard::copy_image(self.hwnd, &image, None).map_err(|e| format!("copying to the clipboard: {e}"))?;
-        log::info(format_args!(
-            "copied {} x {} at {}, {} to the clipboard in {:.1} ms",
-            area.width(),
-            area.height(),
-            area.left,
-            area.top,
-            ms_since(started)
-        ));
         let near = area.center();
-        let sequence = clipboard::sequence();
-        self.last = Some(Last { sequence, id: None, edit });
-        let after = After { edit, near, preview: leftovers.preview, sequence };
+        let mut after = After { edit, near, preview: Duration::ZERO, sequence: 0 };
+        let copied = clipboard::copy_image(self.hwnd, &image, None);
+        if copied.is_ok() {
+            log::info(format_args!("copied {area:?} to the clipboard in {:.1} ms", ms_since(started)));
+            let sequence = clipboard::sequence();
+            self.last = Some(Last { sequence, id: None, edit });
+            after = After { preview: leftovers.settings.preview, sequence, ..after };
+        }
         self.saver.save(image, window::source_at(near), after);
-        Ok(())
+        copied.map_err(|e| format!("copying to the clipboard: {e}. The capture is only in the library"))
     }
 
     /// Log a failure and show it, since a tray app has nowhere else to say it.
@@ -851,9 +716,7 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
-        if self.capture.is_some() {
-            self.finish(End::Cancelled);
-        }
+        self.finish(End::Cancelled);
     }
 }
 
@@ -865,19 +728,8 @@ struct Capture {
     overlay: Overlay,
     armed: watchdog::Armed,
     session: Session,
-    desktop: Rect,
-    /// The picture of every monitor in frozen mode, once taken.
-    frozen: Option<Image>,
-    /// Frozen mode, with the picture still being copied.
-    freezing: Option<Receiver<Result<ScreenCopy, String>>>,
-    pointer: Option<Pointer>,
-    /// The countdown length for a delay asked for during this capture.
-    delay: Duration,
-    /// How long to show the preview afterwards.
-    preview: Duration,
+    rest: Leftovers,
     started: Instant,
-    grab_ms: Vec<f64>,
-    number: u64,
     stats: Stats,
 }
 
@@ -946,10 +798,10 @@ impl Stats {
 /// What a finished capture still needs after capture mode is gone.
 struct Leftovers {
     desktop: Rect,
+    /// The picture of every monitor in frozen mode, once taken.
     frozen: Option<Image>,
     pointer: Option<Pointer>,
-    delay: Duration,
-    preview: Duration,
+    settings: Settings,
     grab_ms: Vec<f64>,
 }
 
@@ -957,20 +809,42 @@ impl Capture {
     fn redraw(&mut self) -> windows::core::Result<()> {
         let view = self.session.view();
         let live_ok = self.overlay.excluded_from_capture;
-        let magnified = magnify(self.frozen.as_ref(), self.desktop, view.cursor, live_ok, &mut self.grab_ms);
-        let backdrop = self.frozen.as_ref().map_or(Backdrop::Live, Backdrop::Frozen);
+        let rest = &mut self.rest;
+        let magnified = magnify(rest.frozen.as_ref(), rest.desktop, view.cursor, live_ok, &mut rest.grab_ms);
+        let backdrop = rest.frozen.as_ref().map_or(Backdrop::Live, Backdrop::Frozen);
         self.overlay.draw(backdrop, &view, magnified.as_ref())
+    }
+
+    /// Frozen mode, once the overlay is up: wait for the copy of every
+    /// monitor and show that picture from now on. The overlay is kept out of
+    /// the copy. Waiting here, before any input is handled, means a capture
+    /// never ends without its picture.
+    fn freeze(&mut self, freezing: &Receiver<Result<ScreenCopy, String>>) -> Result<(), String> {
+        let received = freezing.recv_timeout(FREEZE_TIMEOUT);
+        watchdog::beat();
+        let copy = received
+            .map_err(|_| format!("copying the screen took more than {} s", FREEZE_TIMEOUT.as_secs()))?
+            .map_err(|e| format!("copying the screen: {e}"))?;
+        self.rest.frozen = Some(copy.picture);
+        self.overlay.repaint_all();
+        log::info(format_args!(
+            "screen copied from {:.1} to {:.1} ms, frozen at {:.1} ms",
+            copy.began_ms,
+            copy.done_ms,
+            ms_since(self.started)
+        ));
+        self.redraw().map_err(|e| format!("drawing the overlay failed: {e}"))
     }
 
     /// Remove the hooks, the timer and the overlay, in that order.
     fn close(self) -> (Leftovers, Vec<f64>) {
-        let Capture { hook, timer, mut overlay, armed, desktop, frozen, pointer, delay, preview, grab_ms, .. } = self;
+        let Capture { hook, timer, mut overlay, armed, rest, .. } = self;
         drop(hook);
         drop(timer);
         let frame_ms = std::mem::take(&mut overlay.frame_ms);
         drop(overlay);
         drop(armed);
-        (Leftovers { desktop, frozen, pointer, delay, preview, grab_ms }, frame_ms)
+        (rest, frame_ms)
     }
 }
 

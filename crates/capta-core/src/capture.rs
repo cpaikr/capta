@@ -56,15 +56,13 @@ pub enum Event {
     Key(Press),
     /// What the app found at a point it was asked to look up.
     Found(Lookup),
-    /// The right button released.
+    /// The right button was released, or the PC sleeps or shuts down.
     Cancel,
     /// Time passed. Sent regularly, so time limits apply while the mouse is
     /// still.
     Tick,
     /// Monitors were added, removed, moved or resized.
     DisplayChanged,
-    /// The PC is about to sleep.
-    Suspending,
 }
 
 impl Event {
@@ -120,7 +118,6 @@ pub enum End {
     Delay,
     TimedOut,
     DisplayChanged,
-    Suspending,
 }
 
 /// What the overlay shows.
@@ -239,18 +236,12 @@ pub struct Session {
 }
 
 impl Session {
-    /// `desktop` bounds every monitor in `screens`. The app should start the
-    /// returned lookup for the starting point at once; `now` is the time since
-    /// the capture started, from which its answer is awaited.
-    pub fn start(
-        desktop: Rect,
-        screens: &[Screen],
-        cursor: Point,
-        options: Options,
-        now: Duration,
-    ) -> (Session, LookUp) {
+    /// `desktop` bounds every monitor in `screens`. The app must look up the
+    /// element at [`View::cursor`] at once; `now` is the time since the capture
+    /// started, from which the answer is awaited.
+    pub fn start(desktop: Rect, screens: &[Screen], cursor: Point, options: Options, now: Duration) -> Session {
         let cursor = clamp(cursor, desktop);
-        let session = Session {
+        Session {
             desktop,
             screens: screens.to_vec(),
             options: Options { drag_threshold: options.drag_threshold.max(1), ..options },
@@ -262,8 +253,7 @@ impl Session {
             wheel_rest: 0,
             last_input: now,
             last_press: None,
-        };
-        (session, LookUp::Element(cursor))
+        }
     }
 
     /// The keys this capture wants from the keyboard hook now. The rest reach
@@ -337,7 +327,6 @@ impl Session {
             Event::Cancel => Step::End(End::Cancelled),
             Event::Tick => Step::STAY,
             Event::DisplayChanged => Step::End(End::DisplayChanged),
-            Event::Suspending => Step::End(End::Suspending),
         };
         match step {
             Step::Carry { redraw, look_up: None, pointer } => {
@@ -804,7 +793,7 @@ mod tests {
     }
 
     fn start_at(x: i32, y: i32) -> Session {
-        Session::start(DESKTOP, &SCREENS, pt(x, y), OPTIONS, Duration::ZERO).0
+        Session::start(DESKTOP, &SCREENS, pt(x, y), OPTIONS, Duration::ZERO)
     }
 
     /// What the app would find at `at` in a window at [`WINDOW`].
@@ -847,9 +836,9 @@ mod tests {
     }
 
     #[test]
-    fn start_asks_for_the_starting_point() {
-        let (mut s, look_up) = Session::start(DESKTOP, &SCREENS, pt(-5000, 9000), OPTIONS, ms(200));
-        assert_eq!(look_up, LookUp::Element(pt(-1920, 1079)), "clamped to the desktop");
+    fn start_waits_for_the_starting_point() {
+        // Clamped to the desktop.
+        let mut s = Session::start(DESKTOP, &SCREENS, pt(-5000, 9000), OPTIONS, ms(200));
         assert_eq!(s.view(), View { cursor: pt(-1920, 1079), selection: None, level: None, toolbar: None });
         // The wait counts from when the lookup was sent, not from the hotkey.
         assert_eq!(s.handle(ms(449), Event::Tick), Step::STAY);
@@ -1040,11 +1029,7 @@ mod tests {
     #[test]
     fn every_other_way_out_ends_the_capture() {
         for setup in ["aiming", "highlighted", "dragging", "clicked"] {
-            for (event, end) in [
-                (Event::Cancel, End::Cancelled),
-                (Event::DisplayChanged, End::DisplayChanged),
-                (Event::Suspending, End::Suspending),
-            ] {
+            for (event, end) in [(Event::Cancel, End::Cancelled), (Event::DisplayChanged, End::DisplayChanged)] {
                 let mut s = start_at(-850, 120);
                 match setup {
                     "highlighted" => s = on_button(),
@@ -1078,7 +1063,7 @@ mod tests {
     }
 
     fn adjusting_at(x: i32, y: i32) -> Session {
-        Session::start(DESKTOP, &SCREENS, pt(x, y), Options { adjust: true, ..OPTIONS }, Duration::ZERO).0
+        Session::start(DESKTOP, &SCREENS, pt(x, y), Options { adjust: true, ..OPTIONS }, Duration::ZERO)
     }
 
     #[test]
@@ -1726,7 +1711,7 @@ mod tests {
         for dpi in [96, 120, 144, 192, 288] {
             let screens = [Screen { rect: MAIN.full, dpi }];
             let options = Options { adjust: true, ..OPTIONS };
-            let mut s = Session::start(MAIN.full, &screens, pt(100, 100), options, Duration::ZERO).0;
+            let mut s = Session::start(MAIN.full, &screens, pt(100, 100), options, Duration::ZERO);
             s.handle(ms(1), Event::LeftDown(pt(100, 100)));
             s.handle(ms(2), Event::LeftUp(pt(300, 250)));
             let view = s.view();

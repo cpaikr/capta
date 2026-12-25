@@ -18,6 +18,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, Owned, PWSTR};
 
+use crate::screen::rect_from;
+
 /// The windows of another program under a point.
 pub struct Hit {
     pub top: HWND,
@@ -89,10 +91,6 @@ fn process_of(h: HWND) -> u32 {
         GetWindowThreadProcessId(h, Some(&raw mut pid));
     }
     pid
-}
-
-fn rect_from(r: RECT) -> Rect {
-    Rect::new(r.left, r.top, r.right, r.bottom)
 }
 
 /// The program and window title at `p`, for the library. Never log these.
