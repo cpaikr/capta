@@ -27,7 +27,6 @@ pub enum Pasted {
 }
 
 /// What reaches the window from outside.
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
     /// Another process wants something shown.
     Open(Open),

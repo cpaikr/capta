@@ -1,16 +1,16 @@
 //! The notification-area icon, its menu, and the messages it shows.
 
 use capta_core::marks::icon;
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_ERROR, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyMenu, GetCursorPos, GetSystemMetrics, HICON, ICONINFO,
-    MF_SEPARATOR, MF_STRING, PostMessageW, SM_CXSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
+    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyMenu, GetSystemMetrics, HICON, ICONINFO, MF_SEPARATOR,
+    MF_STRING, PostMessageW, SM_CXSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -43,13 +43,6 @@ impl Command {
     }
 }
 
-/// The menu's entries, with a delay entry that cancels one already counting
-/// down.
-fn menu(counting_down: bool) -> [Command; 6] {
-    let delay = if counting_down { Command::CancelDelay } else { Command::Delay };
-    [Command::Capture, Command::Repeat, delay, Command::OpenEditor, Command::OpenSettings, Command::Exit]
-}
-
 pub struct Tray {
     hwnd: HWND,
     icon: HICON,
@@ -72,7 +65,6 @@ impl Tray {
         unsafe { Shell_NotifyIconW(NIM_ADD, &raw const data) }.ok()
     }
 
-    /// Show a notification from the icon.
     pub fn notify(&self, title: &str, text: &str, error: bool) {
         let mut data = self.data();
         data.uFlags = NIF_INFO;
@@ -109,7 +101,8 @@ impl Drop for Tray {
 /// Show the menu at the cursor and wait for a choice. This runs a modal loop
 /// that dispatches other messages, so call it without holding app state.
 pub fn show_menu(hwnd: HWND, counting_down: bool) -> Option<Command> {
-    let entries = menu(counting_down);
+    let delay = if counting_down { Command::CancelDelay } else { Command::Delay };
+    let entries = [Command::Capture, Command::Repeat, delay, Command::OpenEditor, Command::OpenSettings, Command::Exit];
     // SAFETY: the menu is destroyed before returning. SetForegroundWindow and
     // the WM_NULL post are what Windows needs to close the menu when the user
     // clicks elsewhere.
@@ -121,8 +114,7 @@ pub fn show_menu(hwnd: HWND, counting_down: bool) -> Option<Command> {
             }
             let _ = AppendMenuW(menu, MF_STRING, i + 1, command.text());
         }
-        let mut at = POINT::default();
-        let _ = GetCursorPos(&raw mut at);
+        let at = crate::screen::cursor_pos();
         let _ = SetForegroundWindow(hwnd);
         let chosen = TrackPopupMenu(
             menu,
@@ -146,8 +138,7 @@ fn copy_wide(dst: &mut [u16], text: &str) {
     dst[..units.len()].copy_from_slice(&units);
 }
 
-/// A dark square with an orange selection frame and a crosshair, drawn at the
-/// size the notification area uses.
+/// The program's icon, at the size the notification area uses.
 fn make_icon() -> Result<HICON> {
     // SAFETY: GetSystemMetrics has no preconditions.
     let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);

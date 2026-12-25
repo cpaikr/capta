@@ -139,7 +139,7 @@ struct Windows {
     /// The editor's window, once it has been in front.
     window: HWND,
     inbox: Option<JoinHandle<()>>,
-    /// Told when everything is saved.
+    /// Dropped when everything is saved, which the inbox waits for at a shutdown.
     closed: Option<Sender<()>>,
     dialog: Option<JoinHandle<()>>,
 }
@@ -350,8 +350,6 @@ unsafe extern "system" fn inbox_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
 
 #[cfg(test)]
 mod tests {
-    use capta_editor::library::CaptureId;
-
     use super::*;
 
     #[test]

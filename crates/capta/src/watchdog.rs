@@ -42,8 +42,7 @@ fn watch() {
         thread::sleep(CHECK_EVERY);
         // If this thread itself slept far too long, the whole process or PC
         // was paused (a debugger, a VM, modern standby). The UI thread has had
-        // no chance to beat either, so start counting again. The UI thread
-        // ends the capture itself on its next event, as its time is up.
+        // no chance to beat either, so start counting again.
         if last_check.elapsed() > STALL_LIMIT {
             beat();
             let now = now_ms();

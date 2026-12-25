@@ -1,4 +1,4 @@
-//! Every private message, hotkey and timer number the tray process uses.
+//! Every private message, hotkey and timer number of both processes.
 
 use std::sync::atomic::{AtomicIsize, Ordering};
 
@@ -55,11 +55,7 @@ pub const HOTKEY_CAPTURE: i32 = 1;
 pub const HOTKEY_REPEAT: i32 = 3;
 pub const HOTKEY_EDITOR: i32 = 4;
 
-/// Checks the capture's time limit while the mouse is still.
 pub const TIMER_CAPTURE: usize = 1;
-/// Carries out a command chosen from the tray menu once the menu has faded.
 pub const TIMER_AFTER_MENU: usize = 2;
-/// Updates the countdown of a delayed capture.
 pub const TIMER_COUNTDOWN: usize = 3;
-/// Takes the preview away.
 pub const TIMER_PREVIEW: usize = 4;

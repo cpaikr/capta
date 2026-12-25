@@ -12,7 +12,6 @@ const CLOSE: i32 = 28;
 const MARGIN: i32 = 16;
 
 /// Where the preview and its parts are. The parts count from its corner.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layout {
     /// On the desktop, in physical pixels.
     pub bounds: Rect,

@@ -159,7 +159,7 @@ pub fn double_click() -> (Duration, i32) {
     }
 }
 
-fn rect_from(r: RECT) -> Rect {
+pub fn rect_from(r: RECT) -> Rect {
     Rect::new(r.left, r.top, r.right, r.bottom)
 }
 
@@ -232,11 +232,6 @@ impl Dib {
             std::slice::from_raw_parts_mut(self.bits, len)
         }
     }
-
-    pub fn snapshot(&mut self) -> Option<Image> {
-        let (width, height) = (self.width, self.height);
-        Image::from_pixels(width, height, self.pixels().to_vec())
-    }
 }
 
 impl Drop for Dib {
@@ -257,14 +252,13 @@ impl Drop for Dib {
 pub fn copy(area: Rect) -> Result<Image> {
     let mut dib = Dib::new(area.width(), area.height())?;
     // SAFETY: the screen DC is released on every path.
-    let copied = unsafe {
+    unsafe {
         let screen = GetDC(None);
         let result = BitBlt(dib.dc, 0, 0, area.width(), area.height(), Some(screen), area.left, area.top, SRCCOPY);
         ReleaseDC(None, screen);
-        result
-    };
-    copied?;
-    let mut image = dib.snapshot().ok_or_else(Error::empty)?;
+        result?;
+    }
+    let mut image = Image::from_pixels(area.width(), area.height(), dib.pixels().to_vec()).ok_or_else(Error::empty)?;
     image.make_opaque();
     Ok(image)
 }
@@ -294,10 +288,7 @@ impl Pointer {
                 if !icon_info.hbmColor.is_invalid() {
                     let _ = DeleteObject(icon_info.hbmColor.into());
                 }
-                Point::new(
-                    i32::try_from(icon_info.xHotspot).unwrap_or(0),
-                    i32::try_from(icon_info.yHotspot).unwrap_or(0),
-                )
+                Point::new(icon_info.xHotspot.cast_signed(), icon_info.yHotspot.cast_signed())
             } else {
                 Point::default()
             };

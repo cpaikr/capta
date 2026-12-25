@@ -66,7 +66,7 @@ thread_local! {
 /// `App` so it can be recognised while the app is busy.
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
-/// Run the tray app until Exit. Returns the process exit code.
+/// Run the tray app until Exit.
 pub fn run() -> Result<(), Error> {
     // Never shown. A top-level window, because only those receive broadcasts
     // such as the taskbar restarting.

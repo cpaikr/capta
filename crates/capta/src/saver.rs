@@ -18,7 +18,6 @@ use crate::messages::{WM_APP_SAVED, post};
 const PREVIEW: i32 = 600;
 
 /// What to do with a capture besides saving it.
-#[derive(Clone, Copy, Debug)]
 pub struct After {
     /// Open it in the editor.
     pub edit: bool,
@@ -56,9 +55,7 @@ impl Saver {
                 let started = Instant::now();
                 let id = save(&library, &image, &source);
                 let answer = Saved { id, small: shrink(&image, PREVIEW), after, took: started.elapsed() };
-                if outbox.send(answer).is_err() {
-                    return;
-                }
+                let _ = outbox.send(answer);
                 post(WM_APP_SAVED, WPARAM(0), LPARAM(0));
             }
         };
