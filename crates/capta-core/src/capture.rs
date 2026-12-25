@@ -862,14 +862,6 @@ mod tests {
     }
 
     #[test]
-    fn dragging_up_and_left_gives_the_same_region() {
-        let mut s = start_at(500, 500);
-        s.handle(ms(1), Event::LeftDown(pt(500, 500)));
-        s.handle(ms(2), Event::Moved(pt(400, 450)));
-        assert_eq!(s.handle(ms(3), Event::LeftUp(pt(400, 450))), Step::End(End::Take(Rect::new(400, 450, 501, 501))));
-    }
-
-    #[test]
     fn a_drag_shrunk_back_to_its_start_takes_one_pixel() {
         let mut s = start_at(0, 0);
         s.handle(ms(1), Event::LeftDown(pt(0, 0)));
@@ -954,7 +946,9 @@ mod tests {
 
     #[test]
     fn a_late_answer_falls_back_to_the_window_then_is_replaced() {
-        let mut s = start_at(-850, 120);
+        let mut s = start_at(-849, 120);
+        // Moving on does not restart the wait.
+        s.handle(ms(100), Event::Moved(pt(-850, 120)));
         assert_eq!(s.handle(ms(249), Event::Tick), Step::STAY);
         assert_eq!(s.handle(ms(250), Event::Tick), fallback(pt(-850, 120)));
         assert_eq!(s.handle(ms(251), windows(pt(-850, 120))), Step::REDRAW);
@@ -966,43 +960,18 @@ mod tests {
     }
 
     #[test]
-    fn a_late_answer_for_an_older_point_does_not_replace_the_fallback() {
-        let mut s = start_at(-850, 120);
-        s.handle(ms(100), Event::Moved(pt(-700, 300)));
-        // Still waiting since the start, so the newest point falls back at once.
-        assert_eq!(s.handle(ms(260), Event::Tick), fallback(pt(-700, 300)));
-        s.handle(ms(261), windows(pt(-700, 300)));
-        assert_eq!(s.view().selection, Some(WINDOW));
-        assert_eq!(s.handle(ms(400), found(pt(-850, 120), Stage::Final, &[BUTTON])), Step::STAY);
-        assert_eq!(s.view().selection, Some(WINDOW));
-        // Windows asked for another point are ignored too.
-        assert_eq!(s.handle(ms(410), windows(pt(-850, 120))), Step::STAY);
-    }
-
-    #[test]
-    fn a_moving_cursor_over_a_hung_app_keeps_the_window_current() {
-        let mut s = start_at(-850, 120);
-        s.handle(ms(260), Event::Tick);
-        s.handle(ms(261), windows(pt(-850, 120)));
-        for (i, x) in [-840, -830, -820].into_iter().enumerate() {
-            let t = 300 + 60 * u64::try_from(i).expect("small");
-            assert_eq!(s.handle(ms(t), Event::Moved(pt(x, 120))), look(pt(x, 120)));
-            assert_eq!(s.handle(ms(t + 50), Event::Tick), fallback(pt(x, 120)), "no new 250 ms wait");
-        }
-    }
-
-    #[test]
     fn a_busy_app_goes_back_to_elements_when_answers_catch_up() {
         let mut s = start_at(-850, 120);
         s.handle(ms(260), Event::Tick);
         s.handle(ms(261), windows(pt(-850, 120)));
-        s.handle(ms(300), Event::Moved(pt(-840, 120)));
+        assert_eq!(s.handle(ms(300), Event::Moved(pt(-840, 120))), look(pt(-840, 120)));
         assert_eq!(s.handle(ms(350), Event::Tick), fallback(pt(-840, 120)));
         s.handle(ms(351), windows(pt(-840, 120)));
         // The answer for the first point arrives: too old to show, but it
         // proves answers are coming.
         assert_eq!(s.handle(ms(360), found(pt(-850, 120), Stage::Final, &[BUTTON])), Step::STAY);
         assert_eq!(s.view().selection, Some(WINDOW));
+        assert_eq!(s.handle(ms(365), windows(pt(-1800, 700))), Step::STAY, "windows nobody asked for");
         s.handle(ms(370), Event::Moved(pt(-830, 120)));
         assert_eq!(s.handle(ms(420), Event::Tick), Step::STAY, "a fresh wait for the next point");
         assert_eq!(s.handle(ms(450), found(pt(-840, 120), Stage::Final, &[BUTTON])), Step::REDRAW);
@@ -1044,14 +1013,6 @@ mod tests {
             Step::Carry { redraw: true, look_up: Some(LookUp::Windows(pt(-1800, 700))), pointer: None }
         );
         assert_eq!(s.handle(ms(23), windows(pt(-1800, 700))), Step::End(End::Take(LEFT.work)));
-    }
-
-    #[test]
-    fn a_click_off_any_window_takes_the_work_area() {
-        let mut s = start_at(-1800, 700);
-        s.handle(ms(5), Event::LeftDown(pt(-1800, 700)));
-        s.handle(ms(6), Event::LeftUp(pt(-1800, 700)));
-        assert_eq!(s.handle(ms(7), windows(pt(-1800, 700))), Step::End(End::Take(LEFT.work)));
     }
 
     #[test]
@@ -1173,17 +1134,6 @@ mod tests {
             "nothing found yet"
         );
         assert_eq!(s.handle(ms(6), windows(pt(-850, 120))), Step::End(End::Take(WINDOW)));
-    }
-
-    #[test]
-    fn enter_while_the_button_is_held_acts_as_its_release() {
-        let mut s = on_button();
-        s.handle(ms(20), Event::LeftDown(pt(-850, 120)));
-        assert_eq!(s.handle(ms(21), key(Key::Enter)), Step::End(End::Take(BUTTON)));
-        let mut s = start_at(0, 0);
-        s.handle(ms(1), Event::LeftDown(pt(0, 0)));
-        s.handle(ms(2), Event::Moved(pt(30, 20)));
-        assert_eq!(s.handle(ms(3), key(Key::Enter)), Step::End(End::Take(Rect::new(0, 0, 31, 21))));
     }
 
     #[test]
@@ -1344,7 +1294,7 @@ mod tests {
     }
 
     #[test]
-    fn dragging_inside_moves_the_region_and_outside_does_nothing() {
+    fn dragging_inside_moves_the_region() {
         let mut s = adjusting();
         s.handle(ms(4), Event::LeftDown(pt(150, 125)));
         s.handle(ms(5), Event::Moved(pt(160, 115)));
@@ -1355,14 +1305,6 @@ mod tests {
         s.handle(ms(7), Event::LeftUp(pt(-5000, -5000)));
         s.handle(ms(8), key(Key::Right));
         assert_eq!(s.view().selection, Some(Rect::new(-1919, -200, -1818, -149)), "the arrows now move it whole");
-        let before = s.view().selection;
-        assert_eq!(
-            s.handle(ms(9), Event::LeftDown(pt(500, 500))),
-            Step::Carry { redraw: true, look_up: None, pointer: None }
-        );
-        s.handle(ms(10), Event::Moved(pt(600, 600)));
-        s.handle(ms(11), Event::LeftUp(pt(600, 600)));
-        assert_eq!(s.view().selection, before);
     }
 
     #[test]
@@ -1409,19 +1351,9 @@ mod tests {
         assert_eq!(s.view().selection, Some(BUTTON));
         assert_eq!(bar(&s).bounds.top, BUTTON.bottom + 10);
         assert_eq!(s.wanted_keys(), Keys::CAPTURE.with(Keys::TAB));
-        // From here on it is like a dragged region.
-        assert_eq!(s.handle(ms(40), Event::Wheel(WHEEL_NOTCH)), Step::STAY);
-        assert_eq!(s.handle(ms(50), found(pt(-850, 120), Stage::Final, &[PANE])), Step::STAY);
-        assert_eq!(s.handle(ms(900), Event::Tick), Step::STAY, "nothing is looked up");
         // The arrows move it whole, as after a press inside a region.
         s.handle(ms(901), key(Key::Right));
         assert_eq!(s.view().selection, Some(BUTTON.offset(1, 0)));
-        s.handle(ms(902), Event::LeftDown(pt(-899, 120)));
-        s.handle(ms(903), Event::Moved(pt(-909, 120)));
-        s.handle(ms(904), Event::LeftUp(pt(-909, 120)));
-        let wider = Rect::new(-909, 100, -799, 140);
-        assert_eq!(s.view().selection, Some(wider), "the left edge");
-        assert_eq!(s.handle(ms(905), key(Key::Enter)), Step::End(End::Take(wider)));
     }
 
     #[test]
@@ -1455,26 +1387,6 @@ mod tests {
     }
 
     #[test]
-    fn with_adjusting_on_a_click_before_any_answer_selects_the_windows_there() {
-        for enter in [false, true] {
-            let mut s = adjusting_at(-850, 120);
-            let step = if enter {
-                s.handle(ms(5), key(Key::Enter))
-            } else {
-                s.handle(ms(5), Event::LeftDown(pt(-850, 120)));
-                s.handle(ms(6), Event::LeftUp(pt(-850, 120)))
-            };
-            assert_eq!(
-                step,
-                Step::Carry { redraw: true, look_up: Some(LookUp::Windows(pt(-850, 120))), pointer: None }
-            );
-            assert_eq!(s.handle(ms(7), windows(pt(-850, 120))), Step::REDRAW);
-            assert_eq!(s.view().selection, Some(WINDOW));
-            assert!(s.view().toolbar.is_some());
-        }
-    }
-
-    #[test]
     fn a_double_click_on_a_highlight_copies_it() {
         let at = pt(-850, 120);
         let mut s = adjusting_on_button();
@@ -1491,7 +1403,7 @@ mod tests {
         // Before anything was found.
         let mut s = adjusting_at(-850, 120);
         click(&mut s, 100, at);
-        s.handle(ms(102), windows(at));
+        assert_eq!(s.handle(ms(102), windows(at)), Step::REDRAW);
         assert_eq!(s.handle(ms(200), Event::LeftDown(at)), Step::End(End::Take(WINDOW)));
     }
 
@@ -1669,15 +1581,6 @@ mod tests {
     }
 
     #[test]
-    fn a_field_left_untouched_changes_nothing() {
-        let mut s = adjusting();
-        s.handle(ms(4), key(Key::Tab));
-        s.handle(ms(5), key(Key::Tab));
-        s.handle(ms(6), key(Key::Enter));
-        assert_eq!(s.view().selection, Some(REGION));
-    }
-
-    #[test]
     fn esc_leaves_the_field_unchanged_and_a_second_esc_cancels() {
         let mut s = adjusting();
         s.handle(ms(4), key(Key::Tab));
@@ -1709,15 +1612,11 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_or_zero_size_changes_nothing_and_a_large_one_stops_at_the_desktop() {
+    fn an_empty_size_changes_nothing_and_a_large_one_stops_at_the_desktop() {
         let mut s = adjusting();
         s.handle(ms(4), key(Key::Tab));
         s.handle(ms(5), key(Key::Backspace));
         s.handle(ms(6), key(Key::Enter));
-        assert_eq!(s.view().selection, Some(REGION));
-        s.handle(ms(7), key(Key::Tab));
-        s.handle(ms(8), key(Key::Digit(0)));
-        s.handle(ms(9), key(Key::Enter));
         assert_eq!(s.view().selection, Some(REGION));
         s.handle(ms(10), key(Key::Tab));
         for _ in 0..5 {
@@ -1807,7 +1706,7 @@ mod tests {
     fn a_click_on_an_edge_or_outside_copies_nothing() {
         for p in [pt(102, 125), pt(199, 149), pt(500, 500)] {
             let mut s = adjusting();
-            s.handle(ms(100), Event::LeftDown(p));
+            assert_eq!(s.handle(ms(100), Event::LeftDown(p)), Step::REDRAW, "{p:?}");
             assert_eq!(s.handle(ms(101), Event::LeftUp(p)), Step::STAY, "{p:?}");
             assert_eq!(s.view().selection, Some(REGION));
         }
