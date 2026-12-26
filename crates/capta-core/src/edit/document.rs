@@ -61,6 +61,10 @@ pub struct Mark {
     /// again once it is changed itself, it hides whatever lies under it.
     #[serde(default)]
     pub hides: Option<Vec<ImageId>>,
+    /// The crop in pixels relative to the balloon. Text moves with its picture
+    /// but keeps its size, even when the picture is scaled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) text_clip: Option<Rect>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,7 +242,7 @@ pub fn round(v: f64) -> i32 {
 
 impl Mark {
     pub const fn new(shape: Shape, color: Color, size: i32) -> Mark {
-        Mark { shape, color, size, hides: None }
+        Mark { shape, color, size, hides: None, text_clip: None }
     }
 
     /// The rectangle a rectangular mark covers.
@@ -251,6 +255,12 @@ impl Mark {
             | Shape::Tear { area, .. } => Some(area),
             Shape::Arrow { .. } | Shape::Sticker { .. } => None,
         }
+    }
+
+    /// Where a cropped balloon may still show, in canvas coordinates.
+    pub fn balloon_clip(&self) -> Option<Rect> {
+        let Shape::Balloon { area, .. } = self.shape else { return None };
+        Some(self.text_clip?.offset(area.left, area.top))
     }
 
     /// The line of an arrow, or from a balloon to what it points at.
@@ -543,8 +553,7 @@ impl Document {
         let at = if self.canvas.is_empty() {
             Point::default()
         } else {
-            // Below the marks too: what a crop cut off one shows again as soon as
-            // there is room, and must not lie on the picture.
+            // Leave room for whole marks, even where a crop cut through them.
             let marks = self.marks.iter().filter_map(|m| m.extent(self.style));
             let below = marks.fold(self.canvas.bottom, |low, e| low.max(grown(self.canvas, e).bottom));
             Point::new(self.canvas.left, self.trim_covers().max(below) + GAP)
@@ -552,6 +561,18 @@ impl Document {
         let place = Rect::at(at, width, height);
         self.pictures.push(Picture { image, source: Rect::new(0, 0, width, height), place, clip: place });
         self.settle(&before, &[Item::Picture(self.pictures.len() - 1)]);
+
+        // A crop or edge cut can leave words just outside the old canvas.
+        // Keep them out of the new space without changing picture placement.
+        if before.cropped {
+            for mark in &mut self.marks {
+                let Shape::Balloon { area, .. } = mark.shape else { continue };
+                if !before.canvas.encloses(&area) {
+                    let clip = before.canvas.offset(-area.left, -area.top);
+                    mark.text_clip = Some(mark.text_clip.map_or(clip, |old| old.intersect(&clip).unwrap_or_default()));
+                }
+            }
+        }
     }
 
     /// Cut off highlights, black-outs and seams at the edge of the canvas, so
@@ -1354,6 +1375,23 @@ mod tests {
         d.add_picture(ImageId(1), 200, 100);
         let shown = d.marks.iter().filter_map(|m| m.extent(d.style));
         assert_eq!(shown.filter(|r| r.intersect(&d.pictures[1].clip).is_some()).count(), 0, "{d:?}");
+    }
+
+    #[test]
+    fn a_second_paste_cannot_widen_the_first_crop_of_a_balloon() {
+        let mut d = one();
+        let area = Rect::new(60, 110, 260, 270);
+        d.marks.push(mark(Shape::Balloon { area, tip: None, text: "here".into(), line: None }));
+        d.crop(Rect::new(0, 0, 400, 200));
+        d.add_picture(ImageId(1), 400, 100);
+        assert_eq!(d.pictures[1].clip.top, 295, "same clearance as before");
+        d.crop(Rect::new(0, 0, 200, 395));
+        d.add_picture(ImageId(2), 400, 100);
+        let stored = serde_json::to_string(&d).expect("serialises");
+        let mut reopened: Document = serde_json::from_str(&stored).expect("reads back");
+        let balloon = &mut reopened.marks[0];
+        balloon.shift(5, -10);
+        assert_eq!(balloon.balloon_clip(), Some(Rect::new(5, -10, 205, 190)));
     }
 
     #[test]

@@ -635,7 +635,9 @@ impl Editor {
             Shape::Box { area } => m.is_on_line(*area, self.doc.style, p.at, p.reach),
             Shape::Arrow { .. } => line(m, m.size * 2),
             Shape::Sticker { at, .. } => near(f64::from(p.at.x - at.x).hypot(f64::from(p.at.y - at.y)), m.size),
-            Shape::Balloon { area, .. } => area.contains(p.at) || line(m, PADDING),
+            Shape::Balloon { area, .. } => {
+                m.balloon_clip().is_none_or(|r| r.contains(p.at)) && (area.contains(p.at) || line(m, PADDING))
+            }
             Shape::Highlight { area } | Shape::Redact { area, .. } | Shape::Tear { area, .. } => area.contains(p.at),
         };
         let mark = self.doc.marks.iter().rposition(on).map(Item::Mark);
@@ -657,7 +659,10 @@ impl Editor {
     }
 
     pub fn balloon_at(&self, at: Point) -> Option<usize> {
-        self.doc.marks.iter().rposition(|m| matches!(m.shape, Shape::Balloon { area, .. } if area.contains(at)))
+        self.doc.marks.iter().rposition(|m| {
+            matches!(m.shape, Shape::Balloon { area, .. } if area.contains(at))
+                && m.balloon_clip().is_none_or(|r| r.contains(at))
+        })
     }
 
     /// The grips of the selected thing. A picture's corners scale it and its
@@ -998,7 +1003,11 @@ impl Editor {
     /// The text of the balloon being typed into, as it now reads.
     pub fn write(&mut self, new: &str) {
         let Some(w) = &self.writing else { return };
-        if let Some(Mark { shape: Shape::Balloon { text, .. }, .. }) = self.doc.marks.get_mut(w.mark) {
+        if let Some(Mark { shape: Shape::Balloon { text, .. }, text_clip, .. }) = self.doc.marks.get_mut(w.mark)
+            && text != new
+        {
+            // New lines must be visible while typing. Opening the text alone keeps the crop.
+            *text_clip = None;
             new.clone_into(text);
         }
     }

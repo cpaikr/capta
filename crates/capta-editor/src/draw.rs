@@ -223,6 +223,10 @@ impl Painter {
                 }
             }
             Shape::Balloon { area, text, line, .. } => {
+                let clip = mark.balloon_clip();
+                if let Some(clip) = clip {
+                    ctx.push_clip_rect(&rect(clip));
+                }
                 let ink = marks::balloon(ctx, style, rect(*area), mark.line(style), size, color);
                 let line = to_f32(line.unwrap_or(MAX_LINE));
                 let layout = self.fonts.lay_out(text, to_f32(mark.size), BALLOON_WEIGHT, Some(line));
@@ -230,6 +234,9 @@ impl Painter {
                 // White round the words, where the pen leaves out the box.
                 let halo = if style == Style::Pen { (size / 4.0).min(6.0) } else { 0.0 };
                 self.text(ctx, &layout, start, ink, halo);
+                if clip.is_some() {
+                    ctx.pop_clip();
+                }
             }
             Shape::Highlight { area } => {
                 ctx.set_blend_mode(BlendMode::new(Mix::Multiply, Compose::SrcOver));
@@ -468,7 +475,7 @@ fn tear(area: Rect, axis: Axis) -> [BezPath; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use capta_core::edit::{Bend, Editor, Item, Look, Looks, Pointer, RED, YELLOW};
+    use capta_core::edit::{Bend, Editor, Item, Look, Looks, Pointer, RED, Tool, YELLOW};
 
     const STYLES: [Style; 2] = [Style::Pen, Style::Solid];
 
@@ -514,6 +521,61 @@ mod tests {
         assert_eq!(p.flatten(&doc, doc.canvas), Some(image.clone()));
         let part = Rect::new(-10, 5, 60, 45);
         assert_eq!(p.flatten(&doc, part), image.crop(Point::new(-40, -30), part));
+    }
+
+    #[test]
+    fn pasting_after_a_crop_or_edge_cut_keeps_balloon_text_out_of_the_new_space() {
+        let mut painter = painter(&noise(400, 300));
+        let below = noise(400, 100);
+        painter.store(ImageId(1), &below).expect("small enough");
+        let at = |x, y| Pointer { at: Point::new(x, y), reach: 3, shift: true };
+        for (tool, axis, from, to, hidden) in [
+            (Tool::CutOut, Axis::Rows, at(200, 300), at(200, 200), at(100, 240)),
+            (Tool::CutOut, Axis::Columns, at(400, 150), at(160, 150), at(190, 135)),
+            (Tool::Crop, Axis::Rows, at(200, 300), at(200, 200), at(100, 240)),
+        ] {
+            let text = "LEFT         RIGHT\n2\n3\n4\n5\nEND";
+            let balloon = Shape::Balloon {
+                area: Rect::new(60, 110, 260, 270),
+                tip: (axis == Axis::Columns).then_some(Point::new(30, 120)),
+                text: text.into(),
+                line: None,
+            };
+            let looks = Looks::default();
+            let doc = document(vec![picture(0, Rect::new(0, 0, 400, 300))], vec![mark(balloon, looks.balloon)]);
+            let mut editor = Editor::new(doc, looks);
+            if axis == Axis::Columns {
+                editor.set_style(Style::Solid);
+            }
+            editor.set_tool(tool);
+            editor.set_axis(axis);
+            editor.press(from);
+            editor.release(to);
+            editor.apply_area();
+            let kept = editor.doc().canvas;
+            let cropped = painter.flatten(editor.doc(), kept);
+            assert_eq!(editor.hit(at(90, 130)), Some(Item::Mark(0)));
+            editor.paste(ImageId(1), 400, 100);
+            let doc = editor.doc();
+            let out = painter.flatten(doc, doc.canvas).expect("copy or save");
+            assert_eq!(out.crop(doc.canvas.top_left(), kept), cropped);
+            let pasted = doc.pictures[1].clip;
+            assert_eq!(out.crop(doc.canvas.top_left(), pasted).as_ref(), Some(&below));
+            for gap in doc.canvas.subtract(&kept).into_iter().flat_map(|r| r.subtract(&pasted)) {
+                let part = out.crop(doc.canvas.top_left(), gap).expect("gap");
+                assert!(part.pixels().iter().all(|p| *p == 0xFFFF_FFFF), "{tool:?} {axis:?}");
+            }
+            assert_eq!(editor.hit(hidden), None);
+            assert_eq!(editor.balloon_at(hidden.at), None);
+            editor.undo();
+            assert_eq!(editor.doc().canvas, kept);
+            editor.redo();
+            editor.start_writing(0);
+            editor.write(text);
+            assert_eq!(painter.flatten(editor.doc(), editor.doc().canvas), Some(out));
+            editor.write("new words");
+            assert_eq!(editor.doc().marks[0].balloon_clip(), None);
+        }
     }
 
     #[test]

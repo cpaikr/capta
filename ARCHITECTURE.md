@@ -229,6 +229,11 @@ marks takes the style that is set. The canvas follows the new style, unless a cr
 or cut-out left it with more or less than its content, such as half a mark
 (`cropped`). Changing the style there and back leads to the same document.
 
+When a paste expands a cropped canvas, `Document::add_picture` records the old
+canvas relative to each balloon it cuts through. The painter and hit tests use
+that clip. Text keeps its size when a picture scales, so the clip moves with the
+balloon without scaling. Paste still uses the full mark extent for spacing.
+
 Everything that moves pictures ends with `keep_hidden`, which compares with the
 document before and adds black where something hidden would show. A new operation
 that moves pictures must do the same.

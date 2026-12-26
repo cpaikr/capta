@@ -114,11 +114,11 @@ first. See milestone 8.
   2026-12-25). They move, scale and go together, with their seam. Trimming takes
   the parts that end at that side. A cut that goes through two pictures leaves a
   seam on each.
-- **A new image is placed clear of what a crop cut off a mark.** The rest of the
-  mark shows again where the canvas grows, and the image can be moved under it. The
-  owner wanted the rest hidden, if that took no more than about 25 lines
-  (2026-12-25). It takes about 40, because the hidden part has to follow every
-  move, scaling and cut-out of its mark.
+- **Pasting an image keeps cropped balloon text hidden** (owner, 2026-12-26).
+  Words outside the canvas after a crop or an edge cut stay out of the gap, the
+  copy and the saved image. The full text stays editable in the library. Changing
+  the text shows it in full again. Paste still leaves room for whole marks, so
+  the rest of a cropped arrow, box or sticker can show in the gap.
 - **Edits are saved by themselves,** also while typing. What the library refuses
   is kept and tried again every two seconds, and closing the window with
   something unsaved warns once.
