@@ -1,0 +1,872 @@
+<!doctype html>
+<html lang="en" id="top">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="A Windows screenshot, from a slow target lookup through a two-process Rust editor to a flattened image. Interactive diagrams use the same synthetic pixels.">
+<meta name="capta-architecture-lesson" content="1b9f1adf1c31bd6f3f370f5218386cb82badbbf6">
+<title>Capta | What happens to a blacked-out screenshot?</title>
+<style>
+:root{--ink:#1d2427;--muted:#505d60;--paper:#fffefa;--edge:#d3d8d4;--pale:#eef1eb;--accent:#a0390e;--orange:#ff9e4b;--night:#1b2529;--green:#12645f;--rule:#85908b;--round:8px;font-family:system-ui,sans-serif;color:var(--ink);background:var(--paper);font-variant-numeric:tabular-nums;scroll-padding-top:1.5rem}
+*{box-sizing:border-box}
+html,body,h1,h2,h3,p,ul,ol,dl,dd,figure,blockquote{margin:0}
+body{font-size:1.08rem;line-height:1.68;text-rendering:optimizeLegibility}
+body,code,kbd,samp,input,button,output,svg,text,table,select,option,textarea{font-family:inherit}
+button,input,output,select{font-size:inherit;line-height:inherit;color:inherit;font-variant-numeric:inherit}
+button,select,input[type=range]{cursor:pointer}
+button,select{background:#fffefa;border:1px solid var(--rule);border-radius:5px;padding:.43rem .85rem;font-weight:620;min-height:44px}
+button:enabled:hover,select:hover{border-color:var(--accent);background:#fff2e2}
+button:disabled{color:#727a78;cursor:default;background:#f2f4f1;border-color:var(--edge)}
+a{color:var(--green);text-underline-offset:.21em;text-decoration-thickness:1px}
+a:hover{color:var(--accent)}
+:focus-visible{outline:3px solid #be4708;outline-offset:4px}
+summary{cursor:pointer;padding:.8rem 0;font-weight:650;line-height:1.4}
+summary:hover{color:var(--accent)}
+summary::marker{color:var(--accent)}
+strong,b{font-weight:690}
+code,kbd,samp{font-size:.95em;font-weight:620;letter-spacing:-.01em;overflow-wrap:anywhere}
+code{color:#194e4f}
+kbd{white-space:nowrap;border:1px solid var(--edge);border-bottom-width:2px;border-radius:.27em;line-height:1.5;background:#fff;padding:.04em .38em;font-size:.87em}
+svg{display:block;width:100%;max-width:100%;height:auto}
+svg text{font-weight:650;letter-spacing:.01em}
+[hidden],.js-only{display:none!important}
+.enhanced .js-only{display:flex!important}
+.skip{position:absolute;top:-6rem;left:1rem;background:white;padding:.75rem;z-index:50}
+.skip:focus{top:1rem}
+.wrap{width:min(1150px,91vw);margin-inline:auto}
+.mast,.brand,.scope,.reading-foot{display:flex;align-items:center;gap:.9rem}
+.mast{border-bottom:1px solid var(--ink);justify-content:space-between;min-height:4.7rem;gap:1rem}
+.brand{gap:.65rem;letter-spacing:-.055em;font-size:1.6rem;font-weight:735;line-height:1}
+.brand svg{width:2rem}
+.label,.eyebrow,.fig-number,.rail h2,.chapter-no,.stamp{font-size:.74rem;line-height:1.45;font-weight:740;letter-spacing:.105em;text-transform:uppercase}
+.mast .label{font-size:.71rem;color:var(--muted)}
+.intro{display:grid;grid-template-columns:minmax(0,1.19fr) minmax(0,1fr);gap:clamp(2rem,5vw,5.8rem);align-items:center;padding:clamp(2.15rem,5vw,4rem) 0 2.65rem}
+.eyebrow,.chapter-no,.fig-number{color:var(--accent)}
+h1,h2,h3{line-height:1.12;font-weight:700;letter-spacing:-.038em;text-wrap:balance}
+h1{font-size:clamp(2.75rem,4.5vw,3.7rem);letter-spacing:-.052em;line-height:1.05;margin:.8rem 0 1.25rem}
+.lede{font-size:clamp(1.12rem,1.5vw,1.28rem);line-height:1.54;max-width:45ch;color:#384449}
+.snapshot{font-size:.88rem;line-height:1.65;display:grid;gap:.45rem;margin-top:1.5rem;color:var(--muted)}
+.snapshot a{font-size:.91rem;font-weight:590;overflow-wrap:anywhere}
+.scope{gap:.9rem;flex-wrap:wrap}
+.scope time{color:var(--ink);font-weight:680}
+.cover{background:var(--night);color:white;border-radius:var(--round);overflow:hidden}
+.cover svg{aspect-ratio:460/330}
+.cover figcaption{padding:.9rem 1.4rem 1.1rem;color:#ecf0ee;border-top:1px solid #445255;font-size:.93rem}
+.layout{display:grid;grid-template-columns:minmax(165px,1fr) minmax(0,810px);gap:clamp(2.25rem,6vw,5rem);max-width:1080px;margin:0 auto;border-top:1px solid var(--ink)}
+.rail{padding-top:2.85rem;align-self:start;position:sticky;top:0;max-height:100vh;overflow:auto;padding-bottom:1rem}
+.rail h2{margin:0 0 .86rem;color:var(--muted)}
+.rail ol{padding:0;list-style:none;counter-reset:chapter}
+.rail li{counter-increment:chapter}
+.rail a{color:var(--muted);text-decoration:none;display:grid;grid-template-columns:1.95rem auto;align-items:baseline;line-height:1.4;font-size:.94rem;font-weight:560;padding:.62rem .3rem .62rem .22rem;border-bottom:1px solid var(--edge)}
+.rail a::before{content:counter(chapter,decimal-leading-zero);font-size:.75rem;color:#5c6c68}
+.rail a[aria-current],.rail a[aria-current]::before,.rail a:hover{color:var(--accent)}
+.rail a[aria-current]{font-weight:740;border-color:var(--accent)}
+.rail a:focus-visible{outline-offset:-2px}
+.rail .return{display:inline-block;border:none;padding-top:1.35rem;font-size:.84rem;text-decoration:underline}
+.rail .return::before{content:""}
+article,section,.intro>*,.timing>*,.split>*,.storage>*{min-width:0}
+section{padding:3.5rem 0 4rem;scroll-margin-top:1rem}
+section:first-child{padding-top:2.75rem}
+section+section{border-top:1px solid var(--rule)}
+article p,article ul:not(.refs),article ol:not(.refs),article h2,article h3{max-width:69ch}
+article p,article li{overflow-wrap:anywhere;text-wrap:pretty}
+article p+p,article li+li,article details+p,article details+h3{margin-top:1rem}
+article h2{font-size:clamp(1.98rem,3.1vw,2.63rem);letter-spacing:-.044em;margin:.5rem 0 1.25rem}
+article h3{font-size:1.38rem;line-height:1.25;letter-spacing:-.022em;margin:2.25rem 0 .7rem}
+article ul,article ol{padding:0 0 0 1.3rem;margin:.9rem 0}
+article li::marker{color:var(--accent);font-weight:700}
+article .lead{font-size:1.17rem;line-height:1.62}
+article figure{margin:1.65rem 0 1.8rem}
+article figure h3{margin:.45rem 0 .9rem;font-size:1.24rem}
+figcaption,.fine{font-size:.91rem;line-height:1.56;color:var(--muted);text-wrap:pretty}
+article figcaption{margin-top:.75rem;max-width:86ch}
+.paper,.slate,.under,.sheet{padding:clamp(1rem,3vw,1.6rem);border-radius:var(--round);overflow-wrap:anywhere}
+.paper{background:#f1f3ef;border:1px solid #d6dcd6}
+.sheet{border:1px solid #c7cfcb;background:#fff}
+.slate{background:var(--night);color:#f9faf7}
+.slate .fig-number{color:#ffb876}
+.slate code{color:#bce8df}
+figcaption strong{font-weight:660;color:var(--ink)}
+.under{background:#f7eee2;border:1px solid #eed7c4;border-left:4px solid #bf561a}
+.note,.question{font-size:1rem;line-height:1.56;margin:1.5rem 0}
+.question{background:#fff6e7;border-top:2px solid var(--accent);padding:.95rem 1.25rem .3rem}
+.question summary{font-weight:610;color:var(--accent);padding:.7rem 0}
+.question p:last-child{padding-bottom:.85rem}
+.sources{font-size:.91rem;line-height:1.6;color:var(--muted);margin-top:1.7rem;border-top:1px solid var(--edge);border-bottom:1px solid var(--edge);padding:0 .3rem}
+.sources summary{color:var(--green)}
+.sources .refs{margin:.2rem 0 1rem;list-style:none;padding:0 0 0 1rem}
+.refs li+li{margin-top:.58rem}
+.refs a{font-weight:640}
+.system{display:grid;grid-template-columns:minmax(0,1fr) minmax(6.6rem,.47fr) minmax(0,1fr);align-items:stretch;row-gap:.62rem;margin:1rem 0 0}
+.process{background:#fffefa;color:var(--ink);border-radius:5px;padding:1rem 1.05rem}
+.process h3{font-size:1.1rem;margin:0 0 .64rem;line-height:1.38}
+.process p{font-size:.94rem;line-height:1.5;margin:.45rem 0}
+.process p+p{border-top:1px solid var(--edge);padding-top:.6rem;margin-top:.75rem}
+.process code{color:#15534f}
+.process .entry{color:var(--muted);font-size:.85rem}
+.transfer{display:flex;align-items:center;justify-content:center;flex-direction:column;gap:.55rem;align-self:center;color:#ffcb94;font-size:.87rem;text-align:center;line-height:1.36;font-weight:680;overflow-wrap:normal;padding:.35rem}
+.transfer i{width:75%;display:block;position:relative;height:2px;background:currentColor}
+.transfer i::after{content:"";position:absolute;right:0;top:-4px;border:solid currentColor;border-width:2px 2px 0 0;width:8px;height:8px;transform:rotate(45deg)}
+.bus{position:relative;display:flex;gap:.7rem;align-items:center;justify-content:center;color:#c6ddd5;font-size:.85rem;text-align:center;line-height:1.4}
+.bus span{position:relative;height:2rem;width:2px;flex:none;background:currentColor}
+.bus span::after{content:"";position:absolute;bottom:0;left:-4px;width:8px;height:8px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg)}
+.bus .both::before{content:"";position:absolute;top:0;left:-4px;width:8px;height:8px;border:solid currentColor;border-width:2px 0 0 2px;transform:rotate(45deg)}
+.bus.out{grid-column:3}
+.library{grid-column:1/-1;border:1px solid #829891;padding:.9rem 1rem;display:flex;justify-content:center;align-items:baseline;gap:.5rem 1rem;flex-wrap:wrap;border-radius:5px;font-size:.96rem}
+.library em{font-size:.92rem;font-style:normal;color:#dce7e3}
+dl.facts{margin:1.25rem 0 0}
+.facts div{display:grid;grid-template-columns:1fr 3.4fr;gap:1rem;padding:.88rem 0;border-top:1px solid var(--edge);line-height:1.54;font-size:1rem}
+dt{font-weight:680}
+dd{color:#39464b}
+.frame-top{display:flex;justify-content:space-between;gap:.7rem;align-items:baseline;flex-wrap:wrap}
+.frame-top h3{margin:0;font-size:1.09rem;max-width:none}
+.frame-top .fig-number{white-space:normal}
+.timing{display:grid;align-items:center;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:1.2rem;margin:1.1rem 0 .8rem}
+.dark-grid{background-color:#202f33;background-image:radial-gradient(#496063 1px,transparent 1.2px);background-size:15px 15px;border-radius:5px}
+.dynamic{display:grid;gap:.23rem;align-content:start}
+.stamp{color:var(--accent)}
+.dynamic strong{line-height:1.3;font-size:1.17rem}
+.dynamic p{font-size:.93rem;line-height:1.52;color:#3c494a}
+.dynamic .answer{font-size:1rem;color:var(--green);font-weight:700}
+.controls{display:flex;gap:.65rem;align-items:center;flex-wrap:wrap;padding:.9rem 0 0;border-top:1px solid var(--edge);font-size:.93rem}
+.controls+.controls{margin-top:.75rem}
+.controls label,.controls span{font-weight:640}
+.controls button{line-height:1.35}
+.controls output{font-weight:640}
+.controls .space{margin-left:auto}
+.controls input[type=range]{min-height:44px;flex:1;min-width:4.5rem;margin:0;accent-color:var(--green)}
+
+.details-inline{margin-top:.9rem;font-size:.94rem;line-height:1.55}
+.details-inline summary{padding:.45rem 0}
+table{width:100%;border-collapse:collapse;text-align:left;font-size:.95rem;line-height:1.5;margin-top:.9rem}
+table th,table td{vertical-align:top;border-top:1px solid var(--edge);padding:.7rem .7rem .7rem 0;overflow-wrap:anywhere}
+thead th{color:var(--muted);font-size:.83rem;border-top:none}
+th{font-weight:670}
+tr> :last-child{padding-right:0}
+tr> :first-child{width:22%}
+.timeline tr> :first-child{width:16%}
+.timeline tr> :nth-child(2){width:40%}
+.timeline tr> :last-child{width:44%}
+.timeline td,.timeline th{padding:.48rem .68rem .48rem 0}
+.timeline th[scope=row]{color:#273c40}
+.step-list{display:grid;grid-template-columns:repeat(4,1fr);gap:.65rem;margin-top:1rem}
+.step-list div{padding:1rem .88rem;border-top:3px solid #526360;background:#f1f3ef;line-height:1.48;font-size:.93rem}
+.step-list b,.step-list small{display:block}
+.step-list small{font-size:.8rem;font-weight:680;color:var(--accent);margin-bottom:.3rem}
+.step-list div:last-child{border-color:var(--accent)}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:1.15rem;align-items:start}
+.split>div{min-width:0}
+.split h3{margin:.8rem 0 .37rem}
+.split p{font-size:.97rem;line-height:1.58}
+
+.coord-block{margin:.3rem 0 0;font-size:1rem;line-height:1.45}
+.coord-block>div{display:grid;grid-template-columns:1.05fr 1.5fr .8fr;gap:.85rem;border-top:1px solid var(--edge);padding:.8rem 0}
+.coord-block strong{color:var(--green)}
+.coord-block .label{font-size:.73rem;letter-spacing:.05em;color:var(--muted);border:0;padding:.55rem 0}
+
+.coord-block span{display:block}
+.storage{display:grid;grid-template-columns:1fr 1fr;gap:1.1rem;margin-top:1rem}
+.storage>div+div{border-left:1px solid var(--edge);padding-left:1.1rem}
+.storage h3{font-size:1.02rem;line-height:1.3;margin:0 0 .7rem}
+.storage p{font-size:.92rem}
+.tree{border-left:1.5px solid var(--rule);padding-left:1rem;margin:.7rem 0}
+.tree p{position:relative;line-height:1.48}
+.tree p+p{margin-top:.9rem}
+.tree p::before{content:"";position:absolute;left:-1rem;top:.7em;width:.7rem;border-top:1px solid var(--rule)}
+.rowdata{display:grid;grid-template-columns:auto 1fr;gap:.37rem .85rem;font-size:.94rem;line-height:1.48;padding:.72rem .7rem;background:white;border-radius:5px}
+.rowdata dd{text-align:right}
+.coverage{display:grid;grid-template-columns:1.2fr 1fr;gap:1.1rem;margin-top:1.2rem}
+.coverage .outcome{display:grid;gap:.24rem;align-content:center;border-left:1px solid var(--edge);padding-left:1.15rem}
+.outcome p{line-height:1.48;font-size:.95rem;margin-top:.2rem}
+#destinations label{display:flex;gap:.65rem;align-items:center;cursor:pointer;min-height:44px;padding:.3rem 0;font-size:.99rem;font-weight:560}
+#destinations input{flex:none;margin:0;accent-color:var(--green);width:1.25rem;height:1.25rem}
+
+#move{margin-top:1.1rem}
+.readings{display:grid;grid-template-columns:1fr 1fr;gap:.8rem;font-size:.93rem;line-height:1.5;margin-top:.7rem;border-top:1px solid var(--edge);padding-top:.85rem}
+.readings strong,.readings code{display:block}
+.readings code{font-size:.97rem}
+#drag-status{font-size:.95rem;line-height:1.55;margin-top:.8rem}
+.visual{margin:1rem 0}
+.flat{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1.25rem;margin-top:.75rem}
+.flat h3{font-size:1.07rem}
+.flat p{font-size:.92rem}
+.tile{background:#fff;border:1px solid #b7c2bd;display:grid;grid-template-columns:1fr 1fr 1fr;grid-template-rows:1fr 1fr;gap:2px;margin:.7rem 0;padding:.35rem;aspect-ratio:2.55/1;border-radius:5px}
+.tile i{background:#e2e9e5;border:1px solid #8d9e99}
+.tile i.dirty{border:2px solid #9e4119;background:repeating-linear-gradient(130deg,#ffe6c9,#ffe6c9 6px,#d4966d 6px,#d4966d 7px)}
+.chunk{grid-template-columns:1fr;grid-template-rows:1fr}
+.chunk i{background:repeating-linear-gradient(0deg,#e7edea,#e7edea 6px,#b5c6c0 6px,#b5c6c0 7px)}
+.think{font-size:1.08rem;font-weight:650}
+.reading-foot{margin-top:.1rem;justify-content:space-between;border-top:1px solid var(--ink);padding:1.5rem 0 2.7rem;font-size:.91rem;color:var(--muted)}
+.reading-foot a{flex:none}
+@media(max-width:1020px){.layout{display:block;max-width:800px}.rail{position:static;padding:1.5rem 0;border-bottom:1px solid var(--rule);max-height:none}.rail ol{display:grid;grid-template-columns:repeat(3,1fr);gap:.2rem 1rem}.rail .return{display:none}.rail a{border:0}.rail h2{margin-bottom:.3rem}.intro{gap:1.65rem}.intro h1{font-size:clamp(2.3rem,4.9vw,3rem)}.snapshot a{font-size:.82rem}}
+@media(max-width:780px){.wrap{width:min(90vw,665px)}.intro{grid-template-columns:1fr;padding:2rem 0;gap:1.4rem}.intro h1{font-size:clamp(2.2rem,7.8vw,3.25rem)}.cover{width:min(100%,510px);justify-self:center}.rail ol{grid-template-columns:1fr 1fr}.mast{min-height:4rem}.snapshot{margin-top:1rem}.rail a{padding:.45rem 0}.step-list{grid-template-columns:1fr 1fr}.timing{grid-template-columns:1fr}.timing>svg{max-width:460px;justify-self:center}.dynamic{gap:.3rem}.frame-top{gap:.4rem}.layout section{padding:2.5rem 0 2.8rem}.system{grid-template-columns:1fr minmax(5.3rem,.42fr) 1fr}.process{padding:.75rem}.process p{font-size:.9rem}.transfer{font-size:.82rem}}
+@media(max-width:650px){body{font-size:1.02rem}.mast .label{font-size:.64rem;letter-spacing:.09em;text-align:right}.brand{font-size:1.42rem}.brand svg{width:1.75rem}.intro{gap:1.25rem}.intro h1{letter-spacing:-.046em}.lede{font-size:1.1rem}.snapshot{font-size:.83rem}.paper,.slate,.sheet,.under{padding:1rem}.cover figcaption{font-size:.86rem;padding:.8rem 1rem 1rem}.rail a{font-size:.9rem;grid-template-columns:1.65rem auto}.rail ol{gap:.28rem .65rem}article h2{font-size:1.95rem}article .lead{font-size:1.11rem}.system{display:flex;flex-direction:column;gap:.65rem}.transfer{flex-direction:row;padding:.2rem;align-self:center;gap:1rem}.transfer i{width:20px;height:2rem;background:linear-gradient(currentColor,currentColor) center/2px 100% no-repeat}.transfer i::after{top:auto;bottom:1px;right:5px;transform:rotate(135deg)}.process{padding:1rem}.bus{justify-content:flex-start;text-align:left}.bus span{display:none}.bus::before{content:"";display:block;width:.65rem;height:.65rem;flex:none;background:#c6ddd5;border-radius:50%}.library{justify-content:flex-start;gap:.3rem}.facts div{display:block}.facts dt{margin-bottom:.3rem}.split,.storage,.coverage{grid-template-columns:1fr}.storage>div+div,.coverage .outcome{border-left:0;border-top:1px solid var(--edge);padding:1rem 0 0}.timeline tr> :first-child,table tr> :first-child{width:auto}.timeline th[scope=row]{white-space:normal}.timeline tr> :nth-child(2),.timeline tr> :last-child{width:auto}table,thead,tbody,tr,td,th{display:block}table thead{display:none}table tr{padding:.7rem 0;border-top:1px solid var(--edge)}table td,table th,.timeline td,.timeline th{border:0;padding:.12rem 0}table td[data-label]::before{content:attr(data-label) " ";font-weight:680;color:var(--green)}.coord-block>div{grid-template-columns:1fr 1fr;gap:.25rem .65rem}.coord-block b{grid-column:1/-1}.coord-block .label{display:none}.coord-block>div :last-child{text-align:right}.coord-block>div span:nth-child(2)::before{content:"Subtract ";font-size:.88rem}.coord-block>div strong::before{content:"Result ";font-size:.88rem}.controls .space{margin-left:0}.controls{gap:.5rem}.controls button{padding:.4rem .7rem}.readings{font-size:.88rem}.readings code{font-size:.86rem}.sources .refs{padding-left:.45rem}.reading-foot{align-items:start}.question{padding:1rem .95rem .3rem}}
+@media(max-width:400px){.wrap{width:90vw}.intro h1{font-size:2.08rem}.rail ol{column-gap:.6rem}.rail a{font-size:.84rem}.rail h2{font-size:.7rem}.scope{gap:.45rem}.step-list{grid-template-columns:1fr}.step-list div{padding:.75rem}.controls input[type=range]{min-width:4rem}.controls button{font-size:.85rem;min-height:42px}.controls .short{padding-inline:.5rem}.paper,.slate,.sheet,.under{padding:.85rem}.brand{font-size:1.32rem}.mast .label{font-size:.62rem}.readings{grid-template-columns:1fr}.readings code{font-size:.92rem}.stamp{font-size:.7rem}}
+.rowdata+.fine{margin-top:.65rem}
+#offset-text{min-width:3.6rem;text-align:right}
+@media(max-width:650px){
+  .enhanced .drag-controls.js-only{display:grid!important;grid-template-columns:1fr 1fr;gap:.5rem .9rem}
+  .drag-controls label{grid-area:1/1}
+  .drag-controls output{grid-area:1/2}
+  .drag-controls input{grid-area:2/1/3/3;width:100%}
+  .drag-controls button{min-height:44px}
+  .coord-block>div span:nth-child(2)::before,.coord-block>div strong::before{display:block;font-size:.78rem;font-weight:580;color:var(--muted)}
+  .coord-block>div span:nth-child(2)::before{content:"Origin"}
+  .coord-block>div strong::before{content:"Pointer here"}
+  .coord-block>div{grid-template-columns:1fr 1fr;line-height:1.58;font-size:.95rem}
+  .location-map text{font-size:24px}
+  #move text{font-size:22px}
+  .timing svg text{font-size:16px}
+}
+@media(max-width:420px){
+  .cover text{font-size:16px}
+  .location-map text{font-size:25px}
+  #move text{font-size:24px}
+}
+@media(prefers-reduced-motion:no-preference){.rail a{transition:color .15s}}
+@media print{body{font-size:10.5pt;background:#fff}.wrap{width:100%}.intro{grid-template-columns:1.25fr 1fr}.intro h1{font-size:26pt}.rail,.skip,.js-only,.enhanced .js-only,.return,.reading-foot a{display:none!important}.layout{display:block}.layout section{padding:1.35rem 0}.paper,.slate,.under,.sheet,.cover,.question{print-color-adjust:exact;-webkit-print-color-adjust:exact}h1,h2,h3,.chapter-no,summary{break-after:avoid}figure,table,.question,.facts div,.step-list{break-inside:avoid}a{color:inherit}.sources{font-size:9pt}.sources li{break-inside:avoid}}
+</style>
+</head>
+<body>
+<a class="skip" href="#map">Skip to the lesson</a>
+<div class="wrap">
+<header>
+  <div class="mast">
+    <div class="brand"><svg aria-hidden="true" viewBox="0 0 32 32" fill="none"><g stroke="#202a2d" stroke-width="3"><path d="M3 12V3h9m8 0h9v9m0 8v9h-9m-8 0H3v-9"/></g><circle cx="16" cy="16" r="6" fill="#d75c17"/></svg>Capta</div>
+    <span class="label">Architecture guide &nbsp; / &nbsp; Windows</span>
+  </div>
+  <div class="intro">
+    <div>
+      <div class="eyebrow">One screenshot, two copies</div>
+      <h1>Why can Capta still edit a redacted screenshot?</h1>
+      <p class="lede">Paste the image into a report and the black pixels are part of the picture. Reopen it in Capta and you can move the mark. The difference is a number that travels with the image.</p>
+      <div class="snapshot">
+        <div class="scope"><time datetime="2026-12-26">26 December 2026</time> <span>Capture, editing and storage</span></div>
+        <a href="https://github.com/cpaikr/capta/commit/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6" aria-label="Open the pinned Capta commit 1b9f1adf1c31bd6f3f370f5218386cb82badbbf6">1b9f1adf1c31bd6f3f370f5218386cb82badbbf6</a>
+        <span>This snapshot covers the Rust implementation at that commit. Later changes are outside the lesson.</span>
+      </div>
+    </div>
+    <figure class="cover">
+      <svg viewBox="0 0 460 330" role="img" aria-labelledby="cover-title cover-detail">
+        <title id="cover-title">An editable picture behind a flattened copy</title>
+        <desc id="cover-detail">The back sheet is the local original with a sample R17 label. The front sheet is the image other applications paste. It has black pixels in place of that label. A separate ID points to the original.</desc>
+        <defs>
+          <pattern id="grid" x="0" y="0" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r=".88" fill="#526167"/></pattern>
+          <g id="sheet-face">
+            <rect width="236" height="158" rx="6" fill="#fffefa"/>
+            <path d="M0 28V6Q0 0 6 0H230Q236 0 236 6V28Z" fill="#cad6d2"/>
+            <circle cx="14" cy="14" r="3" fill="#5a706e"/><path d="M25 14h49M199 14h9m8 0h9" stroke="#748d87" stroke-width="3" stroke-linecap="round"/>
+            <rect x="16" y="41" width="60" height="26" fill="#c6e3dc" rx="4"/>
+            <path d="M93 47h62m-62 13h122" fill="none" stroke="#b8c9c5" stroke-width="5" stroke-linecap="round"/>
+            <path d="M16 82h205M16 108h205M16 134h205" stroke="#d4ddda"/>
+            <path d="M16 131l40-14 24-14 32 17 26-12 22 4 29-23 31-8" stroke="#17645e" fill="none" stroke-linejoin="round" stroke-width="3"/>
+            <circle cx="189" cy="89" r="4" fill="#17645e"/>
+          </g>
+        </defs>
+        <rect width="460" height="330" fill="url(#grid)"/>
+        <g transform="translate(36 50)"><use href="#sheet-face"/><text x="46" y="60" text-anchor="middle" font-size="17" fill="#164e4b">R17</text></g>
+        <g font-size="16" fill="#f1f5ef"><text x="36" y="35">Library original</text><text x="174" y="313">Image pasted into a report</text></g>
+        <path d="M96 105H125V178H174" stroke="#ffab61" stroke-width="2" fill="none" stroke-dasharray="4 4"/>
+        <g transform="translate(174 130)"><rect x="-5" y="-5" width="246" height="168" rx="10" fill="#1b2529"/><use href="#sheet-face"/><rect x="21" y="44" width="50" height="20" fill="#000"/></g>
+        <path d="M317 82H272m8-6-8 6 8 6" stroke="#ffab61" stroke-width="2" fill="none"/>
+        <rect x="317" y="65" width="104" height="34" rx="4" fill="#ffb26c"/>
+        <text x="369" y="87" fill="#2a1e11" font-size="15" text-anchor="middle">Capture ID</text>
+        <g stroke="#ffa14f" stroke-width="2.5" fill="none"><path d="M190 177v-10h10m40 0h10v10m0 14v10h-10m-40 0h-10v-10"/></g>
+        <text x="35" y="255" fill="#e2eae6" font-size="15">Opaque</text><text x="35" y="274" fill="#e2eae6" font-size="15">pixels</text>
+        <path d="M103 251h32l48-55" stroke="#c3d7d1" fill="none" stroke-width="1.5"/>
+      </svg>
+      <figcaption>Capta can look up the original on this computer. A plain bitmap carries only the finished pixels.</figcaption>
+    </figure>
+  </div>
+</header>
+<main class="layout">
+<nav class="rail" aria-label="Chapters">
+  <h2>Follow a capture</h2>
+  <ol>
+    <li><a href="#map">Two processes</a></li>
+    <li><a href="#target">The slow lookup</a></li>
+    <li><a href="#pixels">Pixel coordinates</a></li>
+    <li><a href="#library">The first copy</a></li>
+    <li><a href="#edit">Moving a picture</a></li>
+    <li><a href="#export">Copy and reopen</a></li>
+  </ol>
+  <a class="return" href="#top">Back to the start</a>
+</nav>
+<article>
+<section id="map" aria-labelledby="map-title">
+  <div class="chapter-no">01 &nbsp; / &nbsp; The system</div>
+  <h2 id="map-title">Why are there two copies of the same program?</h2>
+  <p class="lead">Imagine a window on the monitor to your left. A button reads <strong>R17</strong>. You want to capture the whole window, add a second picture and hide a label before sharing. Start with <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F12</kbd>.</p>
+  <p>The tray process handles that shortcut even if you have never opened the editor. Both processes run <code>capta.exe</code>. When the first argument is <code>--edit</code>, <code>main</code> starts the editor.</p>
+  <figure aria-labelledby="fig1">
+    <div class="slate">
+      <div class="fig-number" id="fig1">01 &nbsp; / &nbsp; What crosses the process boundary</div>
+      <div class="system">
+        <div class="process">
+          <h3>Tray process</h3>
+          <p class="entry">Hotkey or tray menu</p>
+          <p><b>Windows</b> sends input and screen pixels. The overlay draws the choice.</p>
+          <p><code>Session</code> chooses a rectangle. <code>App</code> copies its image to the clipboard.</p>
+          <p><code>Saver</code> writes the capture and returns an ID for the preview.</p>
+        </div>
+        <div class="transfer">Open by ID<i aria-hidden="true"></i><span>Argument<br>or message</span></div>
+        <div class="process">
+          <h3>Editor process</h3>
+          <p class="entry">Preview click or editor request</p>
+          <p><code>Window</code> loads the document and its pictures by ID.</p>
+          <p><code>Editor</code> changes the document. <code>Painter</code> turns it into pixels.</p>
+          <p><code>Host</code> serves clipboard and dialog requests. Save writes PNG or JPEG.</p>
+        </div>
+        <div class="bus"><span aria-hidden="true"></span>Tray writes originals<br>and a capture row</div>
+        <div class="bus out"><span class="both" aria-hidden="true"></span>Editor reads pictures<br>and saves edits</div>
+        <div class="library"><b>Local library</b> <em>PNG files for pixels &nbsp; / &nbsp; SQLite for records and edits</em></div>
+      </div>
+    </div>
+    <figcaption><strong>Follow the ID.</strong> Clicking the preview asks the editor to open a saved capture. The original bitmap stays on disk, so the tray can release its memory and handle the next hotkey.</figcaption>
+  </figure>
+  <p>When an editor is already open, its hidden inbox accepts a <code>WM_APP_OPEN</code> message. Otherwise the tray starts the executable with an argument such as <code>--edit 1766000000000</code>. A named mutex limits the running editor to one instance. If the editor crashes, the tray can still capture. Starting a new editor costs a process launch and a library read.</p>
+  <h3>Three crates divide the work differently</h3>
+  <p>A process tells you what runs together. A Rust crate tells you which code can depend on which other code. For instance, the tray uses the editor crate’s storage code without starting its graphical interface.</p>
+  <dl class="facts">
+    <div><dt><code>capta</code></dt><dd>The Windows host registers hotkeys, calls Win32 through the <code>windows</code> crate, reads the desktop and owns the native clipboard. It supplies the editor’s <code>Host</code> implementation.</dd></div>
+    <div><dt><code>capta-core</code></dt><dd>Both processes use these rules. They take ordinary Rust values, including coordinates, events and elapsed time. You can replay a capture or an edit in a test without a window.</dd></div>
+    <div><dt><code>capta-editor</code></dt><dd>The editor uses egui through eframe. On Windows, wgpu displays the result with Direct3D 12. The crate also draws pixels on the CPU and bundles SQLite through <code>rusqlite</code>.</dd></div>
+  </dl>
+  <p class="fine">The recent-capture strip works at this revision. The plan reserves the full library grid, trash, scrolling capture and a complete macOS app for later milestones. The prototype in <code>reference/</code> is outside the Rust workspace.</p>
+  <details class="sources"><summary>Source notes · Startup, process isolation and dependencies</summary>
+    <ul class="refs">
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/main.rs#L30-L67">main.rs</a> picks a role. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/app.rs#L201-L258">The hotkeys and message loop</a> lead to capture, repeat and edit.</li>
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/editor.rs#L32-L130">The editor launcher</a> checks the inbox and claims the editor mutex. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/host.rs#L43-L103">Host and Open</a> separate operating-system requests from the numeric handoff protocol.</li>
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/Cargo.toml#L1-L21">Workspace membership</a>, <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/Cargo.toml#L9-L33">Windows bindings</a>, <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/Cargo.toml#L9-L14">core dependencies</a> and <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/Cargo.toml#L9-L34">editor dependencies</a> define the build. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/window.rs#L43-L75">The native window</a> starts eframe.</li>
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/saver.rs#L48-L65">The tray’s storage thread</a> calls library code from the editor crate. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/PLAN.md#L335-L340">The milestone list</a> distinguishes planned capabilities.</li>
+    </ul>
+  </details>
+</section>
+
+<section id="target" aria-labelledby="target-title">
+  <div class="chapter-no">02 &nbsp; / &nbsp; Selection</div>
+  <h2 id="target-title">Which rectangle wins when the app is slow?</h2>
+  <p class="lead">The first outline you see may surround the whole window. A moment later it shrinks to the button beneath the pointer. Two different parts of Windows answered the same question.</p>
+  <p>Capta’s full-screen overlay lets Windows see through to the app below. That makes element detection possible, but a click could also activate the button you meant to capture. A low-level input hook intercepts that click. It posts short messages to the tray’s UI thread and leaves painting and lookup to other code.</p>
+  <p>The UI thread owns a <code>Session</code>. It calls <code>handle(elapsed, event)</code> and acts on the returned <code>Step</code>. A <code>Carry</code> can ask for a redraw, a lookup or a pointer move. An <code>End</code> tells the host to leave capture mode. The session needs no clock of its own.</p>
+  <h3>Watch the same point at two different speeds</h3>
+  <p>Our pointer settles at <strong>(−850, 120)</strong>. A detection thread asks Windows UI Automation for the element there. The UI thread can make a quicker, coarser lookup through the window manager while it waits. We’ll turn the wheel twice as the more precise answer arrives.</p>
+  <figure aria-labelledby="fig2">
+    <div class="paper">
+      <div class="frame-top"><div id="fig2" class="fig-number">02 &nbsp; / &nbsp; Replay the lookup</div><span class="fine">Synthetic clock, in milliseconds</span></div>
+      <div class="timing">
+        <svg viewBox="0 -5 400 274" class="dark-grid" role="img" aria-labelledby="mon-title mon-desc">
+          <title id="mon-title">The monitor to the left of the main screen</title>
+          <desc id="mon-desc">The window manager selects the 800 by 600 window around a button and its containing pane.</desc>
+          <defs>
+            <g id="demo-window">
+              <rect width="800" height="600" fill="#fffefa"/>
+              <path d="M0 0h800v36H0z" fill="#bccdca"/>
+              <path d="M26 18h106m562 0h21m20 0h21" stroke="#476460" stroke-linecap="round" stroke-width="8"/>
+              <rect x="50" y="50" width="450" height="350" fill="#e4ede8" stroke="#83a59a" stroke-width="4"/>
+              <rect x="100" y="100" width="100" height="40" fill="#32847b" rx="5"/>
+              <path d="M110 120h40" stroke="#fff" stroke-width="7"/>
+              <path d="M100 191h334m-334 39h225m-225 39h310m-310 39h160" stroke="#95aba6" stroke-width="12" stroke-linecap="round"/>
+              <path d="M560 244l54-65 48 25 66-97" fill="none" stroke="#43877b" stroke-width="12"/>
+              <path d="M552 307h180m-180 39h130M56 474h672M56 519h468" stroke="#bccbc7" stroke-width="14" stroke-linecap="round"/>
+            </g>
+          </defs>
+          <g transform="translate(20 30) scale(.1875)">
+            <rect width="1920" height="1080" fill="#8ea7a6" rx="4"/>
+            <path d="M0 884Q410 685 819 751T1920 531V1032H0Z" fill="#7e9999"/>
+            <rect y="1032" width="1920" height="48" fill="#253d43"/>
+            <path d="M42 1056h27m46 0h27m46 0h27" stroke="#ecf1ed" stroke-width="17"/>
+            <use href="#demo-window" x="920" y="200"/>
+            <rect id="target-rect" x="920" y="200" width="800" height="600" fill="none" stroke="#6c2906" stroke-width="5" vector-effect="non-scaling-stroke"/>
+            <rect id="target-glow" x="920" y="200" width="800" height="600" fill="none" stroke="#ffb055" stroke-width="2.7" vector-effect="non-scaling-stroke"/>
+            <g id="cursor" transform="translate(1070 320)">
+              <path d="M0 0l13 130 25-36 27 50 24-13-27-49 42-5Z" fill="#111c20" stroke="#fffefa" stroke-width="8" stroke-linejoin="round"/>
+            </g>
+          </g>
+          <g fill="#f5f7f4" font-size="14">
+            <text x="19" y="20">−1920, −200</text>
+            <text x="380" y="20" text-anchor="end">x = 0</text>
+            <text id="monitor-label" x="20" y="253">Window · 800 × 600</text>
+            <text text-anchor="end" x="380" y="253">Left display</text>
+          </g>
+        </svg>
+        <div class="dynamic" aria-live="polite" aria-atomic="true">
+          <div id="clock" class="stamp">251 ms · Windows</div>
+          <strong id="event-name">The frame appears</strong>
+          <p id="event-note">The window manager returns a frame with no child windows in this example. The element request is still active.</p>
+          <div class="answer" id="selection">Window · 800 × 600</div>
+        </div>
+      </div>
+      <div class="controls js-only">
+        <button type="button" id="back">Back</button>
+        <input type="range" id="event-step" aria-label="Event in the lookup replay" min="0" max="8" value="4" step="1">
+        <button type="button" id="next">Next</button>
+      </div>
+      <div class="controls js-only">
+        <label for="notches">Wheel steps after the button appears</label>
+        <select id="notches" class="space">
+          <option value="0">0 steps</option><option value="1">1 step</option>
+          <option value="2" selected>2 steps</option><option value="3">3 steps</option>
+          <option value="4">4 steps</option><option value="5">5 steps</option>
+        </select>
+        <button class="short" id="result" type="button">See result</button>
+      </div>
+      <details class="details-inline">
+        <summary>Read the full timeline for two wheel steps</summary>
+        <table class="timeline">
+          <thead><tr><th scope="col">Time</th><th scope="col">Detection thread</th><th scope="col">Tray UI and session</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">0–100 ms</th><td data-label="Detection">Receives the latest pending point.</td><td data-label="Tray">Moves one pixel left. The original wait continues.</td></tr>
+            <tr><th scope="row">249 ms</th><td data-label="Detection">No element yet.</td><td data-label="Tray">A test tick requests nothing.</td></tr>
+            <tr><th scope="row">250–251 ms</th><td data-label="Detection">The element call continues.</td><td data-label="Tray">Requests windows, then shows the 800 × 600 frame.</td></tr>
+            <tr><th scope="row">400 ms</th><td data-label="Detection">Returns the button as <code>Leaf</code>.</td><td data-label="Tray">Replaces the frame with the 100 × 40 button.</td></tr>
+            <tr><th scope="row">410 ms</th><td data-label="Detection">Walks the parents.</td><td data-label="Tray">Queues two steps. The button remains selected.</td></tr>
+            <tr><th scope="row">460 ms</th><td data-label="Detection">Returns <code>Final</code> with the pane.</td><td data-label="Tray">Replays the steps through the pane to the window.</td></tr>
+            <tr><th scope="row">480 ms</th><td data-label="Detection">No further answer needed.</td><td data-label="Tray">Enter produces <code>End::Take</code> for the window.</td></tr>
+          </tbody>
+        </table>
+      </details>
+    </div>
+    <figcaption><strong>Two steps land on the window.</strong> One would land on the 450 × 350 pane. The replay combines test events to show when the decision changes. The real tray requests timer ticks every 50 ms, so the fallback need not appear at exactly 250 ms.</figcaption>
+  </figure>
+  <h3>One waiting point, many possible rectangles</h3>
+  <p>Imagine the mouse passes over A, B and C while a lookup of A is still running. <code>Job.newest</code> holds one pending pair, the capture number and a point. C replaces B. Work already underway on A can still finish. Each result travels through a channel, and <code>WM_APP_FOUND</code> tells the UI thread to drain it. A result bearing a different capture number is discarded.</p>
+  <p>Within one capture, an older answer can temporarily put something on screen and restart the wait. Once the fallback is showing at the current point, the older answer cannot displace it. A click also checks that the selected rectangle contains the pointer. If it misses, the session requests a fresh windows-only result at the click.</p>
+  <p><code>chain</code> turns each <code>Lookup</code> into a <code>Vec&lt;Level&gt;</code>. It clips candidates to the window and desktop, drops sides shorter than six pixels, skips rectangles that miss the point and treats edges within two pixels as effectively equal. A child window can supply a finer target when the element tree is coarse. For this point the levels are the button, pane, window, work area and entire left display.</p>
+  <div class="under note"><strong>Why wait for the parents?</strong> A <code>Leaf</code> result can describe the button and window without the pane between them. Jumping immediately would give a single wheel step two different meanings depending on lookup speed. <code>Highlight</code> keeps an index and queues whole steps while the list is partial. Once complete, the index stops at either end.</div>
+  <details class="sources"><summary>Source notes · Message delivery, fallback and wheel tests</summary>
+    <ul class="refs">
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/overlay.rs#L62-L72">Overlay styles</a> leave the target accessible. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/hook.rs#L205-L239">The mouse callback</a> coalesces motion, and <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/app.rs#L425-L488">feed, act and collect_found</a> run the returned steps and check capture numbers.</li>
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/detection.rs#L35-L106">Job, Found and windows_at</a> show the two paths. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/detection.rs#L122-L186">The detection loop</a> posts an empty notification and gives the parent walk its own budget.</li>
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/capture.rs#L30-L111">Event and Step</a>, <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/capture.rs#L485-L493">the click check</a> and <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/capture.rs#L555-L612">wheel, found and fallback_due</a> explain when the selection can change. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/app.rs#L48-L59">The tray timer</a> is separate from the fallback threshold.</li>
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/highlight.rs#L13-L132">chain and its filters</a> build the candidate list. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/highlight.rs#L135-L197">Highlight</a> retains a deliberately chosen rectangle and replays queued steps.</li>
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/capture.rs#L710-L745">The two-monitor fixture</a>, <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/capture.rs#L827-L849">the five-level assertion</a>, <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/capture.rs#L878-L938">late answers and stale clicks</a> and <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/highlight.rs#L380-L413">wheel steps on a partial result</a> supply the replay’s cases.</li>
+    </ul>
+  </details>
+</section>
+<section id="pixels" aria-labelledby="pixels-title">
+  <div class="chapter-no">03 &nbsp; / &nbsp; Geometry and timing</div>
+  <h2 id="pixels-title">How does a negative coordinate become a pixel in a file?</h2>
+  <p class="lead">Continue with the two-step result. Enter selects <code>Rect(−1000, 0, −200, 600)</code>. The main monitor starts at x = 0, so every pixel in this window lies to its left.</p>
+  <figure aria-labelledby="fig3">
+    <div class="sheet">
+      <div id="fig3" class="fig-number">03 &nbsp; / &nbsp; The same point in three frames</div>
+      <svg viewBox="0 -9 660 264" role="img" aria-labelledby="coord-title coord-desc" class="visual location-map">
+        <title id="coord-title">The two monitors are offset vertically</title>
+        <desc id="coord-desc">The left monitor begins at negative 1920, negative 200. The right monitor starts at zero, zero. They are both 1920 by 1080 pixels. A selected window is entirely on the left display.</desc>
+        <defs><pattern id="hatched" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(35)"><path d="M0 0V8" stroke="#b7c0bb" stroke-width="3"/></pattern></defs>
+        <g transform="translate(22.8 26) scale(.16)">
+          <path d="M0 1080H1920V1280H0ZM1920 0H3840V200H1920Z" fill="url(#hatched)"/>
+          <rect width="1920" height="1080" fill="#cbded9" stroke="#477471" stroke-width="8"/>
+          <rect x="1920" y="200" width="1920" height="1080" fill="#e8ece9" stroke="#62746d" stroke-width="8"/>
+          <rect x="0" y="1032" width="1920" height="48" fill="#4f7771"/>
+          <rect x="1920" y="1232" width="1920" height="48" fill="#64756f"/>
+          <use href="#demo-window" x="920" y="200"/>
+          <rect x="920" y="200" width="800" height="600" fill="none" stroke="#ac400f" stroke-width="16"/>
+          <path d="M1070 0V320H0" stroke="#702e12" stroke-dasharray="28 20" stroke-width="8" fill="none"/>
+          <circle cx="1070" cy="320" r="32" stroke="white" stroke-width="12" fill="#a53a0b"/>
+          <circle cx="1920" cy="200" r="24" fill="#213337"/>
+        </g>
+        <g fill="#1e3033" font-size="20">
+          <text x="21" y="21">−1920, −200</text>
+          <text x="344" y="46">0, 0</text>
+          <text x="37" y="109">Left</text>
+          <text x="37" y="134">display</text>
+          <text x="485" y="133" text-anchor="middle">Main display</text>
+          <text x="485" y="161" text-anchor="middle" font-size="18">1920 × 1080</text>
+        </g>
+        <path d="M206 158v13h65" stroke="#a0390e" stroke-width="1.8" fill="none"/>
+        <text x="196" y="179" fill="#843309" font-size="19" text-anchor="end">800 × 600</text>
+      </svg>
+      <div class="coord-block">
+        <div class="label"><b>Frame</b><span>Origin to subtract</span><span>Pointer here</span></div>
+        <div><b>Windows desktop</b><span>(0, 0)</span><strong>(−850, 120)</strong></div>
+        <div><b>Frozen buffer</b><span>(−1920, −200)</span><strong>(1070, 320)</strong></div>
+        <div><b>Captured image</b><span>(−1000, 0)</span><strong>(150, 120)</strong></div>
+      </div>
+    </div>
+    <figcaption><strong>Subtract each origin from the desktop point.</strong> The striped gaps are inside the virtual desktop’s bounding box but outside the monitors. A later repeat checks that actual monitors cover the entire rectangle.</figcaption>
+  </figure>
+  <p>Capta uses physical pixels. A <code>Rect</code> includes its left and top edges and excludes the right and bottom edges. Its last pixel here is (−201, 599). The width is −200 − (−1000) = 800. In the cropped image, <code>Image.px</code> stores rows from the top, so our pointer lands at index <strong>120 × 800 + 150 = 96,150</strong>.</p>
+  <p>Each pixel occupies four bytes in a <code>u32</code>. The window needs 1,920,000 bytes for 480,000 pixels. The frozen desktop buffer alone uses 18.75 MiB for 3840 × 1280 pixels. Capturing early costs memory, but it can preserve a menu that vanishes before you finish selecting.</p>
+  <h3>When does Capta read the screen?</h3>
+  <div class="split">
+    <div class="paper">
+      <div class="eyebrow">Frozen · default</div>
+      <h3>Read at the start</h3>
+      <p>A helper copies the desktop while the overlay appears if Windows can exclude that overlay. Otherwise Capta copies first. At the end, <code>Image::crop</code> extracts the chosen rectangle from memory.</p>
+    </div>
+    <div class="paper">
+      <div class="eyebrow">Live</div>
+      <h3>Read at the end</h3>
+      <p>Capta hides the overlay, waits briefly for the compositor to catch up and calls <code>BitBlt</code> for the region. The result includes changes the application made while you aimed.</p>
+    </div>
+  </div>
+  <p class="note">Element detection queries the live app in both modes. A menu that moves after the freeze can put the outline in a different place from the menu you see.</p>
+  <h3>What if you drag instead?</h3>
+  <figure aria-label="Capture phases from aiming to taking a rectangle">
+    <div class="step-list">
+      <div><small>01 / Start</small><b>Aiming</b>Show a target beneath the pointer.</div>
+      <div><small>02 / Button down</small><b>Pressed</b>Remember the anchor. A small tremor can still be a click.</div>
+      <div><small>03 / Threshold</small><b>Dragging</b>Once either axis reaches the threshold, ignore lookup answers.</div>
+      <div><small>04 / Release</small><b>Take or adjust</b>Copy now by default. With adjustment on, wait for confirmation.</div>
+    </div>
+    <figcaption>The fixture uses a four-pixel threshold. Windows supplies the actual setting. The keyboard can enter the dragging phase with Space, then use arrows to move the second corner.</figcaption>
+  </figure>
+  <details class="question"><summary>A drag starts at (−100, −100) and ends at (20, 30). How large is it?</summary>
+    <p><strong>121 × 131 pixels.</strong> A drag includes both corner pixels. <code>Rect::spanning</code> adds one to each maximum coordinate, which gives the exclusive bounds (21, 31). A drag that returns to its start can select a single pixel.</p>
+  </details>
+  <h3>Who gives the mouse back?</h3>
+  <p><code>App::finish</code> takes the active <code>Capture</code> out of the app. <code>Capture::close</code> drops the hook handle, timer, overlay and watchdog guard in order. This happens before copying pixels or starting a delay. Releasing the hook handle asks its thread to drain any outstanding releases. For up to three seconds it can still swallow a release, or a repeat, whose press it intercepted. New input passes through.</p>
+  <p>The session times out after one minute without input or five minutes in total. If the UI thread itself hangs, it cannot check either deadline. A separate watchdog can end the tray process after more than three seconds without a heartbeat or more than 305 seconds armed. If the watchdog itself slept too long, it resets its timing to allow for a suspended PC.</p>
+  <p>Pressing <kbd>D</kbd> while aiming leaves the session, runs a countdown and starts a fresh capture. <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F11</kbd> takes a different path. It reuses the previous rectangle held in tray memory and reads fresh pixels without starting a session. After a tray restart there is no last rectangle to repeat.</p>
+  <details class="sources"><summary>Source notes · Coordinates, screen reads and cleanup</summary>
+    <ul class="refs">
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/geom.rs#L1-L68">Rect::spanning and contains</a> set the edge convention. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/image.rs#L1-L72">Image, crop and index</a> show the buffer layout. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/screen.rs#L26-L34">The virtual desktop</a> supplies the origin.</li>
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/settings.rs#L33-L70">The default settings</a>, <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/app.rs#L350-L422">App::begin</a> and <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/app.rs#L683-L706">App::take</a> locate each screen read. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/screen.rs#L100-L117">The compositor wait</a> precedes <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/screen.rs#L248-L264">the screen copy</a>.</li>
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/capture.rs#L175-L215">Session phases</a>, <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/capture.rs#L408-L432">keyboard actions</a> and <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/capture.rs#L514-L552">the drag threshold</a> account for each route. Compare <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/capture.rs#L782-L824">the corner-pixel and click tests</a> with <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/screen.rs#L145-L148">the system threshold</a>.</li>
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/app.rs#L490-L533">App::finish</a> calls <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/app.rs#L839-L848">Capture::close</a>. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/hook.rs#L344-L385">Hook shutdown</a> uses <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/input.rs#L229-L277">the release filter</a>. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/overlay.rs#L332-L342">Dropping the overlay</a> hides its window and releases the large bitmap.</li>
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/capture.rs#L270-L299">The idle checks</a> run on events. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/watchdog.rs#L17-L67">The watchdog</a> can act without them. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/app.rs#L535-L598">Delay and repeat</a> use <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/capture.rs#L687-L694">the area sum</a> tested in <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/capture.rs#L1684-L1692">the missing-monitor example</a>.</li>
+    </ul>
+  </details>
+</section>
+
+<section id="library" aria-labelledby="library-title">
+  <div class="chapter-no">04 &nbsp; / &nbsp; The first copy</div>
+  <h2 id="library-title">Can you paste before the library has saved anything?</h2>
+  <p class="lead">Yes. The tray tries the clipboard first. At this point the image still shows R17. Everything you do later in the editor leaves that first copy alone until you copy again.</p>
+  <p>Windows receives <code>CF_DIB</code>, a device-independent bitmap. The writer reverses the rows, forces each pixel opaque and adds a 40-byte header. Our 800 × 600 image becomes <strong>1,920,040 bytes</strong>. The tray then sends the image, its source and the instructions for what to do next to <code>Saver</code>, even if the clipboard was busy.</p>
+  <figure aria-labelledby="fig4">
+    <div class="paper">
+      <div id="fig4" class="fig-number">04 &nbsp; / &nbsp; Two independent outcomes</div>
+      <h3>Which copy survives?</h3>
+      <div id="destinations" class="js-only">
+        <div class="coverage">
+          <div>
+            <label><input id="clip-ok" type="checkbox" checked>Clipboard accepts the bitmap</label>
+            <label><input id="disk-ok" type="checkbox" checked>Library saves the capture</label>
+          </div>
+          <div class="outcome" aria-live="polite" aria-atomic="true">
+            <strong id="result-name">Paste now, edit later</strong>
+            <p id="result-note">Both copies exist. The saved ID lets a preview click reopen the capture.</p>
+          </div>
+        </div>
+      </div>
+      <details class="details-inline">
+        <summary>Compare all four outcomes</summary>
+        <table>
+          <thead><tr><th scope="col">Successful writes</th><th scope="col">What is available?</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Both</th><td>Paste immediately. The preview can open the saved capture after the library replies.</td></tr>
+            <tr><th scope="row">Clipboard only</th><td>Paste while the image remains there. There is no new library row to reopen.</td></tr>
+            <tr><th scope="row">Library only</th><td>The capture can appear in the editor’s recent strip. The tray skips the preview that would imply a successful copy.</td></tr>
+            <tr><th scope="row">Neither</th><td>The tray reports that the capture was lost. An incomplete library write can leave unused files.</td></tr>
+          </tbody>
+        </table>
+      </details>
+    </div>
+    <figcaption>This example assumes a normal capture, the default five-second preview, no pending request to edit and no intervening capture. The tray shows a preview only once it has a saved ID.</figcaption>
+  </figure>
+  <h3>Two numbers keep the timing straight</h3>
+  <p>Suppose Windows assigns clipboard sequence <strong>81</strong>. The tray remembers <code>Last { sequence: 81, id: None, edit: false }</code>. The sequence distinguishes this copy from a later one. Pressing <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F10</kbd> now, while the sequence still matches, sets <code>edit</code> and waits for the save to finish.</p>
+  <p>The other number is a <code>CaptureId</code>. The storage thread starts with milliseconds since the Unix epoch and reserves a folder by creating it. If the folder exists, it tries the next number. This lets two processes choose distinct names even in the same millisecond. A successful reply can now replace the pending ID and satisfy the edit request.</p>
+  <figure aria-labelledby="fig5">
+    <div class="paper">
+      <div id="fig5" class="fig-number">05 &nbsp; / &nbsp; One capture before editing</div>
+      <div class="storage">
+        <div>
+          <h3>Files on this PC</h3>
+          <p><code>%LOCALAPPDATA%&#92;capta&#92;library</code></p>
+          <div class="tree">
+            <p><b>library.db</b><br>SQLite records for all captures</p>
+            <p><b>1766000000000/</b><br>A folder named after this row</p>
+            <div class="tree">
+              <p><b>0.png</b> &nbsp; Original, 800 × 600</p>
+              <p><b>small.png</b> &nbsp; Thumbnail, 320 × 240</p>
+            </div>
+          </div>
+        </div>
+        <div>
+          <h3>Row in the <code>capture</code> table</h3>
+          <dl class="rowdata">
+            <dt>id</dt><dd>1766000000000</dd>
+            <dt>app</dt><dd>Example</dd>
+            <dt>title</dt><dd>Sample routes</dd>
+            <dt>width</dt><dd>800</dd>
+            <dt>height</dt><dd>600</dd>
+            <dt>edits</dt><dd>NULL</dd>
+          </dl>
+          <p class="fine">With no edits, <code>Library::load</code> builds a fresh document around image 0.</p>
+        </div>
+      </div>
+    </div>
+    <figcaption><strong>The folder and row share a key.</strong> The tray creates the original and thumbnail before inserting the row. If that insert fails, the unlisted files can remain. The file system and SQLite do not share a transaction.</figcaption>
+  </figure>
+  <p>SQLite uses write-ahead logging and a five-second busy timeout. The tray opens a library connection for each save. The editor has its own storage thread, which also reads thumbnails for the 40 most recent IDs. The short-lived preview in the corner uses a separate, in-memory reduction with a maximum side of 600 pixels.</p>
+  <details class="sources"><summary>Source notes · Clipboard order, the save race and the schema</summary>
+    <ul class="refs">
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/dib.rs#L5-L37">The 40-byte header and reversed rows</a> become <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/clipboard.rs#L88-L113">the clipboard payload</a>. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/app.rs#L680-L708">App::take</a> always submits to the saver after attempting the copy.</li>
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/app.rs#L745-L755">The Last record</a>, <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/app.rs#L600-L622">the F10 decision</a> and <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/app.rs#L636-L678">the save result</a> explain delayed edits and the four outcomes. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/saver.rs#L48-L98">The storage loop</a> returns its own preview.</li>
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/files.rs#L14-L29">The local data paths</a> lead to <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/library.rs#L20-L57">the SQLite schema</a>. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/library.rs#L108-L167">Opening, reservation and insert order</a> establish the initial row. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/library.rs#L190-L218">The load and recent queries</a> read it back.</li>
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/storage.rs#L19-L24">The strip limit</a> and <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/library.rs#L235-L265">thumbnail sizing</a> control list images. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/library.rs#L282-L339">Library tests</a> cover a first load, added pictures, reservations and concurrent opens.</li>
+    </ul>
+  </details>
+</section>
+<section id="edit" aria-labelledby="edit-title">
+  <div class="chapter-no">05 &nbsp; / &nbsp; Editing</div>
+  <h2 id="edit-title">Where should the black-out go when a picture moves?</h2>
+  <p class="lead">Open the preview. Crop the window to its top-left 400 × 300 pixels. Our R17 button is still at x = 100 to 200, y = 100 to 140. Paste a 100 × 100 picture over it, then black out a 40 × 20 strip where the two labels overlap.</p>
+  <p>First, the pasted image arrives below the crop with a 16-pixel gap, at (0, 316). We move it to (100, 100). Its sample label, B04, now sits directly above R17. We draw <code>Shape::Redact</code> with <code>Cover::Black</code> from (110, 110) to the exclusive corner (150, 130).</p>
+  <p class="think">Predict the result. If you pull the pasted picture 400 pixels to the right, which label appears?</p>
+  <figure aria-labelledby="fig6">
+    <div class="paper">
+      <div class="frame-top"><div class="fig-number" id="fig6">06 &nbsp; / &nbsp; Move the top picture</div><span class="fine">View spans 600 × 300 pixels</span></div>
+      <svg id="move" viewBox="-12 -12 624 324" role="img" aria-labelledby="move-title move-desc">
+        <title id="move-title">The black-out follows both pictures</title>
+        <desc id="move-desc">After a 400 pixel move the original stays covered at x 110 and a second mark covers the pasted image at x 510.</desc>
+        <defs>
+          <pattern id="off" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(42)"><path d="M1 0V8" stroke="#ced6d1" stroke-width="2"/></pattern>
+        </defs>
+        <rect width="600" height="300" fill="url(#off)"/>
+        <rect id="canvas" width="600" height="300" fill="white" stroke="#647b75" stroke-width="1.8" stroke-dasharray="6 4"/>
+        <rect width="400" height="300" fill="#fffefa" stroke="#40615c" stroke-width="2"/>
+        <path d="M1 1H399V36H1Z" fill="#b9d3cd"/>
+        <g fill="#3d6e68"><circle cx="16" cy="18" r="4"/><circle cx="31" cy="18" r="4"/><circle cx="46" cy="18" r="4"/></g>
+        <text x="384" y="25" font-size="20" text-anchor="end" fill="#163e3b">Image 0</text>
+        <path d="M51 300V50H399V299Z" fill="#e3efeb"/>
+        <rect x="100" y="100" width="100" height="40" rx="4" fill="#9bcac1"/>
+        <path d="M100 177h255m-255 35h168m-168 35h221" stroke="#9ab9b3" stroke-width="10" stroke-linecap="round"/>
+        <path d="M158 117h30m52-4h96m-96 15h56" stroke="#597e76" stroke-width="5" stroke-linecap="round"/>
+        <g id="picture-one" transform="translate(500 100)">
+          <rect x="1" y="1" width="98" height="98" fill="#ffddae" stroke="#924110" stroke-width="2"/>
+          <path d="M11 42h74M11 54h49" stroke="#bf7a35" stroke-width="5"/>
+          <text x="50" y="85" font-size="19" text-anchor="middle" fill="#5c2b10">Image 1</text>
+        </g>
+        <rect x="110" y="110" width="40" height="20" fill="#000"/>
+        <rect id="moved-black" x="510" y="110" width="40" height="20" fill="#000"/>
+        <path id="original-leader" d="M130 110V81H95" stroke="#873910" stroke-width="2" fill="none"/>
+        <text x="86" y="87" font-size="18" text-anchor="end" fill="#783412">A</text>
+        <g id="moved-leader" transform="translate(500 0)">
+          <path d="M30 110V81H55" stroke="#873910" stroke-width="2" fill="none"/>
+          <text x="63" y="87" font-size="18" fill="#783412" stroke="white" stroke-width="4" paint-order="stroke">B</text>
+        </g>
+      </svg>
+      <div class="controls drag-controls js-only">
+        <label for="offset">Move right</label>
+        <input type="range" id="offset" min="0" max="400" step="10" value="0" aria-describedby="drag-status">
+        <output for="offset" id="offset-text">400 px</output>
+        <button type="button" id="overlap">Overlap</button>
+        <button type="button" id="apart">Separate</button>
+      </div>
+      <div class="readings">
+        <div><strong id="a-heading">A · Original label</strong><code>x = [110, 150)</code></div>
+        <div><strong id="b-heading">B · Pasted label</strong><code id="b-bounds">x = [510, 550)</code></div>
+      </div>
+      <p id="drag-status" aria-live="polite">Two marks now cover the two labels. The canvas is 600 × 300. Both strips occupy rows 110 through 129.</p>
+    </div>
+    <figcaption><strong>Neither label appears.</strong> At zero displacement, one mark covers the same rectangle on both images. At 400 pixels two marks cover separate rectangles. A marks the original and B marks the pasted picture. Hatching shows space outside the canvas.</figcaption>
+  </figure>
+  <h3>Pictures point to pixels</h3>
+  <p>The editor holds a <code>Document</code> with a canvas, an ordered list of pictures and an ordered list of marks drawn above them. The pixels live separately in <code>Painter.pictures</code>, a map from <code>ImageId</code> to stored image data. Each picture describes how to place some of those pixels on the canvas.</p>
+  <dl class="facts">
+    <div><dt><code>source</code></dt><dd>Which original pixels are eligible? The crop narrows image 0 to (0, 0, 400, 300). Its original 800 × 600 PNG stays on disk. Further edits cannot pull cropped pixels back by stretching an edge.</dd></div>
+    <div><dt><code>place</code></dt><dd>Where should those pixels land? On image 1, the source is (0, 0, 100, 100) and the final placement is (500, 100, 600, 200). Changing the size of the placement scales the image.</dd></div>
+    <div><dt><code>clip</code></dt><dd>How much of the placement is visible? A side grip trims this rectangle. Pulling it back reveals pixels within the placement again. Here both pictures show their entire placement.</dd></div>
+  </dl>
+  <p>A cut-out can leave two <code>Picture</code> entries with the same <code>ImageId</code>. For example, cut out rows 100 through 199 of a 300-pixel picture and keep a 14-pixel seam. Original row 200 moves to row 114 and the height becomes 214. <code>Document::whole</code> groups both entries so dragging one part moves the pair.</p>
+  <h3>How does one mark become two?</h3>
+  <ol>
+    <li><strong>Remember the press.</strong> Every drag update starts from <code>Gesture.before</code>. Moving in ten small steps and moving straight to the same destination use the same starting geometry.</li>
+    <li><strong>Find what the mark covered.</strong> Initially <code>Mark.hides</code> is <code>None</code>. <code>hidden_by</code> finds every intersecting picture placement, including image 0 under image 1. Looking only at the topmost image would miss R17.</li>
+    <li><strong>Move each covered region.</strong> <code>fit_picture</code> maps image 1 to its new position. <code>move_cover</code> keeps the old cover for image 0. Then <code>keep_hidden</code> maps the old intersection on image 1 into its new location.</li>
+    <li><strong>Check the uncovered remainder.</strong> <code>hide</code> subtracts areas already protected by suitable marks. For this move it adds a second black rectangle. Each mark now remembers the image it follows, so simply passing under it later need not create extra covers.</li>
+  </ol>
+  <p>Scaling needs more care than translation. A sampling filter can mix neighboring pixels, and rounding can move an edge. The code extends the mapped cover to compensate. It may hide an extra strip. Moving or deleting the covering mark itself is an explicit edit that can reveal the source again.</p>
+  <div class="under note"><strong>What does Undo cost?</strong> One edit can store a complete earlier <code>Document</code>, including its vectors and text. It does not duplicate each PNG or pixel buffer. Successive nudges of the same item can share one undo step. Reopening the capture restores the saved document with a new undo history.</div>
+  <details class="sources"><summary>Source notes · Geometry, overlap and undo</summary>
+    <ul class="refs">
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/edit/document.rs#L29-L119">Picture, Mark and Cover</a>, <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/edit/document.rs#L155-L205">Document and cut_to</a> and <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/draw.rs#L55-L83">Painter::store</a> distinguish metadata from source pixels.</li>
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/edit/document.rs#L539-L555">Placement on paste</a> accounts for the gap. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/edit/editor.rs#L511-L554">Corner and side grips</a> distinguish scaling and trimming. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/edit/document.rs#L582-L603">whole and hidden_by</a> use image IDs for different jobs.</li>
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/edit/editor.rs#L441-L449">Dragging a picture</a> calls <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/edit/document.rs#L620-L681">fit_picture and move_cover</a>. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/edit/document.rs#L683-L748">keep_hidden and hide</a> check the result. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/edit/document.rs#L209-L232">Mapping and edge expansion</a> explain the extra coverage on resize.</li>
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/edit/document.rs#L1207-L1217">The overlapping-picture test</a> checks the two exact cover positions. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/edit/document.rs#L1376-L1401">The cut-out test</a> tracks row 200. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/edit/document.rs#L1558-L1635">The randomized test</a> tracks hidden locations through 3,000 sequences of eight operations.</li>
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/edit/editor.rs#L225-L280">Gesture and Editor</a> hold history. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/edit/editor.rs#L707-L769">finish and undo</a> restore earlier documents. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-core/src/edit/editor.rs#L826-L846">A nudge</a> coalesces repeated moves. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/window.rs#L360-L370">Window::show</a> creates a new editor on load.</li>
+    </ul>
+  </details>
+</section>
+
+<section id="export" aria-labelledby="export-title">
+  <div class="chapter-no">06 &nbsp; / &nbsp; Export and recovery</div>
+  <h2 id="export-title">What belongs to the file, and what stays on this PC?</h2>
+  <p class="lead">Move the second picture 400 pixels to the right from its original overlap. The editor now has a 600 × 300 canvas, two source images and two black marks. From that one document Capta can produce both an editable library entry and a bitmap you can share.</p>
+  <h3>The library remembers how to draw it</h3>
+  <p>After about 0.8 seconds without changes, a visible editor normally submits its edits once no drag is active. <code>Write::AddPicture</code> stores the pasted image as <code>1.png</code>. <code>Write::Keep</code> carries the document and a new thumbnail. <code>Library::keep</code> checks that the referenced files exist, serializes the document to JSON and updates <code>capture.edits</code>, width and height. It then replaces <code>small.png</code>.</p>
+  <p>When you reopen, <code>Library::load</code> reads the JSON and collects distinct image numbers in a <code>BTreeSet</code>. Even a cut-out that references image 0 twice only needs one file read for it. The next picture takes the first unused file number, so an old, unreferenced PNG still occupies its number.</p>
+  <details class="question"><summary>Suppose a folder named 1.png blocks the paste from being saved. Is the library left with a broken edit?</summary>
+    <p><strong>The old document stays readable.</strong> The editor worker keeps failed writes in <code>owed</code>. When <code>AddPicture</code> fails, it skips later writes for that capture during this pass. A newer <code>Keep</code> can replace an older pending <code>Keep</code> without dropping the required picture. Other captures can still save.</p>
+    <p>The worker retries after two quiet seconds or on further work. A request to load that capture first retries the writes and refuses to show stale edits if they still fail. The queue lives in memory. Closing with unresolved writes can lose them, so a normal close warns first. The storage test creates this exact obstruction, saves a different capture, removes the folder and verifies the recovered document.</p>
+  </details>
+  <h3>The renderer turns the document into pixels</h3>
+  <p><code>Painter::paint</code> starts with white, draws pictures from bottom to top, then marks and an optional border. Parley lays out text. <code>vello_cpu</code> draws the image. A black cover paints an opaque rectangle. Pixelation and blur use block averages, which preserve some color information. Blur smooths those averages.</p>
+  <figure aria-labelledby="fig7">
+    <div class="paper">
+      <div class="fig-number" id="fig7">07 &nbsp; / &nbsp; The same painter, two ways to use it</div>
+      <div class="split flat">
+        <div>
+          <h3>View on screen</h3>
+          <div class="tile" role="img" aria-label="A larger example canvas with six tile positions. Two positions intersect the changed region."><i></i><i class="dirty"></i><i></i><i></i><i class="dirty"></i><i></i></div>
+          <p>The view caches 1024-pixel tiles by column and row. Changes invalidate intersecting tiles. Visible stale tiles get painted again, then the GPU scales their textures for zoom.</p>
+        </div>
+        <div>
+          <h3>Copy or save</h3>
+          <div class="tile chunk" role="img" aria-label="The same example can fit into a single export sheet."><i></i></div>
+          <p><code>flatten</code> paints sheets up to 4096 pixels per side and assembles one opaque image. Changing the zoom leaves the export dimensions alone.</p>
+        </div>
+      </div>
+    </div>
+    <figcaption>The drawing uses a larger example to show two invalidated tiles, marked with diagonal lines. Our 600 × 300 canvas starts at the origin and fits in one tile and one export sheet.</figcaption>
+  </figure>
+  <p>One test changes every source pixel under a black-out and compares the flattened results, including other marks drawn above it. They match in both drawing styles. A window test checks the other half of the contract. An identifiable pixel disappears from the copied image and remains in the library’s original.</p>
+  <h3>Why can the mark still move?</h3>
+  <table>
+    <thead><tr><th scope="col">Action</th><th scope="col">Data available to the recipient</th><th scope="col">How Capta can reopen it</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Capture</th><td data-label="Output">The raw, unmarked bitmap.</td><td data-label="Reopen">While the clipboard sequence matches, the tray can associate it with <code>Last.id</code> in memory.</td></tr>
+      <tr><th scope="row">Copy the full edit</th><td data-label="Output">The flattened bitmap plus the separate <code>capta.capture</code> clipboard format.</td><td data-label="Reopen">The eight-byte ID points to this PC’s saved entry. Capta can recover its pictures and movable marks.</td></tr>
+      <tr><th scope="row">Copy a part</th><td data-label="Output">Flattened pixels of the chosen area. No capture ID.</td><td data-label="Reopen">The part has no link back to the whole. Pasting the part creates a picture.</td></tr>
+      <tr><th scope="row">Save a file</th><td data-label="Output">A PNG or JPEG encoded from the finished pixels.</td><td data-label="Reopen">Opening that file gives a flat image. The library entry is a separate, editable record.</td></tr>
+    </tbody>
+  </table>
+  <p class="note">With no matching tray copy or clipboard ID, the editor shortcut brings a running editor forward. Only if none is running does it ask to import the clipboard image. That distinction matters when testing a partial copy.</p>
+  <div class="under note"><strong>Before sharing, copy the edited result again or save it as a file.</strong> Drawing a black-out does not replace the first clipboard copy. The library keeps unredacted source images and can record the application and window title. Treat the library as private even after exporting.</div>
+  <details class="sources"><summary>Source notes · Autosave, retry, pixel tests and the clipboard ID</summary>
+    <ul class="refs">
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/window.rs#L381-L392">A pasted picture</a> enters the storage queue before <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/window.rs#L419-L491">autosave and close</a>. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/window.rs#L31-L41">SETTLE</a> defines the delay. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/library.rs#L176-L208">Library::keep and load</a> implement the persistent representation.</li>
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/storage.rs#L128-L192">Worker::carry_out</a> replaces superseded edits. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/storage.rs#L202-L254">write and load</a> preserve per-capture order. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/storage.rs#L282-L307">The blocked-file test</a> verifies recovery.</li>
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/view.rs#L19-L30">The view tile size</a>, <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/view.rs#L193-L250">texture caching</a> and <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/draw.rs#L379-L410">change detection</a> control screen updates. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/draw.rs#L92-L140">flatten and paint</a> share the renderer. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/draw.rs#L240-L253">The black base</a> sits behind <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/draw.rs#L300-L353">the optional averages</a>.</li>
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/draw.rs#L530-L563">The changed-pixel experiment</a> compares complete outputs. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/draw.rs#L600-L631">The tile test</a> allows a one-level rounding difference on curves. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/tests/window.rs#L450-L463">The window test</a> compares the library with the clipboard.</li>
+      <li><a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/window.rs#L494-L529">Copy and Save</a> call the same flattening routine. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/clipboard.rs#L94-L113">The two clipboard formats</a> explain how <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta/src/app.rs#L603-L622">the editor shortcut</a> chooses a target. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/tests/window.rs#L1163-L1174">The part-copy test</a> checks the missing ID. <a href="https://github.com/cpaikr/capta/blob/1b9f1adf1c31bd6f3f370f5218386cb82badbbf6/crates/capta-editor/src/files.rs#L56-L81">File export</a> writes a temporary sibling before replacement.</li>
+    </ul>
+  </details>
+  <h3>One last prediction</h3>
+  <p>Copy the full edit, let the library finish saving, then close Capta and start it again. Assume the clipboard still holds both formats and you are on the same PC. Can you move the black-out? Can you undo your previous drag?</p>
+  <details class="question"><summary>Check your answer</summary>
+    <p><strong>Move it, yes. Undo the previous drag, no.</strong> The ID can reopen a saved <code>Document</code> with editable marks. Its earlier undo steps lived in the old <code>Editor</code>. A report that pasted only the bitmap has neither the document nor the undo steps.</p>
+  </details>
+</section>
+</article>
+</main>
+<footer class="reading-foot">
+  <span>Capta · All examples use invented data. Source links open the pinned repository on GitHub.</span>
+  <a href="#top">Back to top</a>
+</footer>
+</div>
+<script>
+(() => {
+  'use strict';
+  const byId = id => document.getElementById(id);
+  const put = (id, value) => { byId(id).textContent = value; };
+  const levels = [
+    ['Button', -900, 100, -800, 140],
+    ['Pane', -950, 50, -500, 400],
+    ['Window', -1000, 0, -200, 600],
+    ['Work area', -1920, -200, 0, 832],
+    ['Screen', -1920, -200, 0, 880]
+  ];
+  const label = level => level ? level[0] + ' · ' + (level[3] - level[1]) + ' × ' + (level[4] - level[2]) : 'No outline yet';
+  const step = byId('event-step');
+  const turns = byId('notches');
+  function renderEvent() {
+    const n = Number(turns.value);
+    const selected = levels[Math.min(n,levels.length - 1)];
+    const replay = n === 0 ? 'No steps were queued. The innermost element stays selected.' :
+      n === 5 ? 'The chain has five positions. Even five outward steps stop at its last index, 4.' :
+      'The pane is now known. Replaying the queued movement selects level ' + n + ', counting from zero.';
+    const events = [
+      ['0 ms · Start','Start the first lookup','The tray asks for the element at (−849, 120). The session begins waiting.',null],
+      ['100 ms · Moved','Aim one pixel left','The newest request is now (−850, 120). Moving does not restart the wait.',null],
+      ['249 ms · Tick','Keep waiting','The synthetic tick is one millisecond short of the fallback threshold.',null],
+      ['250 ms · Tick','Ask the window manager','The session asks for windows at the current point. The UI thread can answer without calling the slow app.',null],
+      ['251 ms · Windows','The frame appears','The window manager returns a frame with no child windows in this example. The element request is still active.',levels[2]],
+      ['400 ms · Leaf','The button takes over','The element answer is for the current point. We have a button, but its parents are still missing.',levels[0]],
+      ['410 ms · ' + (n ? 'Wheel' : 'Waiting'),n ? 'Queue ' + n + (n===1 ? ' step' : ' steps') : 'Keep the button',n ? 'The wheel reports +' + (n * 120) + '. The partial list stays on the button until the parents arrive.' : 'No wheel input. The button remains the innermost target.',levels[0]],
+      ['460 ms · Final','Complete the chain',replay,selected],
+      ['480 ms · Enter','Take the ' + selected[0].toLowerCase(),'End::Take returns Rect(' + selected.slice(1).join(', ').replace(/-/g,'−') + '). The next chapter follows the two-step result.',selected]
+    ];
+    const i = Number(step.value);
+    const [clock,title,detail,box] = events[i];
+    put('clock',clock); put('event-name',title); put('event-note',detail);
+    put('selection',label(box)); put('monitor-label',label(box));
+    put('mon-desc',label(box)+'. '+detail);
+    step.setAttribute('aria-valuetext',clock + '. ' + title);
+    byId('cursor').setAttribute('transform','translate(' + (i===0?1071:1070) + ' 320)');
+    for (const id of ['target-rect','target-glow']) {
+      const area = byId(id);
+      area.setAttribute('visibility',box ? 'visible' : 'hidden');
+      if(box) {
+        const [,x,y,r,b] = box;
+        Object.entries({x:x+1920,y:y+200,width:r-x,height:b-y}).forEach(([name,value])=>area.setAttribute(name,String(value)));
+      }
+    }
+    byId('back').disabled = i===0;
+    byId('next').disabled = i===events.length-1;
+  }
+  step.addEventListener('input', renderEvent);
+  turns.addEventListener('change', renderEvent);
+  byId('back').addEventListener('click', () => {step.stepDown(); renderEvent();});
+  byId('next').addEventListener('click', () => {step.stepUp(); renderEvent();});
+  byId('result').addEventListener('click', () => {step.value=step.max; renderEvent();});
+  const outcomes = [
+    ['The capture was lost','No new bitmap or library row is available. The tray reports that both writes failed.'],
+    ['Library only','Look in the editor’s recent strip. The tray skips the preview because the copy failed.'],
+    ['Clipboard only','Paste while the image remains on the clipboard. The tray warns that the library could not save it.'],
+    ['Paste now, edit later','Both copies exist. The saved ID lets a preview click reopen the capture.']
+  ];
+  function destinations() {
+    const index = Number(byId('clip-ok').checked) * 2 + Number(byId('disk-ok').checked);
+    put('result-name',outcomes[index][0]); put('result-note',outcomes[index][1]);
+  }
+  byId('clip-ok').addEventListener('change', destinations);
+  byId('disk-ok').addEventListener('change', destinations);
+  const shift = byId('offset');
+  function move() {
+    const d = Number(shift.value);
+    const x = 100 + d;
+    const w = Math.max(400, x+100);
+    byId('picture-one').setAttribute('transform','translate('+x+' 100)');
+    byId('moved-black').setAttribute('x',String(x+10));
+    byId('moved-leader').setAttribute('transform','translate('+x+' 0)');
+    byId('moved-leader').setAttribute('visibility', d===0 ? 'hidden':'visible');
+    byId('moved-black').setAttribute('visibility', d===0 ? 'hidden':'visible');
+    byId('canvas').setAttribute('width',String(w));
+    put('a-heading',d===0 ? 'A · Both labels' : 'A · Original label');
+    put('b-heading',d===0 ? 'Same covered area' : 'B · Pasted label');
+    put('offset-text',d+' px');
+    shift.setAttribute('aria-valuetext',d+' pixels right');
+    put('b-bounds','x = ['+(x+10)+', '+(x+50)+')');
+    const message = (d===0 ? 'One mark covers both labels.' : d<40 ? 'Two marks overlap, so they look like one wider strip.' : d===40 ? 'Two marks touch at one edge, with no gap between them.' : 'Two marks now cover the two labels.') + ' The canvas is '+w+' × 300. Both labels occupy rows 110 through 129.';
+    put('drag-status',message);
+    put('move-desc',message+' The original starts under x = 110. The pasted label starts under x = '+(x+10)+'.');
+  }
+  shift.addEventListener('input',move);
+  byId('overlap').addEventListener('click',()=>{shift.value='0';move();});
+  byId('apart').addEventListener('click',()=>{shift.value='400';move();});
+  renderEvent(); destinations(); move();
+  document.documentElement.classList.add('enhanced');
+  const chapters = Array.from(document.querySelectorAll('article section'));
+  const nav = Array.from(document.querySelectorAll('.rail ol a'));
+  let current = -1;
+  function showChapter() {
+    let i=0;
+    chapters.forEach((chapter, idx) => { if(chapter.getBoundingClientRect().top<=window.innerHeight*.28) i=idx; });
+    if (i===current) return;
+    if (current>=0) nav[current].removeAttribute('aria-current');
+    current=i;
+    nav[i].setAttribute('aria-current','location');
+  }
+  window.addEventListener('scroll',showChapter,{passive:true});
+  window.addEventListener('resize',showChapter);
+  showChapter();
+})();
+</script>
+</body>
+</html>
