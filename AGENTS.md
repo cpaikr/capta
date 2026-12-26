@@ -29,6 +29,10 @@
 
 ## Checks
 
+[CI](.github/workflows/ci.yml) checks workspace formatting and runs Clippy
+and tests for `capta-core` on Linux on pull requests and pushes to `main`.
+For the full workspace, run these locally.
+
 ```powershell
 cargo fmt --check
 ```
@@ -41,7 +45,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-On Windows itself, from any computer:
+Start the [Windows tests and desktop run](.github/workflows/windows.yml)
+manually from any computer when needed.
 
 ```powershell
 gh workflow run windows.yml --ref BRANCH
@@ -51,7 +56,8 @@ This runs the tests on a Windows machine that is thrown away afterwards. A secon
 machine uses capta with real keys and clicks: captures, the tray menu, the
 preview and the editor, with Korean typed into it (`scripts/windows-check.ps1`). Pictures and logs are in the
 run's `windows` artifact. With `-f exe=true` it also
-builds the `capta.exe` to use on a PC, in the `capta` artifact. Each run costs money, so nothing starts it by itself.
+builds the `capta.exe` to use on a PC, in the `capta` artifact. Keep this
+workflow manual because each run pays for multiple Windows machines.
 
 Tests must not need a real mouse or a particular app open. Report what was only
 checked by hand, and what was not checked at all.
