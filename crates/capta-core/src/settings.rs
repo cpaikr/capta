@@ -3,6 +3,29 @@
 use std::fmt;
 use std::time::Duration;
 
+use crate::shortcuts::{self, Shortcut, Shortcuts};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Language {
+    #[default]
+    English,
+    Korean,
+}
+
+impl Language {
+    pub fn from_display_language(id: u16) -> Self {
+        if id & 0x03ff == 0x12 { Self::Korean } else { Self::English }
+    }
+
+    pub fn pick<T>(self, english: T, korean: T) -> T {
+        match self {
+            Self::English => english,
+            Self::Korean => korean,
+        }
+    }
+}
+
 /// Where a capture's pixels come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaptureMode {
@@ -15,6 +38,7 @@ pub enum CaptureMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
+    pub shortcuts: Shortcuts,
     pub capture: CaptureMode,
     /// Draw the mouse pointer, as it was when the capture started, into the
     /// result.
@@ -33,6 +57,7 @@ pub const MAX_SECONDS: u64 = 60;
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
+            shortcuts: shortcuts::DEFAULTS,
             capture: CaptureMode::Frozen,
             include_cursor: false,
             adjust_region: false,
@@ -43,7 +68,10 @@ impl Default for Settings {
 }
 
 /// Written when the file does not exist yet, so the owner sees every setting.
-pub const DEFAULT_FILE: &str = r#"# capta settings. Changes apply from the next capture.
+pub const DEFAULT_FILE: &str = r#"# capta settings. Save shortcuts in Settings or restart capta after editing here.
+capture_shortcut = "Print Screen"
+repeat_shortcut = "Ctrl+Alt+F11"
+editor_shortcut = "Ctrl+Alt+F10"
 
 # "frozen": the screen stops when a capture starts, so menus and tooltips stay
 #           in the shot.
@@ -109,6 +137,16 @@ impl Settings {
         for (key, value) in &table {
             let invalid = |expected| SettingsError::Invalid { key: key.clone(), expected };
             let flag = || value.as_bool().ok_or_else(|| invalid("true or false"));
+            if let Some(index) = shortcuts::NAMES.iter().position(|name| name == key) {
+                settings.shortcuts[index] = match value.as_str() {
+                    Some("Off") => None,
+                    text => Some(
+                        text.and_then(Shortcut::parse)
+                            .ok_or_else(|| invalid("a shortcut such as Ctrl+Alt+F10 or Off"))?,
+                    ),
+                };
+                continue;
+            }
             match key.as_str() {
                 "capture" => {
                     settings.capture = match value.as_str() {
@@ -128,7 +166,33 @@ impl Settings {
                 other => return Err(SettingsError::UnknownKey(other.to_owned())),
             }
         }
+        if shortcuts::duplicate(settings.shortcuts).is_some() {
+            return Err(SettingsError::Invalid { key: "shortcuts".into(), expected: "different for each action" });
+        }
         Ok(settings)
+    }
+
+    /// Keep file comments and ordering, including comments after a value.
+    pub fn updated(&self, source: &str) -> Result<String, String> {
+        Self::parse(source).map_err(|e| e.to_string())?;
+        let mut doc = source.parse::<toml_edit::DocumentMut>().map_err(|e| e.to_string())?;
+        let mut set = |key: &str, mut value: toml_edit::Value| {
+            if let Some(old) = doc.get(key).and_then(toml_edit::Item::as_value) {
+                *value.decor_mut() = old.decor().clone();
+            }
+            doc[key] = toml_edit::Item::Value(value);
+        };
+        for (name, key) in shortcuts::NAMES.into_iter().zip(self.shortcuts) {
+            set(name, key.map_or_else(|| "Off".to_owned(), |k| k.to_string()).into());
+        }
+        set("capture", if self.capture == CaptureMode::Frozen { "frozen" } else { "live" }.into());
+        set("include_cursor", self.include_cursor.into());
+        set("adjust_region", self.adjust_region.into());
+        set("delay_seconds", self.delay.as_secs().cast_signed().into());
+        set("preview_seconds", self.preview.as_secs().cast_signed().into());
+        let text = doc.to_string();
+        Self::parse(&text).map_err(|e| e.to_string())?;
+        Ok(text)
     }
 }
 
@@ -141,6 +205,22 @@ fn seconds(value: &toml::Value, least: u64) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_can_be_edited_without_losing_comments() {
+        let mut next = Settings::default();
+        next.shortcuts[0] = Shortcut::parse("Ctrl+Shift+S");
+        next.shortcuts[1] = None;
+        next.preview = Duration::ZERO;
+        let text = next.updated("# note\npreview_seconds = 5 # time\n").unwrap();
+        assert!(text.contains("# note") && text.contains("0 # time"));
+        assert_eq!(Settings::parse(&text), Ok(next));
+        for key in ["A", "Shift+A", "Ctrl+Alt+F10", "F12", "+F3", "Ctrl+Typo"] {
+            assert!(Settings::parse(&format!("capture_shortcut = '{key}'")).is_err());
+        }
+        assert_eq!(Language::from_display_language(0x0412), Language::Korean);
+        assert_eq!(Language::from_display_language(0x0409), Language::English);
+    }
 
     #[test]
     fn the_default_file_gives_the_defaults() {

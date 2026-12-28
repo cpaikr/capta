@@ -16,6 +16,13 @@ const DIM_KEEP: u32 = 153;
 /// overlay is drawn over the moving screen.
 pub const LIVE_DIM: u32 = (255 - DIM_KEEP) << 24;
 
+/// Composite a premultiplied pixel for formats without transparency.
+pub fn on_white(pixel: u32) -> u32 {
+    let [b, g, r, a] = pixel.to_le_bytes();
+    let add = |v: u8| v.saturating_add(255 - a);
+    u32::from_le_bytes([add(b), add(g), add(r), 255])
+}
+
 /// An owned picture: a screen copy, a pasted or opened image, or a drawn one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Image {

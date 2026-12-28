@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 serde.workspace = true
 toml.workspace = true
+toml_edit = "0.25"
 
 [dev-dependencies]
 serde_json.workspace = true

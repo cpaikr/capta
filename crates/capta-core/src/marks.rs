@@ -7,6 +7,7 @@ use crate::capture::{ToolbarView, View};
 use crate::geom::{Point, Rect};
 use crate::highlight::LevelKind;
 use crate::image::{Canvas, Image};
+use crate::settings::Language;
 
 /// Opaque, because in frozen mode anything see-through would show the live
 /// screen behind the overlay instead of the frozen picture.
@@ -67,14 +68,14 @@ pub fn magnifier_source(cursor: Point) -> Rect {
 /// The text under the magnifier: the cursor position, the size of what is
 /// highlighted or selected, and then which level is highlighted or that Enter
 /// copies. An element needs no word: the highlight shows what it is.
-pub fn label_text(view: &View) -> String {
+pub fn label_text(view: &View, language: Language) -> String {
     let size = view.selection.map_or_else(String::new, |s| format!("    {} \u{d7} {}", s.width(), s.height()));
     let last = match (view.level, view.toolbar) {
-        (Some(LevelKind::Window), _) => "    Window",
-        (Some(LevelKind::WorkArea), _) => "    Screen without taskbar",
-        (Some(LevelKind::Screen), _) => "    Screen",
+        (Some(LevelKind::Window), _) => language.pick("    Window", "    창"),
+        (Some(LevelKind::WorkArea), _) => language.pick("    Screen without taskbar", "    작업 표시줄 제외"),
+        (Some(LevelKind::Screen), _) => language.pick("    Screen", "    전체 화면"),
         // While a size is typed, Enter only ends that.
-        (_, Some(ToolbarView { entry: None, .. })) => "    Enter: copy",
+        (_, Some(ToolbarView { entry: None, .. })) => language.pick("    Enter: copy", "    Enter로 복사"),
         _ => "",
     };
     format!("{}, {}{size}{last}", view.cursor.x, view.cursor.y)
@@ -254,8 +255,11 @@ mod tests {
 
     #[test]
     fn label_shows_position_then_size() {
-        assert_eq!(label_text(&view(-1920, 5, None)), "-1920, 5");
-        assert_eq!(label_text(&view(-10, 5, Some(Rect::new(-30, 0, 10, 20)))), "-10, 5    40 \u{d7} 20");
+        assert_eq!(label_text(&view(-1920, 5, None), Language::English), "-1920, 5");
+        assert_eq!(
+            label_text(&view(-10, 5, Some(Rect::new(-30, 0, 10, 20))), Language::English),
+            "-10, 5    40 \u{d7} 20"
+        );
     }
 
     #[test]
@@ -351,11 +355,12 @@ mod tests {
     #[test]
     fn the_label_says_what_enter_does_only_where_it_does() {
         let mut v = adjusting_view(-500, 90, Rect::new(-900, 90, -500, 301));
-        assert_eq!(label_text(&v), "-500, 90    400 \u{d7} 211    Enter: copy");
+        assert_eq!(label_text(&v, Language::English), "-500, 90    400 \u{d7} 211    Enter: copy");
         v.toolbar.as_mut().expect("a toolbar").entry = Some(Entry::new(Field::Width, 400));
-        assert_eq!(label_text(&v), "-500, 90    400 \u{d7} 211", "Enter ends the typing");
+        assert_eq!(label_text(&v, Language::English), "-500, 90    400 \u{d7} 211", "Enter ends the typing");
         let window = View { level: Some(LevelKind::Window), ..view(1, 2, None) };
-        assert_eq!(label_text(&window), "1, 2    Window");
+        assert_eq!(label_text(&window, Language::English), "1, 2    Window");
+        assert_eq!(label_text(&window, Language::Korean), "1, 2    창");
     }
 
     #[test]

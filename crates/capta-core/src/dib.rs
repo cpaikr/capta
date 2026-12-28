@@ -14,8 +14,7 @@ const BI_BITFIELDS: u32 = 3;
 const BI_ALPHABITFIELDS: u32 = 6;
 
 /// The image as a `CF_DIB` clipboard payload: a `BITMAPINFOHEADER` followed by
-/// bottom-up 32-bit rows. Alpha is forced opaque, because some programs treat
-/// zero alpha as transparent.
+/// bottom-up 32-bit rows. Use white behind transparent pictures for legacy readers.
 pub fn write(image: &Image) -> Vec<u8> {
     let size = image.pixels().len() * 4;
     let mut out = Vec::with_capacity(SHORT + size);
@@ -30,7 +29,7 @@ pub fn write(image: &Image) -> Vec<u8> {
     out.extend_from_slice(&[0u8; 16]); // resolution and palette: unused
     for row in image.pixels().chunks_exact(usize::try_from(image.width()).unwrap_or(1)).rev() {
         for p in row {
-            out.extend_from_slice(&(p | OPAQUE).to_le_bytes());
+            out.extend_from_slice(&crate::image::on_white(*p).to_le_bytes());
         }
     }
     out
@@ -157,8 +156,14 @@ mod tests {
     }
 
     #[test]
+    fn opaque_fallback_composites_on_white() {
+        let bytes = write(&image(2, 1, &[0, 0x8080_0000]));
+        assert_eq!(read(&bytes), Some(image(2, 1, &[0xFFFF_FFFF, 0xFFFF_7F7F])));
+    }
+
+    #[test]
     fn written_bitmaps_are_bottom_up_with_opaque_alpha() {
-        let d = write(&image(2, 2, &[1, 2, 3, 4]));
+        let d = write(&image(2, 2, &[0xFF00_0001, 0xFF00_0002, 0xFF00_0003, 0xFF00_0004]));
         assert_eq!(d.len(), 40 + 16);
         assert_eq!(&d[0..4], &40u32.to_le_bytes());
         assert_eq!(&d[4..8], &2i32.to_le_bytes());
