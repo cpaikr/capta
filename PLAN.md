@@ -67,8 +67,13 @@ first. See milestone 8.
 
 - **Rust and native Windows APIs.** Snagit's slowness is the reason for this
   project, so no webview and no .NET runtime.
+- **English and Korean.** The language button beside Display, or at the top
+  right with floating tools, switches both processes. Until a language is chosen, Korean Windows uses Korean and all other display languages use English.
 - **The editor is a separate process,** the same `capta.exe` started on demand.
-  The tray app stays small, and an editor crash cannot stop captures.
+  The tray app stays small, and an editor crash cannot stop captures. An open
+  or minimised editor handles later requests. Closing the window ends the
+  process and frees its memory, as the owner chose on 2026-12-28. The requested
+  image loads before recent thumbnails, which are skipped when the strip is closed.
 - **egui for the editor and library.** The grid, search and Korean text input are
   too much to build by hand. Microsoft's `windows-reactor` (WinUI) looks more
   native but was still a preview with open crash bugs on 2026-12-17.
@@ -79,6 +84,8 @@ first. See milestone 8.
 - **The editor's tools, look and order of work** were agreed with the owner on
   2026-12-24. Tools come before storage, and new marks are red. Left out: a stamp
   library, a freehand pen and templates.
+- **Expanded canvas** defaults to transparent. Background beside Display sets
+  transparent, white or black for all captures. Text balloons stay white.
 - **Two styles of marks and two layouts,** kept by the owner on 2026-12-24 out of
   the five sets and three layouts shown. The default is marks as from a red pen,
   with tools in two rows. The others are solid marks with text on white cards, and
@@ -169,8 +176,9 @@ first. See milestone 8.
   hard and the owner is content to wait for it.
 - **Elastic License 2.0,** as in `xllock`.
 - **Settings live in a file,** `%LOCALAPPDATA%\capta\settings.toml`, opened from
-  the tray menu and read when each capture starts. A settings window can come
-  once there are enough settings to need one. A mistake in the file is shown
+  the tray menu and read when each capture starts. Settings in the tray and editor
+  controls capture preferences and all three global shortcuts. Apply registers
+  new keys before releasing old ones. A conflict keeps the old settings. A mistake in the file is shown
   once as a notification, and the capture uses the defaults.
 - **The overlay is drawn with GDI and plain memory, not Direct2D.** Measured
   in milestone 1 on the owner's PC (two monitors, 1920 x 2280 desktop, other
@@ -333,8 +341,9 @@ Each one leaves a usable app.
    choose in the Display menu. Covered by tests that work the whole window in both
    layouts on a Mac, with Korean composed as Windows reports it, and looked at in
    pictures rendered there.
-5. **Library.** Grid by day, search, size warning, and the trash with restore
-   and empty. The strip of recent captures and reopening came with the editor.
+5. **Library.** Recent and Trash support Ctrl-click and Shift-click to move or
+   restore groups with edits intact. The grid by day, search, size warning, age-based moves and
+   emptying Trash remain. Library version 2 requires the new build.
 6. **Finishing touches.** Resizing the finished image, shadow.
 7. **Scrolling capture.** The last one for Windows, because it is the hardest.
 8. **macOS.** The whole app: capture, highlighting, hotkeys, menu bar, clipboard,
@@ -401,7 +410,8 @@ graphics card. The rest needs the owner's PC, once and in this order:
    names under the tools in a window half a screen wide, the Display menu, the
    floating tools, a check box, and the reason that shows at a grey button. The
    window redraws behind the open and save dialogs. The wheel zooms and scrolls in
-   even steps, with the mouse and the touchpad.
+   even steps, with the mouse and the touchpad. Switch to Korean in each layout,
+   check the next tray menu and preview, and restore an edited capture from Trash.
 8. **Speed.** From a click on the preview until the editor can be used, less than
    half a second. Its memory in Task Manager, next to the 290 MB in CI. Pull the
    corner of a full-screen capture to several times its size: if the editor gets
@@ -463,6 +473,10 @@ Guesses to test against, not measurements:
   to its first picture, and 0.8 s until a capture of 1600 x 1000 showed. With
   OpenGL, which Mesa drew in software, it was 0.2 s and 0.3 s. The editor's private
   memory was 290 MB instead of 75 to 95 MB (12 starts each, 2026-12-25).
+  Since 2026-12-28 the editor starts reading the image during graphics setup.
+  With a synthetic 1600 x 1000 image on the Mac, the median library read took
+  51 ms alone and 167 ms with 40 thumbnails first (15 runs each, test build).
+  Windows click-to-ready time still needs measuring.
 
 ## Next step
 

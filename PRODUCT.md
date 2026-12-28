@@ -39,7 +39,7 @@ clipboard far more often than as a file.
 - Exported images hold only finished pixels, never what a black-out hides.
 - Terms: capture, picture (a capture or pasted image inside an edit), mark (box,
   arrow, sticker, balloon, highlight, black-out), library.
-- The interface is in English.
+- The interface follows the Windows display language (Korean or English) until the user chooses a language.
 
 ## Product Principles
 

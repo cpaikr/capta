@@ -6,8 +6,9 @@ highlighting with its detection thread, the capture controls (keys,
 adjusting a region, repeat and delay), and the adjust step's toolbar. Milestone 4
 is built too: the editor, saving every capture, and the preview. It runs on the
 Windows machine in CI and has not been tried on a PC yet (see "Waiting for
-Windows" in `PLAN.md`). The grid, search, size warning and trash of the library,
-and scroll stitching, are to come.
+Windows" in `PLAN.md`). The editor and capture controls support Korean and
+English. Recent supports moving captures to Trash and restoring them. The grid,
+search, size warning, emptying Trash and scroll stitching are to come.
 
 ## Three crates
 
@@ -40,7 +41,9 @@ through one trait, `Host`, that `capta` implements.
 | --- | --- |
 | `window` | The window: input to the rules, their result to the screen, saving, and closing |
 | `bars` | The tools, their settings and the status line. `floating` puts the same controls into small bars over the image, and `display` is the menu to choose the layout and the style of marks |
-| `strip`, `overlay` | Recent captures; handles and guides over the image |
+| `strip`, `overlay` | Recent captures and Trash, handles and guides over the image |
+| `preferences` | Draft capture settings, shortcut choices and Windows keyboard help |
+| `language` | The language of each UI thread and its workers, shared with the tray |
 | `view` | Zoom, scrolling and the textures the image is shown with |
 | `draw`, `marks`, `text` | Drawing an edited image, how its marks look in each style, and its fonts and line breaking |
 | `writing` | Typing into a balloon, Korean composition included |
@@ -63,7 +66,8 @@ through one trait, `Host`, that `capta` implements.
 | `screen` | Monitors and their work areas, screen copies and the mouse pointer |
 | `tray`, `clipboard`, `files`, `log` | Tray icon and notifications, clipboard, settings file, log file |
 | `watchdog` | The thread that ends a stuck process |
-| `messages` | Every private message, hotkey and timer number, and posting to the tray's hidden window |
+| `hotkeys` | Windows shortcut registration and committing a settings change |
+| `messages` | Every private message and timer number, and posting to the tray's hidden window |
 
 ## Two processes
 
@@ -88,6 +92,11 @@ those hear that Windows shuts down. It then has the window save, and waits up to
 The tray process never loads egui. The preview is a plain Windows window, and it
 must be hidden before a capture starts so it does not appear in the shot.
 
+The editor remembers an explicit language choice with its other preferences.
+Without one, both processes read the Windows user interface language at startup. The tray reads it
+once at startup and receives changes by window message. Storage and dialog
+threads take the language of the UI that starts the work.
+
 ## Library
 
 Each capture is a folder, named by the milliseconds since 1970 when it was taken,
@@ -109,6 +118,15 @@ tries again every 2 s, in order for each capture, so edits never name a picture
 that is not there. A library that could not be opened is tried again too. The
 window saves 0.8 s after the last change, or at once while it is minimised, before
 it shows another capture, and when it closes.
+
+Version 2 adds an indexed `trashed` flag to each capture in one transaction.
+The editor queues a move after any pending edits. A failed save blocks that move
+and leaves the capture available. Trash keeps all pictures and edits intact.
+A stale clipboard ID cannot reopen a trashed capture. Both lists read 40
+thumbnails per page. The strip tracks selected IDs on that page. Storage
+checks for pending writes on every selected capture before moving or restoring
+the group in one SQLite transaction. On a cold start the storage thread reads the requested
+capture while the graphics device starts. A closed strip skips the list.
 
 The library lives in the user's local app data, outside the repository.
 
@@ -139,7 +157,15 @@ flushed off screen before the next capture starts.
 
 ## Frozen and live capture
 
-The tray registers Print Screen without modifiers so Alt cannot dismiss an
+The editor and tray open the same Settings dialog in the editor process.
+The editor stages a validated update beside settings.toml and sends a bounded
+request to the tray. The tray registers new combinations before renaming the
+file. A conflict or write failure releases the new registrations. On success
+the tray releases obsolete combinations and updates its labels. Swapping two
+actions reuses both registrations. Manual shortcut file edits take effect at
+restart or when the user presses Apply.
+
+By default the tray registers Print Screen without modifiers so Alt cannot dismiss an
 open menu before the hotkey reaches capta. Print Screen and the tray's capture
 command start the same session.
 
@@ -220,6 +246,13 @@ changed together (`Document::whole`). A document is small, so undo keeps whole
 earlier copies of it, and drags work from the copy made at the press. The canvas
 follows its content until it is cropped.
 
+The editor remembers a shared canvas background in `Memory`. Changing it
+invalidates tiles and pixelated covers without modifying the document. The
+view draws a checkerboard behind transparent tiles. Flattening retains
+premultiplied alpha until the PNG encoder converts to straight RGBA. For
+transparent copies Windows offers PNG first and a white-backed DIB as a
+fallback. JPEG uses the same white backing.
+
 `Editor` turns presses, drags and commands into a changed `Document`. The window
 draws the result and never changes it on its own. Text sizes are the one thing
 the rules cannot know, so the window measures and `Editor` places.
@@ -264,5 +297,5 @@ sends a message to another program, so a hung program cannot stall it. The
 same lookup answers a click when nothing highlighted lies under it.
 
 `capta-core` gets plain rectangles and turns them into levels with a kind
-(element, child window, window, work area, screen). The overlay words the kind
-in its label; the core holds no display text.
+(element, child window, window, work area, screen). The core formats the loupe label
+for the language the overlay supplies.

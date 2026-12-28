@@ -168,7 +168,7 @@ What a control says may change, but its place and width stay, as when Copy reads
 ### Two rows
 
 - Tools 58 px, settings 40 px, status 28 px. The image has the rest.
-- From 1050 px on, every button has its name under it. From 938 px on, which is
+- From 1050 px on, every button has its name under it. From 928 px on, which is
   half of a 1920-pixel screen, only the tools do. Below that the names are in
   tooltips.
 
@@ -216,6 +216,24 @@ text beside them.
   on it opens the others.
 - **Tile:** a picture to choose with a caption under it, in the strip and in the
   Display menu. The chosen one has a 2 px orange edge.
+- **Settings** uses a gear at the right end of the status line or beside the
+  floating language button. Global shortcuts and Capture share one draft.
+  Keep the Windows keyboard settings link next to the Print Screen advice.
+  Apply and Cancel stay in the same place on both tabs.
+- **Language:** a quiet, fixed-width text button names the other language in its
+  own script. It sits beside Display in the status line, or to the left of Undo
+  in the floating bar. Switching keeps the current tool, document and zoom.
+- **Recent:** right-click a capture for actions on that capture. Move to Trash
+  comes last, separated from Open and Add. The leftmost button stays put as
+  thumbnails scroll. It switches between Recent and Trash. In Trash each
+  caption says Restore, and clicking the thumbnail restores it. Ctrl-click
+  toggles a thumbnail and Shift-click selects a range without changing the
+  canvas. Checked thumbnails get an orange ring and a check in the upper left.
+  Right-clicking one offers a group action with the count.
+- **Background** sits immediately left of Display. Its square shows the fill
+  or a checkerboard. Floating tools use just the square. A check marks the
+  current choice in the menu. The canvas checkerboard uses 10 pt squares at
+  every zoom level. The paper behind balloon text stays white.
 - **Display menu:** opens from the two sliders at the bottom right. The layouts are
   the window in small, and the styles are marks drawn by the same code as the
   image. A choice shows at once and leaves the menu open, to compare.
