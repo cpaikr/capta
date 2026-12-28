@@ -139,6 +139,10 @@ flushed off screen before the next capture starts.
 
 ## Frozen and live capture
 
+The tray registers Print Screen without modifiers so Alt cannot dismiss an
+open menu before the hotkey reaches capta. Print Screen and the tray's capture
+command start the same session.
+
 The mode is read from settings when a capture starts and stays fixed until it
 ends. It changes only where the pixels come from:
 

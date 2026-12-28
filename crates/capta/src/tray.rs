@@ -32,7 +32,7 @@ pub enum Command {
 impl Command {
     fn text(self) -> PCWSTR {
         match self {
-            Command::Capture => w!("&Capture region\tCtrl+Alt+F12"),
+            Command::Capture => w!("&Capture region\tPrint Screen"),
             Command::Repeat => w!("&Repeat last region\tCtrl+Alt+F11"),
             Command::Delay => w!("Capture after a &delay"),
             Command::CancelDelay => w!("Cancel the &delayed capture"),
@@ -60,7 +60,7 @@ impl Tray {
         data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         data.uCallbackMessage = WM_APP_TRAY;
         data.hIcon = self.icon;
-        copy_wide(&mut data.szTip, "capta: Ctrl+Alt+F12 to capture");
+        copy_wide(&mut data.szTip, "capta: Print Screen to capture");
         // SAFETY: `data` is fully initialised and outlives the call.
         unsafe { Shell_NotifyIconW(NIM_ADD, &raw const data) }.ok()
     }

@@ -22,7 +22,7 @@ use capta_editor::Open;
 use capta_editor::library::CaptureId;
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, VK_F10, VK_F11, VK_F12,
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, VK_F10, VK_F11, VK_SNAPSHOT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, MSG, PBT_APMSUSPEND, PostQuitMessage,
@@ -200,14 +200,16 @@ impl App {
         };
         // Electron apps expose their elements only once asked, so ask early.
         app.detection.warm_up();
-        let modifiers = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
+        let print_screen = "Print Screen";
+        let ctrl_alt = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
         let mut taken = Vec::new();
         let hotkeys = [
-            (HOTKEY_CAPTURE, VK_F12, "Ctrl+Alt+F12"),
-            (HOTKEY_REPEAT, VK_F11, "Ctrl+Alt+F11"),
-            (HOTKEY_EDITOR, VK_F10, "Ctrl+Alt+F10"),
+            // Alt can dismiss a menu before Windows delivers WM_HOTKEY.
+            (HOTKEY_CAPTURE, MOD_NOREPEAT, VK_SNAPSHOT, print_screen),
+            (HOTKEY_REPEAT, ctrl_alt, VK_F11, "Ctrl+Alt+F11"),
+            (HOTKEY_EDITOR, ctrl_alt, VK_F10, "Ctrl+Alt+F10"),
         ];
-        for (id, key, text) in hotkeys {
+        for (id, modifiers, key, text) in hotkeys {
             // SAFETY: registers a hotkey for our own window; Windows removes it
             // when the window is destroyed.
             if let Err(e) = unsafe { RegisterHotKey(Some(hwnd), id, modifiers, u32::from(key.0)) } {
@@ -216,9 +218,14 @@ impl App {
             }
         }
         if !taken.is_empty() {
+            let help = if taken.contains(&print_screen) {
+                "Close other capture apps, turn off Print Screen for screen snipping in Windows Keyboard settings, then restart capta."
+            } else {
+                "Use the tray menu instead."
+            };
             app.tray.notify(
                 "capta: hotkey unavailable",
-                &format!("{} is used by another program. Use the tray menu instead.", taken.join(" and ")),
+                &format!("Could not register {}. {help}", taken.join(" and ")),
                 true,
             );
         }

@@ -14,7 +14,7 @@ Chosen by the owner on 2026-12-17.
 - Optionally adjust what a click or drag selected before it is copied: nudge
   its edges or type its size on a small toolbar, then click inside it or press
   Enter. Off by default, because it adds a step to every capture.
-- Delayed capture, for menus.
+- Capture open menus with Print Screen, or start a delayed capture.
 - Repeat the last region with one hotkey.
 - Scrolling capture: you scroll by hand while capta stitches the frames.
 - Optionally include the mouse cursor.
@@ -160,8 +160,9 @@ first. See milestone 8.
   The proposed default is frozen.
 - **New code, not a grown prototype.** The prototype tested one risk and was not
   designed to carry an editor or more capture modes. It stays in `reference/`.
-- **Ctrl+Alt+F12 during development,** because Snagit still owns Print Screen.
-  Move to Print Screen when capta replaces it.
+- **Print Screen starts capture** now that the owner is retiring Snagit.
+  It avoids Alt, which can dismiss a menu before the shortcut reaches capta.
+  Frozen mode keeps the menu in the picture while selecting.
 - **Capture controls come before the editor,** including repeat and delay. They
   build on the capture code, the editor does not depend on them, and the owner
   uses capture every day meanwhile. Scrolling capture stays last, because it is
@@ -361,7 +362,7 @@ it, see `scripts/windows-check.ps1`. It has one small screen at 100 % and no
 graphics card. The rest needs the owner's PC, once and in this order:
 
 1. **Start.** `cargo run --release`, then set `adjust_region = true` with "Open
-   settings file". Press Ctrl+Alt+F12 at once after choosing that, about ten
+   settings file". Press Print Screen at once after choosing that, about ten
    times: each press starts a capture. If one does not, the hotkey is lost while
    the file opens, which one line in `app.rs` mends.
 2. **Capture** on both monitors, frozen and live. A quick drag right after the
@@ -378,7 +379,7 @@ graphics card. The rest needs the owner's PC, once and in this order:
    - Click a window that hangs below the smaller one. The copy should have no black
      strip.
 3. **Capture over a program that runs as administrator.** Click into Task
-   Manager, press Ctrl+Alt+F12, move over Task Manager, click a harmless spot,
+   Manager, press Print Screen, move over Task Manager, click a harmless spot,
    press Esc. The crosshair should follow, the click should take the capture. If
    it stands still and the click reaches Task Manager, Windows keeps the mouse
    from capta there, and the capture should end with a message that says so.
@@ -464,6 +465,9 @@ Guesses to test against, not measurements:
   memory was 290 MB instead of 75 to 95 MB (12 starts each, 2026-12-25).
 
 ## Next step
+
+Check Print Screen on Windows with an open right-click menu and submenu.
+Confirm both stay visible while dragging and appear in the copy in frozen mode.
 
 Go through "Waiting for Windows" on the owner's PC, in one sitting.
 Then discuss with the owner whether two features stay: stickers that line up

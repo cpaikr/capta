@@ -8,13 +8,21 @@ and mark it up in a quick editor if needed. Past captures stay in a searchable
 library on your PC.
 
 **Status:** milestones 1 to 4 of [PLAN.md](PLAN.md) are built. Capture works:
-Ctrl+Alt+F12 or the tray menu, then click the highlighted control, scroll to
+Print Screen or the tray menu, then click the highlighted control, scroll to
 widen it out to the window or screen, or drag a region. The result is on the
 clipboard. Ctrl+Alt+F11 copies the last region again, and the tray menu offers
 a delayed capture. The selection can optionally be adjusted on screen first, with
 a toolbar for its size. The editor is built but has not been tried on a PC yet.
 Of the library, captures are saved and can be opened again; browsing by day,
 search and the trash are still to come.
+
+**To capture an open menu**, right-click in the app, press **Print Screen**,
+then drag around the menu. Keep the default `capture = "frozen"` so the menu
+stays in the picture while you select.
+
+If Print Screen opens another capture app, quit that app. If Windows opens
+Snipping Tool, turn off the [Print Screen shortcut](https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows)
+in Settings > Accessibility > Keyboard. Restart capta to register the key.
 
 ### Capture keys
 

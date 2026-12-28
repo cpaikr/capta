@@ -128,6 +128,14 @@ $window.Runspace = $space
     $target.form = $form
     $button = [Windows.Forms.Button]@{ Text = 'Click'; Location = '60, 50'; Size = '200, 100' }
     $button.Add_Click({ $target.clicks++ })
+    # A distinctive patch inside a real right-click menu, away from its edges.
+    $popup = [Windows.Forms.ContextMenuStrip]::new()
+    $patch = [Windows.Forms.Panel]@{ Size = '80, 40'; BackColor = 'Magenta' }
+    [void]$popup.Items.Add([Windows.Forms.ToolStripControlHost]::new($patch))
+    $popup.Add_Opened({ $target.patch = $patch.PointToScreen([Drawing.Point]::new(40, 20)) })
+    $popup.Add_Closed({ $target.patch = $null })
+    $target.popup = $popup
+    $button.ContextMenuStrip = $popup
     $form.Controls.Add($button)
     $form.Add_Shown({ $target.at = $button.RectangleToScreen($button.ClientRectangle); $form.Activate() })
     [void]$form.ShowDialog()
@@ -149,8 +157,8 @@ function Free {
   [Win]::Click($x, $y)
   Until 'a click reaches the button' { $target.clicks -eq $before + 1 }
 }
-function Start-Capture([string]$keys = '^%{F12}') {
-  if ($keys) { Keys $keys }
+function Start-Capture([switch]$Delayed) {
+  if (-not $Delayed) { [Win]::Press(0x2C, 0) } # VK_SNAPSHOT (Print Screen)
   Logged 'capta' 'capture started'
   Until 'the overlay is there' { [Win]::Shown('capta.overlay') }
   Start-Sleep -Milliseconds 600 # to find what is under the pointer
@@ -170,7 +178,7 @@ function Menu {
   Press ([Win]::FindWindow('Shell_TrayWnd', 0)) 'Show Hidden Icons'
   $hidden = 'TopLevelWindowForOverflowXamlIsland'
   Until 'the hidden icons' { [Win]::Shown($hidden) }
-  Press ([Win]::FindWindow($hidden, 0)) 'capta: Ctrl+Alt+F12 to capture' -Right
+  Press ([Win]::FindWindow($hidden, 0)) 'capta: Print Screen to capture' -Right
   Until 'the tray menu' { [Win]::Shown('#32768') }
 }
 function Preview { Until 'the preview is there' { [Win]::Shown('capta.preview') } }
@@ -209,7 +217,7 @@ try {
     Start-Capture
     Keys 'd'
     Until 'the countdown is there' { [Win]::Shown('capta.countdown') }
-    Start-Capture ''
+    Start-Capture -Delayed
     if ([Win]::Shown('capta.countdown')) { throw 'the countdown is still there' }
     Finish "a delayed capture, $n" { Keys '{ENTER}' } $button
   }
@@ -222,6 +230,28 @@ try {
   [void][Win]::CloseClipboard()
   Logged 'capta' 'saved to the library'
   Free
+
+  # Print Screen should freeze the menu with the default settings. Close it
+  # before dragging so a fresh desktop copy at the end would fail this test.
+  [Win]::RightClick($x, $y)
+  Until 'the context menu is open' { $target.patch }
+  $point = $target.patch
+  Start-Sleep -Milliseconds 500
+  Start-Capture
+  [void]$target.form.BeginInvoke([Action]$target.popup.Hide)
+  Until 'the context menu has closed' { $null -eq $target.patch }
+  $left, $top = ($point.X - 10), ($point.Y - 10)
+  Finish 'a menu frozen before selection' {
+    [Win]::Drag($left, $top, $left + 19, $top + 19)
+  } (Copy-Of $left $top 20 20)
+  Until 'the copied image contains the menu patch' {
+    $shot = try { [Windows.Forms.Clipboard]::GetImage() } catch {}
+    if (-not $shot) { return $false }
+    try {
+      $shot.Width -eq 20 -and $shot.Height -eq 20 -and
+        ($shot.GetPixel(10, 10).ToArgb() -band 0xffffff) -eq 0xff00ff
+    } finally { $shot.Dispose() }
+  }
 
   Settings "capture = `"live`"`nadjust_region = true"
   Start-Capture
