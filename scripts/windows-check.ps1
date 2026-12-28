@@ -130,8 +130,12 @@ $window.Runspace = $space
     $button.Add_Click({ $target.clicks++ })
     # A distinctive patch inside a real right-click menu, away from its edges.
     $popup = [Windows.Forms.ContextMenuStrip]::new()
-    $patch = [Windows.Forms.Panel]@{ Size = '80, 40'; BackColor = 'DeepPink' }
-    [void]$popup.Items.Add([Windows.Forms.ToolStripControlHost]::new($patch))
+    # A menu sizes an empty panel down to zero unless it has a minimum.
+    $patch = [Windows.Forms.Panel]@{ MinimumSize = '80, 40'; BackColor = 'DeepPink' }
+    $item = [Windows.Forms.ToolStripControlHost]::new($patch)
+    $item.AutoSize = $false
+    $item.Size = $patch.MinimumSize
+    [void]$popup.Items.Add($item)
     $patch.Add_Paint({
         $middle = [Drawing.Point]::new($patch.ClientSize.Width / 2, $patch.ClientSize.Height / 2)
         $target.patch = $patch.PointToScreen($middle)
