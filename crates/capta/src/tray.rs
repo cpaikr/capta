@@ -1,18 +1,17 @@
 //! The notification-area icon, its menu, and the messages it shows.
 
-use capta_core::marks::icon;
 use capta_core::shortcuts::Shortcuts;
 use capta_editor::language::tr;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_ERROR, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyMenu, GetSystemMetrics, HICON, ICONINFO, MF_SEPARATOR,
-    MF_STRING, PostMessageW, SM_CXSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
+    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetSystemMetrics, HICON, IMAGE_ICON, LR_DEFAULTCOLOR,
+    LoadImageW, MF_SEPARATOR, MF_STRING, PostMessageW, SM_CXSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
 };
 use windows::core::{HSTRING, PCWSTR, Result};
 
@@ -107,9 +106,10 @@ impl Tray {
 impl Drop for Tray {
     fn drop(&mut self) {
         let data = self.data();
-        // SAFETY: removes our own icon.
+        // SAFETY: Windows copies the notification icon. We own the handle returned by LoadImageW.
         unsafe {
             let _ = Shell_NotifyIconW(NIM_DELETE, &raw const data);
+            let _ = DestroyIcon(self.icon);
         }
     }
 }
@@ -168,20 +168,14 @@ fn copy_wide(dst: &mut [u16], text: &str) {
 
 /// The program's icon, at the size the notification area uses.
 fn make_icon() -> Result<HICON> {
-    // SAFETY: GetSystemMetrics has no preconditions.
-    let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
-    let image = icon(size);
-    // SAFETY: the colour bitmap is built from exactly size * size pixels, and
-    // the mask is all zeros; with a 32-bit colour bitmap the alpha channel
-    // decides transparency. Both are copied into the icon and deleted here.
+    // SAFETY: resource 1 in capta.rc belongs to this executable. A pointer
+    // with only its low word set names an integer resource (MAKEINTRESOURCE).
     unsafe {
-        let color = CreateBitmap(size, size, 1, 32, Some(image.pixels().as_ptr().cast()));
-        let mask = CreateBitmap(size, size, 1, 1, None);
-        let info = ICONINFO { fIcon: true.into(), hbmMask: mask, hbmColor: color, ..Default::default() };
-        let made = CreateIconIndirect(&raw const info);
-        let _ = DeleteObject(mask.into());
-        let _ = DeleteObject(color.into());
-        made
+        let module = GetModuleHandleW(None)?;
+        let size = GetSystemMetrics(SM_CXSMICON).max(16);
+        let resource = PCWSTR(std::ptr::without_provenance(1));
+        let icon = LoadImageW(Some(module.into()), resource, IMAGE_ICON, size, size, LR_DEFAULTCOLOR)?;
+        Ok(HICON(icon.0))
     }
 }
 

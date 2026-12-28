@@ -6,7 +6,6 @@
 use crate::capture::{ToolbarView, View};
 use crate::geom::{Point, Rect};
 use crate::highlight::LevelKind;
-use crate::image::{Canvas, Image};
 use crate::settings::Language;
 
 /// Opaque, because in frozen mode anything see-through would show the live
@@ -211,22 +210,6 @@ fn selection_change(old: Option<Rect>, new: Option<Rect>, frame: i32) -> Vec<Rec
     old.into_iter().chain(new).flat_map(|r| r.inflate(frame).subtract(&both)).collect()
 }
 
-/// The icon of the tray and of the editor's window: a crosshair in a frame.
-pub fn icon(size: i32) -> Image {
-    let mut px = vec![0; usize::try_from(size * size).unwrap_or(0)];
-    let line = (size / 16).max(1);
-    let mut c = Canvas::new(&mut px, size, size).expect("callers ask for at least 16 pixels");
-    let all = c.bounds();
-    c.fill(all.inflate(-line), LOUPE_FRAME);
-    c.outline(all, line * 2, ACCENT);
-    // Both bars run from `from` to `to`, and `arm` further at each end.
-    let (from, to) = (size / 2 - line / 2, size / 2 + (line + 1) / 2);
-    let arm = size / 5;
-    c.fill(Rect::new(from - arm, from, to + arm, to), ACCENT);
-    c.fill(Rect::new(from, from - arm, to, to + arm), ACCENT);
-    Image::from_pixels(size, size, px).expect("as many pixels as the canvas had")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,14 +380,5 @@ mod tests {
         let s = Style::for_dpi(96);
         let m = Marks::layout(&view(-500, 300, None), MONITOR, &s, (100, 16));
         assert_eq!(m.changed(&m, &s), vec![m.loupe.expect("a loupe").bounds]);
-    }
-
-    #[test]
-    fn icon_is_opaque_at_the_edge_and_centre() {
-        let image = icon(16);
-        let at = |x: i32, y: i32| image.pixels()[usize::try_from(y * 16 + x).expect("in range")];
-        assert_eq!(at(0, 0), ACCENT);
-        assert_eq!(at(8, 8), ACCENT);
-        assert_eq!(at(4, 4), LOUPE_FRAME);
     }
 }

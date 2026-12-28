@@ -12,7 +12,7 @@ capta-core.workspace = true
 # itself, because Excel puts text and an image on it at once and egui would
 # then paste only the text.
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "default_fonts", "wgpu_no_default_features"] }
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25.10", default-features = false, features = ["ico", "jpeg", "png"] }
 # With SQLite built in, so nothing has to be installed.
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde.workspace = true

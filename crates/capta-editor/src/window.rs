@@ -88,12 +88,11 @@ fn fit(size: Vec2, screen: Rect, scale: f32) -> (Pos2, Vec2) {
 }
 
 fn window_icon() -> egui::IconData {
-    let icon = capta_core::marks::icon(64);
-    let rgba = icon.pixels().iter().flat_map(|p| {
-        let [b, g, r, a] = p.to_le_bytes();
-        [r, g, b, a]
-    });
-    egui::IconData { rgba: rgba.collect(), width: 64, height: 64 }
+    let icon =
+        image::load_from_memory_with_format(include_bytes!("../../../assets/capta.ico"), image::ImageFormat::Ico)
+            .expect("valid bundled capta icon")
+            .into_rgba8();
+    egui::IconData { width: icon.width(), height: icon.height(), rgba: icon.into_raw() }
 }
 
 struct News {
@@ -1153,6 +1152,15 @@ fn docked(panel: Panel, height: f32, (x, y): (i8, i8)) -> Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_uses_the_full_size_app_icon() {
+        let icon = window_icon();
+        assert_eq!((icon.width, icon.height), (256, 256));
+        assert_eq!(icon.rgba[3], 0, "transparent corner");
+        let dot = (128 * 256 + 148) * 4;
+        assert_eq!(&icon.rgba[dot..dot + 4], &[45, 224, 190, 255]);
+    }
 
     #[test]
     fn the_window_opens_inside_the_screen() {

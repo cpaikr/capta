@@ -114,7 +114,11 @@ two layouts, and between two styles of marks, in the Display menu.
 
 ## Colors
 
-Neutral greys and one orange.
+The app icon uses teal capture brackets around a white C with a teal dot on a dark
+teal background. Export `assets/capta.svg` to `assets/capta.ico` at 16, 20, 24,
+32, 40, 48, 64, 96, 128 and 256 px.
+
+The editor controls use neutral greys and one orange.
 
 ### Primary
 

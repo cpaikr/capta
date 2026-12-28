@@ -33,7 +33,7 @@ through one trait, `Host`, that `capta` implements.
 | `input` | Which mouse input and capture keys the hooks swallow, and which presses they report |
 | `geom`, `image` | Rectangles, pixel buffers, the frozen or live backdrop |
 | `dib` | Bitmaps as the Windows clipboard holds them |
-| `marks` | Layout of the selection frame, handles, crosshair and loupe, what to repaint, and the program's icon |
+| `marks` | Layout and repainting of the selection frame, handles, crosshair and loupe |
 | `preview` | Layout of the preview in the corner |
 | `settings` | The settings file format and its defaults |
 
@@ -71,7 +71,9 @@ through one trait, `Host`, that `capta` implements.
 
 ## Two processes
 
-Both run the same `capta.exe`.
+Both run the same `capta.exe`. The Windows build embeds `assets/capta.ico` as
+resource 1. The tray loads that resource and the editor reads the same file at
+compile time.
 
 | Process | Job | Lifetime |
 | --- | --- | --- |
