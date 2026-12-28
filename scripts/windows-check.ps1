@@ -352,7 +352,11 @@ try {
   Write-Host '--  an edit just before Windows shuts down'
   $r = [Win]::Frame($h)
   Press $h 'Box'
+  Until 'the box tool is active' { Control $h 'Line width 3' }
   [Win]::Drag(($r.l + $r.r) / 2 - 50, ($r.t + $r.b) / 2 - 50, ($r.l + $r.r) / 2 + 50, ($r.t + $r.b) / 2 + 50)
+  # The shutdown message goes to a separate thread and can overtake the
+  # mouse release. Wait for a selected mark, without waiting for autosave.
+  Until 'the editor accepted the box' { Control $h 'Delete (Del)' }
   [void][Win]::SendMessage([Win]::FindWindow('capta.editor', 0), 0x16, 1, 0) # WM_ENDSESSION
   Logged 'editor' 'editor closed'
   Keys '^%{F10}'
