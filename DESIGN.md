@@ -234,7 +234,7 @@ same in both.
 | Arrow | Bends upwards, with an open head | Straight, with a filled head |
 | Number, letter | In a drawn ring, on white | On a filled disc, white or, if the disc is light, dark |
 | Check | A tick alone | A tick on the disc |
-| Text | Coloured words with white behind them, and a bent arrow | Dark words on a white card, and a line that ends in a dot |
+| Text | Coloured words on opaque white with 4 px corners, no border or blur, and a bent arrow | Dark words on a white card, and a line that ends in a dot |
 
 Lines have a white edge of 1 to 1.75 px, so that they show on dark and on red.
 Words have a contrast of at least 4.5 against the white behind them in all eight

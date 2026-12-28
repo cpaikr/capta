@@ -54,9 +54,8 @@ pub fn sticker(ctx: &mut RenderContext, style: Style, at: Point, size: f64, colo
 /// Returns the colour for the words.
 pub fn balloon(ctx: &mut RenderContext, style: Style, body: Rect, line: Option<Line>, size: f64, color: Rgba) -> Rgba {
     if style == Style::Pen {
-        // Enough white to read the words on anything.
-        ctx.set_paint(WHITE.with_alpha(0.88));
-        ctx.fill_blurred_rounded_rect(&body.inflate(-4.0, -4.0), 8.0, 3.0);
+        let paper = RoundedRect::from_rect(body.inflate(-4.0, -4.0), 4.0);
+        fill(ctx, &paper.to_path(0.1), WHITE);
         if let Some(line) = line {
             pen_arrow(ctx, line, size * 0.1 + 0.6, color);
         }

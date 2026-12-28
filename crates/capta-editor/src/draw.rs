@@ -524,6 +524,20 @@ mod tests {
     }
 
     #[test]
+    fn pen_balloon_has_a_clean_white_edge() {
+        let area = Rect::new(10, 10, 50, 54);
+        let note = Shape::Balloon { area, tip: None, text: "d".into(), line: None };
+        let doc = document(vec![picture(0, Rect::new(0, 0, 60, 64))], vec![mark(note, Looks::default().balloon)]);
+        for background in [0xFF00_0000, 0xFFFF_FFFF, 0xFFFF_0000] {
+            let page = Image::from_pixels(60, 64, vec![background; 60 * 64]).unwrap();
+            let image = painter(&page).flatten(&doc, doc.canvas).unwrap();
+            assert_eq!(pixel(&image, 13, 32), background);
+            assert_eq!(pixel(&image, 14, 32), 0xFFFF_FFFF);
+            assert_eq!(pixel(&image, 19, 32), 0xFFFF_FFFF);
+        }
+    }
+
+    #[test]
     fn pasting_after_a_crop_or_edge_cut_keeps_balloon_text_out_of_the_new_space() {
         let mut painter = painter(&noise(400, 300));
         let below = noise(400, 100);
