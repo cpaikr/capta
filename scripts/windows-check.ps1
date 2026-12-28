@@ -130,9 +130,12 @@ $window.Runspace = $space
     $button.Add_Click({ $target.clicks++ })
     # A distinctive patch inside a real right-click menu, away from its edges.
     $popup = [Windows.Forms.ContextMenuStrip]::new()
-    $patch = [Windows.Forms.Panel]@{ Size = '80, 40'; BackColor = 'Magenta' }
+    $patch = [Windows.Forms.Panel]@{ Size = '80, 40'; BackColor = 'DeepPink' }
     [void]$popup.Items.Add([Windows.Forms.ToolStripControlHost]::new($patch))
-    $popup.Add_Opened({ $target.patch = $patch.PointToScreen([Drawing.Point]::new(40, 20)) })
+    $patch.Add_Paint({
+        $middle = [Drawing.Point]::new($patch.ClientSize.Width / 2, $patch.ClientSize.Height / 2)
+        $target.patch = $patch.PointToScreen($middle)
+      })
     $popup.Add_Closed({ $target.patch = $null })
     $target.popup = $popup
     $button.ContextMenuStrip = $popup
@@ -235,8 +238,18 @@ try {
   # before dragging so a fresh desktop copy at the end would fail this test.
   [Win]::RightClick($x, $y)
   Until 'the context menu is open' { $target.patch }
-  $point = $target.patch
   Start-Sleep -Milliseconds 500
+  $point = $target.patch
+  # Compare against the menu as actually painted on the desktop. Check that
+  # this pixel belongs to the patch before using it as the reference.
+  Picture 'menu-open'
+  $screen = [Drawing.Bitmap]::new((Join-Path $out 'menu-open.png'))
+  $origin = [Windows.Forms.SystemInformation]::VirtualScreen
+  $expected = $screen.GetPixel(($point.X - $origin.X), ($point.Y - $origin.Y))
+  $screen.Dispose()
+  if ($expected.R -lt 200 -or $expected.G -gt 80 -or $expected.B -lt 100) {
+    throw "menu patch not visible at $point before Print Screen, saw $expected"
+  }
   Start-Capture
   [void]$target.form.BeginInvoke([Action]$target.popup.Hide)
   Until 'the context menu has closed' { $null -eq $target.patch }
@@ -244,14 +257,19 @@ try {
   Finish 'a menu frozen before selection' {
     [Win]::Drag($left, $top, $left + 19, $top + 19)
   } (Copy-Of $left $top 20 20)
-  Until 'the copied image contains the menu patch' {
-    $shot = try { [Windows.Forms.Clipboard]::GetImage() } catch {}
-    if (-not $shot) { return $false }
-    try {
-      $shot.Width -eq 20 -and $shot.Height -eq 20 -and
-        ($shot.GetPixel(10, 10).ToArgb() -band 0xffffff) -eq 0xff00ff
-    } finally { $shot.Dispose() }
+  Until 'the menu selection is on the clipboard' {
+    $script:shot = try { [Windows.Forms.Clipboard]::GetImage() } catch {}
+    $null -ne $shot
   }
+  try {
+    $shot.Save((Join-Path $out 'menu-copy.png'), [Drawing.Imaging.ImageFormat]::Png)
+    if ($shot.Width -ne 20 -or $shot.Height -ne 20) { throw "unexpected clipboard size $($shot.Size)" }
+    $actual = $shot.GetPixel(10, 10)
+    if (($actual.ToArgb() -band 0xffffff) -ne ($expected.ToArgb() -band 0xffffff)) {
+      throw "menu pixel at $point was $expected before Print Screen and $actual in the copy"
+    }
+    Write-Host 'ok  the copied image contains the menu patch'
+  } finally { $shot.Dispose() }
 
   Settings "capture = `"live`"`nadjust_region = true"
   Start-Capture
