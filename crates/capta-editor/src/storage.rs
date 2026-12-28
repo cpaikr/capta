@@ -14,7 +14,8 @@ use capta_core::edit::{Document, ImageId};
 use capta_core::image::Image;
 
 use crate::draw::Painter;
-use crate::library::{CaptureId, Library, Memory, Saved, Source};
+use crate::language::{self, tr};
+use crate::library::{CaptureId, Library, Listing, Memory, Saved, Source};
 
 /// How many captures the strip shows.
 const RECENT: u32 = 40;
@@ -37,8 +38,9 @@ pub enum Job {
     Load(CaptureId),
     /// Load a capture as one finished image, to add it to another. The number
     /// comes back with it.
-    Flatten(CaptureId, u32),
-    Recent,
+    Flatten(CaptureId, u32, crate::library::Background),
+    List(Listing),
+    Trash(Vec<CaptureId>, bool),
     Remember(Memory),
     /// Say when everything before this was tried, and what still failed.
     Flush(Sender<Result<(), String>>),
@@ -47,11 +49,18 @@ pub enum Job {
 pub enum Done {
     Loaded(CaptureId, Result<Box<Saved>, String>),
     Flattened(u32, Result<Image, String>),
-    Recent(Result<Vec<(CaptureId, Image)>, String>),
+    Listed(Listing, Result<Page, String>),
+    Trashed(Vec<CaptureId>, bool, Result<(), String>),
+    PreferenceFailed,
     /// Something could not be written, and is tried again until it is.
     Failed(String),
     /// Everything is written after all.
     Recovered,
+}
+
+pub struct Page {
+    pub captures: Vec<(CaptureId, Option<Image>)>,
+    pub more: bool,
 }
 
 pub struct Storage {
@@ -77,7 +86,14 @@ impl Storage {
         let known = library.is_ok();
         let mut worker =
             Worker { dir: dir.clone(), library, known, painter: None, owed: Vec::new(), behind: false, answer };
-        let thread = thread::Builder::new().name("storage".into()).spawn(move || worker.run(&inbox)).ok();
+        let language = language::current();
+        let thread = thread::Builder::new()
+            .name("storage".into())
+            .spawn(move || {
+                language::set(language);
+                worker.run(&inbox);
+            })
+            .ok();
         Storage { dir, jobs: Some(jobs), done, thread }
     }
 
@@ -103,8 +119,12 @@ impl Storage {
         self.send(Job::Flush(answer));
         match written.recv_timeout(PATIENCE) {
             Ok(written) => written,
-            Err(RecvTimeoutError::Timeout) => Err("Some edits are still being saved.".into()),
-            Err(RecvTimeoutError::Disconnected) => Err("The capture library stopped.".into()),
+            Err(RecvTimeoutError::Timeout) => {
+                Err(tr("Some edits are still being saved.", "편집 내용을 저장하고 있습니다.").into())
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                Err(tr("The capture library stopped.", "보관함이 응답하지 않습니다.").into())
+            }
         }
     }
 
@@ -169,22 +189,32 @@ impl<F: FnMut(Done)> Worker<F> {
                 let saved = self.load(id).map(Box::new);
                 (self.answer)(Done::Loaded(id, saved));
             }
-            Job::Flatten(id, number) => {
+            Job::Flatten(id, number, background) => {
+                self.painter.get_or_insert_default().set_background(background);
                 let flat = self.load(id).and_then(|s| flatten(self.painter.get_or_insert_default(), &s));
                 (self.answer)(Done::Flattened(number, flat));
             }
-            Job::Recent => {
-                let small = |l: &Library| {
-                    let ids = l.recent(RECENT)?;
-                    Ok(ids.into_iter().filter_map(|id| Some((id, l.small(id).ok()?))).collect())
-                };
-                let recent = self.library().and_then(small);
-                (self.answer)(Done::Recent(recent));
+            Job::List(listing) => {
+                let result = self.library().and_then(|library| {
+                    let offset = i64::from(listing.page) * i64::from(RECENT);
+                    let mut ids = library.list(listing, RECENT + 1, offset)?;
+                    let more = ids.len() > RECENT as usize;
+                    ids.truncate(RECENT as usize);
+                    // A missing thumbnail must never make a capture impossible to restore.
+                    let captures = ids.into_iter().map(|id| (id, library.small(id).ok())).collect();
+                    Ok(Page { captures, more })
+                });
+                (self.answer)(Done::Listed(listing, result));
             }
-            Job::Remember(_) if !self.known => {}
+            Job::Trash(ids, trash) => {
+                let result = self.ready(&ids).and_then(|library| library.set_trashed(&ids, trash));
+                (self.answer)(Done::Trashed(ids, trash, result));
+            }
             Job::Remember(memory) => {
-                // Not worth a word to someone who is closing the window.
-                let _ = self.library().and_then(|l| l.remember(&memory));
+                language::set(memory.language());
+                if !self.known || self.library().and_then(|l| l.remember(&memory)).is_err() {
+                    (self.answer)(Done::PreferenceFailed);
+                }
             }
             Job::Flush(done) => {
                 let _ = done.send(self.settle());
@@ -245,18 +275,26 @@ impl<F: FnMut(Done)> Worker<F> {
     }
 
     fn load(&mut self, id: CaptureId) -> Result<Saved, String> {
+        self.ready(&[id])?.load(id)
+    }
+
+    fn ready(&mut self, ids: &[CaptureId]) -> Result<&Library, String> {
         let _ = self.settle();
-        if self.owed.iter().any(|(owed, _)| *owed == id) {
+        if self.owed.iter().any(|(owed, _)| ids.contains(owed)) {
             // The library has only an older state of it.
-            return Err("This capture is still being saved. Try again in a moment.".into());
+            return Err(tr(
+                "This capture is still being saved. Try again in a moment.",
+                "캡처를 저장하고 있습니다. 잠시 후 다시 시도하세요.",
+            )
+            .into());
         }
-        self.library()?.load(id)
+        self.library()
     }
 }
 
 fn flatten(painter: &mut Painter, saved: &Saved) -> Result<Image, String> {
     painter.clear();
-    let large = || "This capture is too large to add.".to_owned();
+    let large = || tr("This capture is too large to add.", "이 캡처는 너무 커서 추가할 수 없습니다.").to_owned();
     for (id, image) in &saved.images {
         painter.store(*id, image).ok_or_else(large)?;
     }
@@ -296,6 +334,10 @@ mod tests {
         assert!(matches!(storage.next(), Some(Done::Failed(_))));
         let saved = Library::open(&dir).expect("open").load(id).expect("it still opens");
         assert_eq!(saved.doc.pictures.len(), 1, "edits never refer to a picture that is not there");
+        storage.send(Job::Trash(vec![id], true));
+        assert!(flush(&storage).is_err());
+        assert!(matches!(storage.next(), Some(Done::Trashed(target, true, Err(_))) if target == [id]));
+        assert_eq!(Library::open(&dir).expect("open").recent(1).expect("recent"), [id]);
         // The window can be on another capture by now.
         let other = storage.add(image(0xFF44_4444));
         assert!(flush(&storage).is_err());

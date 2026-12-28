@@ -16,13 +16,14 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::files;
+use crate::language::{Language, tr};
 
 /// The longest side of the small pictures in the list of recent captures.
 pub const THUMBNAIL: i32 = 320;
 /// How long to wait for the other process.
 const BUSY: Duration = Duration::from_secs(5);
 /// The layout of the database, kept in its `user_version`.
-const VERSION: i32 = 1;
+const VERSION: i32 = 2;
 const TABLES: &str = "
     CREATE TABLE capture (
         id INTEGER PRIMARY KEY,
@@ -66,10 +67,22 @@ pub enum Layout {
     Floating,
 }
 
+/// Fill behind the pictures and marks, shared across captures.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Background {
+    #[default]
+    Transparent,
+    White,
+    Black,
+}
+
 /// What the editor remembers from one time to the next.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Memory {
+    /// None follows the Windows display language until the first explicit choice.
+    pub language: Option<Language>,
+    pub background: Background,
     pub looks: Looks,
     pub layout: Layout,
     /// The window's size in points.
@@ -78,23 +91,38 @@ pub struct Memory {
     pub recent: bool,
 }
 
+impl Memory {
+    pub fn language(&self) -> Language {
+        self.language.unwrap_or_else(crate::language::display_language)
+    }
+}
+
+/// The strip reads just one page, even if Trash holds years of captures.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Listing {
+    pub trash: bool,
+    pub page: u32,
+}
+
 pub struct Library {
     dir: PathBuf,
     db: Connection,
 }
 
-const GONE: &str = "This capture is no longer in the library.";
+fn gone() -> &'static str {
+    tr("This capture is no longer in the library.", "이 캡처는 보관함에 없습니다.")
+}
 
 /// A sentence for the log or the user.
 type Result<T> = std::result::Result<T, String>;
 
 #[expect(clippy::needless_pass_by_value, reason = "for map_err")]
 fn failed(e: rusqlite::Error) -> String {
-    format!("The capture library could not be used: {e}")
+    format!("{} {e}", tr("The capture library could not be used:", "보관함을 사용할 수 없습니다."))
 }
 
 fn unwritable(e: &std::io::Error) -> String {
-    format!("The capture library could not be written: {e}")
+    format!("{} {e}", tr("The capture library could not be written:", "보관함에 저장하지 못했습니다."))
 }
 
 impl CaptureId {
@@ -122,13 +150,24 @@ impl Library {
         db.pragma_update(None, "synchronous", "NORMAL").map_err(failed)?;
         let setup = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(failed)?;
         let version: i32 = setup.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(failed)?;
-        match version {
-            VERSION => {}
-            0 => {
-                setup.execute_batch(TABLES).map_err(failed)?;
-                setup.pragma_update(None, "user_version", VERSION).map_err(failed)?;
-            }
-            _ => return Err("The capture library was made by a newer version of capta.".into()),
+        if !(0..=VERSION).contains(&version) {
+            return Err(tr(
+                "The capture library was made by a newer version of capta.",
+                "더 최신 버전의 capta에서 만든 보관함입니다.",
+            )
+            .into());
+        }
+        if version == 0 {
+            setup.execute_batch(TABLES).map_err(failed)?;
+        }
+        if version < 2 {
+            setup
+                .execute_batch(
+                    "ALTER TABLE capture ADD COLUMN trashed INTEGER NOT NULL DEFAULT 0;
+                                 CREATE INDEX by_listing ON capture(trashed, id);",
+                )
+                .map_err(failed)?;
+            setup.pragma_update(None, "user_version", VERSION).map_err(failed)?;
         }
         setup.commit().map_err(failed)?;
         Ok(Library { dir: dir.to_owned(), db })
@@ -176,41 +215,74 @@ impl Library {
     /// Keep the edits, once the pictures they use have been added.
     pub fn keep(&self, id: CaptureId, doc: &Document, small: &Image) -> Result<()> {
         if let Some(p) = doc.pictures.iter().find(|p| !self.picture(id, p.image).exists()) {
-            return Err(format!("Picture {} of this capture is not in the library.", p.image.0));
+            return Err(if crate::language::korean() {
+                format!("보관함에 이 캡처의 {}번 이미지가 없습니다.", p.image.0)
+            } else {
+                format!("Picture {} of this capture is not in the library.", p.image.0)
+            });
         }
         let edits = serde_json::to_string(doc).map_err(|e| e.to_string())?;
         let row = params![id.0, edits, doc.canvas.width(), doc.canvas.height()];
         let sql = "UPDATE capture SET edits = ?2, width = ?3, height = ?4 WHERE id = ?1";
         if self.db.execute(sql, row).map_err(failed)? == 0 {
-            return Err(GONE.into());
+            return Err(gone().into());
         }
         files::write(&self.thumbnail(id), small)
     }
 
     pub fn load(&self, id: CaptureId) -> Result<Saved> {
-        let sql = "SELECT edits FROM capture WHERE id = ?1";
-        let edits: Option<Option<String>> = self.db.query_row(sql, [id.0], |r| r.get(0)).optional().map_err(failed)?;
-        let edits = edits.ok_or(GONE)?;
+        let sql = "SELECT trashed, edits FROM capture WHERE id = ?1";
+        let (trashed, edits): (bool, Option<String>) = self
+            .db
+            .query_row(sql, [id.0], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .map_err(failed)?
+            .ok_or_else(gone)?;
+        if trashed {
+            return Err(tr(
+                "Restore this capture from Trash in Recent.",
+                "최근 캡처의 휴지통에서 이 캡처를 복원하세요.",
+            )
+            .into());
+        }
         let Some(edits) = edits else {
             let first = files::read(&self.picture(id, ImageId(0)))?;
             let mut doc = Document::new();
             doc.add_picture(ImageId(0), first.width(), first.height());
             return Ok(Saved { doc, images: vec![(ImageId(0), first)], next: ImageId(1) });
         };
-        let doc: Document = serde_json::from_str(&edits).map_err(|_| "The edits of this capture could not be read.")?;
+        let doc: Document = serde_json::from_str(&edits).map_err(|_| {
+            tr("The edits of this capture could not be read.", "이 캡처의 편집 내역을 읽을 수 없습니다.")
+        })?;
         let used: std::collections::BTreeSet<u32> = doc.pictures.iter().map(|p| p.image.0).collect();
         let images = used.into_iter().map(ImageId);
         let images = images.map(|i| Ok((i, files::read(&self.picture(id, i))?))).collect::<Result<_>>()?;
         // Pictures no longer used keep their number, since they stay on disk.
         let next = (0..u32::MAX).map(ImageId).find(|i| !self.picture(id, *i).exists());
-        let next = next.ok_or("This capture holds too many pictures.")?;
+        let next = next.ok_or(tr("This capture holds too many pictures.", "이 캡처에 이미지가 너무 많습니다."))?;
         Ok(Saved { doc, images, next })
     }
 
     /// The latest captures, newest first.
     pub fn recent(&self, count: u32) -> Result<Vec<CaptureId>> {
-        let mut rows = self.db.prepare("SELECT id FROM capture ORDER BY id DESC LIMIT ?1").map_err(failed)?;
-        let ids = rows.query_map([count], |r| r.get(0).map(CaptureId)).map_err(failed)?;
+        self.list(Listing::default(), count, 0)
+    }
+
+    pub(crate) fn set_trashed(&self, ids: &[CaptureId], trash: bool) -> Result<()> {
+        let sql = "UPDATE capture SET trashed = ?2 WHERE id = ?1";
+        let tx = self.db.unchecked_transaction().map_err(failed)?;
+        for id in ids {
+            if tx.execute(sql, params![id.0, trash]).map_err(failed)? == 0 {
+                return Err(gone().into());
+            }
+        }
+        tx.commit().map_err(failed)
+    }
+
+    pub(crate) fn list(&self, listing: Listing, count: u32, offset: i64) -> Result<Vec<CaptureId>> {
+        let sql = "SELECT id FROM capture WHERE trashed = ?1 ORDER BY id DESC LIMIT ?2 OFFSET ?3";
+        let mut rows = self.db.prepare(sql).map_err(failed)?;
+        let ids = rows.query_map(params![listing.trash, count, offset], |r| r.get(0).map(CaptureId)).map_err(failed)?;
         ids.collect::<std::result::Result<_, _>>().map_err(failed)
     }
 
@@ -218,9 +290,22 @@ impl Library {
         files::read(&self.thumbnail(id))
     }
 
+    /// The tray only needs the preference, and must not create or migrate a library.
+    pub fn saved_language(dir: &Path) -> Language {
+        let Ok(db) = Connection::open_with_flags(dir.join("library.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        else {
+            return crate::language::display_language();
+        };
+        Self::read_memory(&db).language()
+    }
+
     pub fn memory(&self) -> Memory {
+        Self::read_memory(&self.db)
+    }
+
+    fn read_memory(db: &Connection) -> Memory {
         let sql = "SELECT value FROM state WHERE name = 'editor'";
-        let json: Option<String> = self.db.query_row(sql, [], |r| r.get(0)).optional().ok().flatten();
+        let json: Option<String> = db.query_row(sql, [], |r| r.get(0)).optional().ok().flatten();
         json.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default()
     }
 
@@ -324,6 +409,39 @@ mod tests {
     }
 
     #[test]
+    fn an_existing_library_keeps_its_captures_and_settings_through_trash_and_restore() {
+        let dir = Scratch::new("library-upgrade");
+        fs::create_dir_all(&*dir).expect("folder");
+        let db = Connection::open(dir.join("library.db")).expect("database");
+        db.execute_batch(
+            "CREATE TABLE capture (id INTEGER PRIMARY KEY, app TEXT NOT NULL,
+            title TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, edits TEXT);
+            CREATE TABLE state (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO state VALUES ('editor', '{\"recent\":true}');
+            PRAGMA user_version = 1;",
+        )
+        .expect("old schema");
+        let old = Library { db, dir: dir.to_path_buf() };
+        let id = Library::reserve(&dir).expect("id");
+        old.add(id, &plain(16, 16, 0xFF12_3456), &Source::default()).expect("add");
+        drop(old);
+        let library = Library::open(&dir).expect("upgrade");
+        assert_eq!(library.memory(), Memory { recent: true, ..Memory::default() });
+        assert_eq!(library.recent(1).expect("list"), [id]);
+        let saved = library.load(id).expect("load");
+        library.set_trashed(&[id], true).expect("trash");
+        drop(library);
+        let library = Library::open(&dir).expect("restart");
+        assert!(library.recent(1).expect("list").is_empty());
+        assert!(library.load(id).expect_err("a stale clipboard link cannot reopen it").contains("Trash"));
+        assert_eq!(library.list(Listing { trash: true, page: 0 }, 1, 0).expect("trash"), [id]);
+        library.set_trashed(&[id], false).expect("restore");
+        assert_eq!(library.load(id).expect("restored"), saved);
+        assert!(library.set_trashed(&[id, CaptureId(0)], true).is_err());
+        assert_eq!(library.recent(1).expect("batch rolled back"), [id]);
+    }
+
+    #[test]
     fn processes_that_open_a_new_library_together_all_can() {
         for round in 0..20 {
             let dir = Scratch::new(&format!("library-together-{round}"));
@@ -359,7 +477,7 @@ mod tests {
         let dir = Scratch::new("library-memory");
         let library = Library::open(&dir).expect("open");
         assert_eq!(library.memory(), Memory::default());
-        let mut memory = Memory { window: Some((1200.0, 800.0)), ..Memory::default() };
+        let mut memory = Memory { background: Background::Black, window: Some((1200.0, 800.0)), ..Memory::default() };
         memory.looks.outline.size = 6;
         library.remember(&memory).expect("remember");
         library.remember(&memory).expect("remember again");

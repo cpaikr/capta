@@ -2,7 +2,7 @@
 //! they make of it is drawn.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use capta_core::edit::{Document, Editor, ImageId, Item, MAX_LINE, PADDING, Pointer, Shape, Tool};
@@ -18,12 +18,14 @@ use crate::draw::Painter;
 use crate::files;
 use crate::host::{Ask, Host, Open, Pasted};
 use crate::icons::Icons;
+use crate::language::{self, Language, tr};
 use crate::library::{CaptureId, Layout, Library, Memory, THUMBNAIL, shrink};
 use crate::overlay;
 use crate::storage::{Done, Job, Storage, Write};
 use crate::strip::{self, Strip};
 use crate::text::to_f32;
 use crate::theme;
+use crate::tr_format;
 use crate::view::{MARGIN, Tiles, View};
 use crate::writing::{Reply, Writing};
 
@@ -68,10 +70,10 @@ pub fn run(start: Start) -> Result<(), String> {
         clipboard_shortcuts: false,
         ..Default::default()
     };
-    let make = |cc: &eframe::CreationContext<'_>| {
-        Ok(Box::new(Window::new(&cc.egui_ctx, start, library, memory)) as Box<dyn eframe::App>)
-    };
-    eframe::run_native("capta", options, Box::new(make)).map_err(|e| format!("The editor could not be opened: {e}"))
+    let ready = Window::prepare(start, library, memory);
+    let make = |cc: &eframe::CreationContext<'_>| Ok(Box::new(ready(&cc.egui_ctx)) as Box<dyn eframe::App>);
+    eframe::run_native("capta", options, Box::new(make))
+        .map_err(|e| tr_format!("The editor could not be opened: {e}", "편집기를 열지 못했습니다. {e}"))
 }
 
 /// Where to open a window so that all of it is on `screen`: in the middle, and
@@ -155,24 +157,32 @@ pub struct Window {
     warning: bool,
     /// The image that files are being chosen for, as a `session`.
     adding: u32,
+    preferences: Option<crate::preferences::Preferences>,
     memory: Memory,
 }
 
 impl Window {
-    pub fn new(ctx: &Context, start: Start, library: Result<Library, String>, memory: Memory) -> Window {
-        let mut painter = Painter::default();
-        theme::apply(ctx, &mut painter.fonts);
-        let wake = {
-            let ctx = ctx.clone();
-            move || ctx.request_repaint()
-        };
+    /// Start reading a capture while the graphics device and window are being
+    /// created. The first frame collects answers that came before a wake was possible.
+    pub fn prepare(start: Start, library: Result<Library, String>, memory: Memory) -> impl FnOnce(&Context) -> Window {
+        language::set(memory.language());
         let broken = library.as_ref().err().cloned();
-        let mut host = start.host;
-        host.connect(Arc::new(wake.clone()));
+        let context = Arc::new(OnceLock::<Context>::new());
+        let wake = {
+            let context = context.clone();
+            move || {
+                if let Some(ctx) = context.get() {
+                    ctx.request_repaint();
+                }
+            }
+        };
+        let storage = Storage::start(&start.library, library, wake.clone());
         let editor = Editor::new(Document::new(), memory.looks);
+        let mut painter = Painter::default();
+        painter.set_background(memory.background);
         let mut window = Window {
-            host,
-            storage: Storage::start(&start.library, library, wake),
+            host: start.host,
+            storage,
             painter,
             icons: Icons::default(),
             strip: Strip::default(),
@@ -198,14 +208,25 @@ impl Window {
             warned: None,
             warning: false,
             adding: 0,
+            preferences: None,
             memory,
         };
-        if let Some(text) = broken {
-            window.tell(ctx, text, true);
+        if let Open::Capture(id) = start.open {
+            window.load(id);
         }
-        window.storage.send(Job::Recent);
-        window.open(ctx, start.open);
-        window
+        move |ctx| {
+            let _ = context.set(ctx.clone());
+            window.host.connect(Arc::new(wake));
+            theme::apply(ctx, &mut window.painter.fonts);
+            if let Some(text) = broken {
+                window.tell(ctx, text, true);
+            }
+            if matches!(start.open, Open::Clipboard | Open::Settings) {
+                window.open(ctx, start.open);
+            }
+            window.refresh_strip();
+            window
+        }
     }
 
     pub fn frame(&mut self, ui: &mut Ui) {
@@ -217,8 +238,10 @@ impl Window {
             1 => ctx.send_viewport_cmd(ViewportCommand::Focus),
             _ => {}
         }
-        self.drops(&ctx);
-        self.keys(&ctx);
+        if self.preferences.is_none() {
+            self.drops(&ctx);
+            self.keys(&ctx);
+        }
         self.settle_sizes();
         self.tick(&ctx);
         let mut act = None;
@@ -231,7 +254,12 @@ impl Window {
         if self.memory.layout == Layout::Floating {
             self.bars(&ctx, &mut act).floating(&ctx, stage);
         }
-        if let Some(act) = act {
+        if let Some(panel) = &mut self.preferences {
+            if panel.show(&ctx, self.host.as_mut()) {
+                self.preferences = None;
+                ctx.request_repaint();
+            }
+        } else if let Some(act) = act {
             self.act(&ctx, act);
             // Everything was drawn before it.
             ctx.request_repaint();
@@ -241,6 +269,7 @@ impl Window {
     /// What goes on whether the window can be seen or not. Call it before
     /// [`Window::frame`].
     pub fn behind(&mut self, ctx: &Context) {
+        language::set(self.memory.language());
         // The warning is not on screen before the last pass of a frame, and a
         // second pass still has the time from before the wait for the library.
         if ctx.current_pass_index() > 0 {
@@ -279,13 +308,16 @@ impl Window {
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
                     self.open(ctx, open);
-                    self.storage.send(Job::Recent);
+                    self.refresh_strip();
                 }
                 Ask::Images(Ok(paths)) if paths.is_empty() || self.adding == self.session => {
                     self.add_files(ctx, &paths);
                 }
                 Ask::Images(Ok(_)) => {
-                    let text = "Another image was opened meanwhile. Choose the file again to add it to this one.";
+                    let text = tr(
+                        "Another image was opened meanwhile. Choose the file again to add it to this one.",
+                        "다른 이미지가 열렸습니다. 여기에 추가하려면 파일을 다시 선택하세요.",
+                    );
                     self.tell(ctx, text, true);
                 }
                 Ask::Images(Err(text)) => self.tell(ctx, text, true),
@@ -310,40 +342,88 @@ impl Window {
                             self.painter.clear();
                             if saved.images.iter().any(|(i, image)| self.painter.store(*i, image).is_none()) {
                                 self.show(Document::new(), None, 0);
-                                self.tell(ctx, "This capture is too large to show.", true);
+                                self.tell(
+                                    ctx,
+                                    tr("This capture is too large to show.", "이 캡처는 너무 커서 표시할 수 없습니다."),
+                                    true,
+                                );
                             } else {
                                 self.show(saved.doc, Some(id), saved.next.0);
                             }
                         }
-                        Err(text) => self.tell(ctx, text, true),
+                        Err(text) => {
+                            self.tell(ctx, text, true);
+                            self.refresh_strip();
+                        }
                     }
                 }
                 Done::Flattened(session, image) if session == self.session => {
                     let added = image.and_then(|image| self.add(image));
                     self.told(ctx, added);
                 }
-                Done::Recent(Ok(captures)) => self.strip.fill(ctx, captures),
-                Done::Recent(Err(text)) if self.unsaved.is_none() => self.tell(ctx, text, true),
-                // The user went on to something else meanwhile, or knows.
-                Done::Loaded(..) | Done::Flattened(..) | Done::Recent(Err(_)) => {}
+                Done::Listed(listing, result) if listing == self.strip.listing => match result {
+                    Ok(page) if page.captures.is_empty() && !page.more && listing.page > 0 => {
+                        self.strip.listing.page -= 1;
+                        self.refresh_strip();
+                    }
+                    Ok(page) => self.strip.fill(ctx, page),
+                    Err(text) if self.unsaved.is_none() => self.tell(ctx, text, true),
+                    Err(_) => {}
+                },
+                Done::Trashed(ids, trash, result) => match result {
+                    Ok(()) => {
+                        if trash && self.place.is_some_and(|id| ids.contains(&id)) {
+                            // Keep any edits made while storage was busy. Only close
+                            // this capture and leave any newer open request alone.
+                            self.keep();
+                            self.painter.clear();
+                            self.show(Document::new(), None, 0);
+                        }
+                        self.refresh_strip();
+                        let message = if trash {
+                            tr(
+                                "Moved to Trash. Open Trash to restore.",
+                                "휴지통으로 옮겼습니다. 휴지통에서 복원할 수 있습니다.",
+                            )
+                        } else {
+                            tr("Restored to Recent.", "최근 캡처로 복원했습니다.")
+                        };
+                        self.tell(ctx, message, false);
+                    }
+                    Err(text) => self.tell(ctx, text, true),
+                },
+                // The user went on to something else meanwhile.
+                Done::Loaded(..) | Done::Flattened(..) | Done::Listed(..) => {}
                 // Shown for as long as it lasts, after any other message.
                 Done::Failed(text) => self.unsaved = Some(text),
+                Done::PreferenceFailed => {
+                    self.tell(ctx, tr("Could not save preferences.", "설정을 저장하지 못했습니다."), true);
+                }
                 Done::Recovered => {
                     self.unsaved = None;
-                    self.tell(ctx, "Everything is saved again.", false);
+                    self.tell(ctx, tr("Everything is saved again.", "모든 변경 사항을 저장했습니다."), false);
                 }
             }
         }
     }
 
+    fn refresh_strip(&self) {
+        if self.memory.recent || (self.loading.is_none() && self.editor.doc().canvas.is_empty()) {
+            self.storage.send(Job::List(self.strip.listing));
+        }
+    }
+
+    fn load(&mut self, id: CaptureId) {
+        self.loading = Some(id);
+        self.storage.send(Job::Load(id));
+    }
+
     fn open(&mut self, ctx: &Context, open: Open) {
         match open {
+            Open::Settings => self.act(ctx, Act::Preferences),
             Open::Nothing => {}
             Open::Capture(id) if self.place == Some(id) => self.loading = None,
-            Open::Capture(id) => {
-                self.loading = Some(id);
-                self.storage.send(Job::Load(id));
-            }
+            Open::Capture(id) => self.load(id),
             Open::Clipboard => match self.host.paste() {
                 Ok(Pasted::Nothing) => {}
                 // Files copied for something else are not what was asked for.
@@ -359,6 +439,7 @@ impl Window {
 
     /// Show another document. The one before must have been kept.
     fn show(&mut self, doc: Document, place: Option<CaptureId>, next: u32) {
+        self.strip.clear_selection();
         self.session += 1;
         self.editor = Editor::new(doc, *self.editor.looks());
         // As the editor has it: an image without marks takes on the style that
@@ -381,7 +462,9 @@ impl Window {
     fn add(&mut self, image: Image) -> Result<(), String> {
         self.end_writing();
         let number = ImageId(self.next);
-        self.painter.store(number, &image).ok_or("This image is too large to edit.")?;
+        self.painter
+            .store(number, &image)
+            .ok_or(tr("This image is too large to edit.", "이미지가 너무 커서 편집할 수 없습니다."))?;
         self.next += 1;
         self.editor.paste(number, image.width(), image.height());
         self.view.fit();
@@ -399,7 +482,9 @@ impl Window {
                 self.told(ctx, added);
             }
             Pasted::Files(paths) => self.add_files(ctx, &paths),
-            Pasted::Nothing => self.tell(ctx, "There is no image on the clipboard.", false),
+            Pasted::Nothing => {
+                self.tell(ctx, tr("There is no image on the clipboard.", "클립보드에 이미지가 없습니다."), false);
+            }
         }
     }
 
@@ -439,7 +524,7 @@ impl Window {
         }
         if let Some(image) = self.painter.flatten(&doc, doc.canvas) {
             self.storage.send(Job::Write(id, Write::Keep(doc.clone(), shrink(&image, THUMBNAIL))));
-            self.storage.send(Job::Recent);
+            self.refresh_strip();
         }
         self.kept = doc;
     }
@@ -478,7 +563,11 @@ impl Window {
         self.warning = true;
         ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-        self.tell(ctx, format!("{lost} Close again to leave without saving."), true);
+        self.tell(
+            ctx,
+            tr_format!("{lost} Close again to leave without saving.", "{lost} 저장하지 않고 종료하려면 다시 닫으세요."),
+            true,
+        );
     }
 
     /// Save everything, before the window goes away.
@@ -500,7 +589,11 @@ impl Window {
         match self.host.copy(&image, capture) {
             Ok(()) => {
                 self.copied = ctx.input(|i| i.time) + COPIED;
-                let what = if part.is_some() { "Copied this part" } else { "Copied" };
+                let what = if part.is_some() {
+                    tr("Copied this part", "선택 영역 복사됨")
+                } else {
+                    tr("Copied", "복사됨")
+                };
                 self.tell(ctx, format!("{what}, {} × {} px.", image.width(), image.height()), false);
             }
             Err(text) => self.tell(ctx, text, true),
@@ -522,7 +615,7 @@ impl Window {
         match target.and_then(|path| files::write(&path, &image).map(|()| path)) {
             Ok(path) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                self.tell(ctx, format!("Saved as {name}."), false);
+                self.tell(ctx, tr_format!("Saved as {name}.", "{name} 파일로 저장했습니다."), false);
             }
             Err(text) => self.tell(ctx, text, true),
         }
@@ -536,7 +629,41 @@ impl Window {
         self.settle_writing(ctx);
         let empty = self.editor.doc().canvas.is_empty();
         match act {
-            Act::New => self.clear(),
+            Act::New => {
+                self.clear();
+                self.refresh_strip();
+            }
+            Act::Preferences => {
+                self.end_writing();
+                self.preferences.get_or_insert_with(|| crate::preferences::Preferences::new(self.host.preferences()));
+            }
+            Act::Background(background) => {
+                self.memory.background = background;
+                self.painter.set_background(background);
+                self.tiles.clear();
+                self.memory.looks = *self.editor.looks();
+                self.storage.send(Job::Remember(self.memory));
+            }
+            Act::Language => {
+                self.memory.language = Some(tr(Language::Korean, Language::English));
+                language::set(self.memory.language());
+                self.host.language_changed(self.memory.language());
+                self.memory.looks = *self.editor.looks();
+                self.storage.send(Job::Remember(self.memory));
+                self.news = None;
+            }
+            Act::Listing(listing) => {
+                self.strip = Strip::new(listing);
+                self.memory.recent = true;
+                self.refresh_strip();
+            }
+            Act::Trash(id, trash) => {
+                let ids = self.strip.targets(id);
+                if self.place.is_some_and(|place| ids.contains(&place)) {
+                    self.keep();
+                }
+                self.storage.send(Job::Trash(ids, trash));
+            }
             Act::AddFile => {
                 self.adding = self.session;
                 self.host.choose_images();
@@ -547,10 +674,11 @@ impl Window {
             },
             Act::Recent => {
                 self.memory.recent = !self.memory.recent;
-                self.storage.send(Job::Recent);
+                self.strip = Strip::default();
+                self.refresh_strip();
             }
             Act::OpenCapture(id) => self.open(ctx, Open::Capture(id)),
-            Act::AddCapture(id) => self.storage.send(Job::Flatten(id, self.session)),
+            Act::AddCapture(id) => self.storage.send(Job::Flatten(id, self.session, self.memory.background)),
             Act::Layout(layout) => self.memory.layout = layout,
             Act::Style(style) => {
                 self.editor.set_style(style);
@@ -596,8 +724,9 @@ impl Window {
     fn keys(&mut self, ctx: &Context) {
         let menu = Popup::is_any_open(ctx);
         for event in ctx.input(|i| i.events.clone()) {
-            if menu && matches!(event, Event::Key { key: Key::Escape, .. }) {
-                // It closes the menu, and nothing else.
+            if menu && matches!(event, Event::Key { key: Key::Escape | Key::Enter | Key::Delete | Key::Backspace, .. })
+            {
+                // A key meant for a menu must not change the image underneath.
                 continue;
             }
             if self.writing.is_some() && self.type_text(ctx, &event) {
@@ -655,6 +784,7 @@ impl Window {
             _ if held.command || held.alt => return,
             (Key::Delete | Key::Backspace, _) => Act::Delete,
             _ if focused => return,
+            (Key::Escape, _) if self.strip.clear_selection() => return,
             (Key::Escape, _) => return self.editor.cancel(),
             (Key::ArrowLeft, _) => return self.editor.nudge(-far, 0),
             (Key::ArrowRight, _) => return self.editor.nudge(far, 0),
@@ -667,7 +797,7 @@ impl Window {
                 _ => return,
             },
             (Key::R, _) => Act::Recent,
-            _ => match bars::TOOLS.iter().find(|tool| tool.3 == key.name()) {
+            _ => match bars::tools().iter().find(|tool| tool.3 == key.name()) {
                 Some(tool) => Act::Tool(tool.0),
                 None => return,
             },
@@ -726,7 +856,7 @@ impl Window {
         ui.painter().rect_filled(rect, 0.0, theme::STAGE);
         if self.editor.doc().canvas.is_empty() {
             if self.loading.is_none() {
-                let earlier = !self.strip.is_empty();
+                let earlier = !self.strip.listing.trash && !self.strip.is_empty();
                 self.bars(ui.ctx(), act).start(ui, earlier);
             }
             return;
@@ -742,9 +872,11 @@ impl Window {
         }
         let response = ui.interact(rect, Id::unique("stage"), sense);
         self.find(ui, room);
-        self.zoom(ui, &response);
-        self.find(ui, room);
-        self.pointer(ui, &response);
+        if self.preferences.is_none() {
+            self.zoom(ui, &response);
+            self.find(ui, room);
+            self.pointer(ui, &response);
+        }
         self.settle_sizes();
         self.find(ui, room);
 
@@ -983,7 +1115,7 @@ impl Window {
     /// to show.
     fn recent(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
         let empty = self.editor.doc().canvas.is_empty();
-        if !self.memory.recent && (!empty || self.strip.is_empty()) {
+        if !self.memory.recent && (!empty || self.strip.is_empty() || self.loading.is_some()) {
             return;
         }
         docked(Panel::bottom("recent"), strip::HEIGHT, (12, 8))

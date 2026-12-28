@@ -11,6 +11,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::hotkeys;
 use capta_core::capture::{self, End, Event, LookUp, NoRepeat, Options, Session, Step};
 use capta_core::geom::{Point, Rect};
 use capta_core::highlight::Stage;
@@ -19,11 +20,10 @@ use capta_core::input::button_event;
 use capta_core::marks::magnifier_source;
 use capta_core::settings::{CaptureMode, Settings};
 use capta_editor::Open;
+use capta_editor::language::{self, Language, tr};
 use capta_editor::library::CaptureId;
+use capta_editor::tr_format;
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, VK_F10, VK_F11, VK_SNAPSHOT,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, MSG, PBT_APMSUSPEND, PostQuitMessage,
     RegisterWindowMessageW, SetTimer, TranslateMessage, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP,
@@ -35,9 +35,9 @@ use crate::countdown::Countdown;
 use crate::detection::{self, Detection, Found};
 use crate::hook::{self, Hook};
 use crate::messages::{
-    HOTKEY_CAPTURE, HOTKEY_EDITOR, HOTKEY_REPEAT, TIMER_AFTER_MENU, TIMER_CAPTURE, TIMER_COUNTDOWN, TIMER_PREVIEW,
-    WM_APP_BUTTON, WM_APP_COUNTDOWN_CLICKED, WM_APP_FOUND, WM_APP_KEY, WM_APP_MOVE, WM_APP_PREVIEW_CLICKED,
-    WM_APP_SAVED, WM_APP_TRAY, WM_APP_WHEEL, post, send_to,
+    TIMER_AFTER_MENU, TIMER_CAPTURE, TIMER_COUNTDOWN, TIMER_PREVIEW, WM_APP_BUTTON, WM_APP_COUNTDOWN_CLICKED,
+    WM_APP_FOUND, WM_APP_KEY, WM_APP_MOVE, WM_APP_PREVIEW_CLICKED, WM_APP_SAVED, WM_APP_TRAY, WM_APP_WHEEL, post,
+    send_to,
 };
 use crate::overlay::{Overlay, OverlayWindow, create_window};
 use crate::preview::Preview;
@@ -125,10 +125,10 @@ fn open_menu(hwnd: HWND) {
             return None;
         }
         app.menu_open = true;
-        Some(app.delay.is_some())
+        Some((app.delay.is_some(), app.tray.active))
     });
-    let Some(counting_down) = may_open else { return };
-    let chosen = tray::show_menu(hwnd, counting_down);
+    let Some((counting_down, active)) = may_open else { return };
+    let chosen = tray::show_menu(hwnd, counting_down, active);
     APP.with(|cell| {
         if let Ok(mut app) = cell.try_borrow_mut()
             && let Some(app) = app.as_mut()
@@ -180,7 +180,7 @@ impl App {
         }
         let library = files::library_dir().map_err(|e| Error::new(E_FAIL, e.to_string()))?;
         let saver = Saver::start(library).map_err(|e| Error::new(E_FAIL, e.to_string()))?;
-        let app = App {
+        let mut app = App {
             hwnd,
             tray,
             overlay_window,
@@ -200,32 +200,29 @@ impl App {
         };
         // Electron apps expose their elements only once asked, so ask early.
         app.detection.warm_up();
-        let print_screen = "Print Screen";
-        let ctrl_alt = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
+        let keys = app.load_settings().shortcuts;
         let mut taken = Vec::new();
-        let hotkeys = [
-            // Alt can dismiss a menu before Windows delivers WM_HOTKEY.
-            (HOTKEY_CAPTURE, MOD_NOREPEAT, VK_SNAPSHOT, print_screen),
-            (HOTKEY_REPEAT, ctrl_alt, VK_F11, "Ctrl+Alt+F11"),
-            (HOTKEY_EDITOR, ctrl_alt, VK_F10, "Ctrl+Alt+F10"),
-        ];
-        for (id, modifiers, key, text) in hotkeys {
-            // SAFETY: registers a hotkey for our own window; Windows removes it
-            // when the window is destroyed.
-            if let Err(e) = unsafe { RegisterHotKey(Some(hwnd), id, modifiers, u32::from(key.0)) } {
-                log::error(format_args!("could not register {text}: {e}"));
-                taken.push(text);
+        for (slot, key) in app.tray.active.iter_mut().zip(keys) {
+            if let Some(key) = key {
+                if hotkeys::bind(hwnd, key) {
+                    *slot = Some(key);
+                } else {
+                    taken.push(key.to_string());
+                }
             }
         }
+        app.tray.update_tip();
         if !taken.is_empty() {
-            let help = if taken.contains(&print_screen) {
-                "Close other capture apps, turn off Print Screen for screen snipping in Windows Keyboard settings, then restart capta."
-            } else {
-                "Use the tray menu instead."
-            };
             app.tray.notify(
-                "capta: hotkey unavailable",
-                &format!("Could not register {}. {help}", taken.join(" and ")),
+                tr("capta: hotkey unavailable", "capta: 단축키 사용 불가"),
+                &format!(
+                    "{} — {}",
+                    taken.join(", "),
+                    tr(
+                        "Open Settings from the tray to change shortcuts or check Print Screen.",
+                        "트레이의 설정에서 단축키를 바꾸거나 Print Screen 설정을 확인하세요."
+                    )
+                ),
                 true,
             );
         }
@@ -234,12 +231,21 @@ impl App {
 
     fn handle(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         match msg {
-            WM_HOTKEY => match i32::try_from(wparam.0) {
-                Ok(HOTKEY_CAPTURE) => self.start_capture(),
-                Ok(HOTKEY_REPEAT) => self.repeat(),
-                Ok(HOTKEY_EDITOR) => self.open_editor(),
+            WM_HOTKEY => match hotkeys::action(self.tray.active, wparam.0) {
+                Some(0) => self.start_capture(),
+                Some(1) => self.repeat(),
+                Some(2) => self.open_editor(),
                 _ => {}
             },
+            crate::messages::WM_APP_SETTINGS => {
+                let result = hotkeys::commit(self.hwnd, &mut self.tray.active);
+                self.tray.update_tip();
+                return Some(result);
+            }
+            crate::messages::WM_APP_LANGUAGE => {
+                language::set(if wparam.0 == 1 { Language::Korean } else { Language::English });
+                self.tray.update_tip();
+            }
             WM_APP_MOVE => self.feed(Event::Moved(hook::latest_point())),
             WM_APP_WHEEL => self.feed(Event::Wheel(hook::decode_wheel(wparam))),
             WM_APP_KEY => {
@@ -311,9 +317,10 @@ impl App {
             }
             Command::CancelDelay => self.cancel_delay(),
             Command::OpenEditor => self.open_editor(),
+            Command::Settings => self.edit(Open::Settings),
             Command::OpenSettings => {
                 if let Err(e) = files::open_settings(self.hwnd) {
-                    self.report("Could not open the settings file", e);
+                    self.report(tr("Could not open the settings file", "설정 파일을 열지 못했습니다"), e);
                 }
             }
             // SAFETY: ends the message loop; `run` cleans up after it.
@@ -330,7 +337,11 @@ impl App {
             Err(problem) => {
                 if self.settings_problem.as_ref() != Some(&problem) {
                     log::warn(format_args!("{problem}; using the defaults"));
-                    self.tray.notify("capta: settings not applied", &format!("{problem}. Using the defaults."), false);
+                    self.tray.notify(
+                        tr("capta: settings not applied", "capta: 설정 적용 실패"),
+                        &tr_format!("{problem}. Using the defaults.", "{problem}. 기본 설정을 사용합니다."),
+                        false,
+                    );
                     self.settings_problem = Some(problem);
                 }
                 Settings::default()
@@ -348,7 +359,7 @@ impl App {
         }
         match self.begin() {
             Ok(capture) => self.capture = Some(capture),
-            Err(e) => self.report("Capture could not start", e),
+            Err(e) => self.report(tr("Capture could not start", "캡처를 시작하지 못했습니다"), e),
         }
     }
 
@@ -371,7 +382,10 @@ impl App {
         if settings.capture == CaptureMode::Frozen {
             freezing = excluded.then(|| copy_in_background(desktop, started)).flatten();
             if freezing.is_none() {
-                frozen = Some(screen::copy(desktop).map_err(|e| format!("copying the screen: {e}"))?);
+                frozen = Some(
+                    screen::copy(desktop)
+                        .map_err(|e| tr_format!("copying the screen: {e}", "화면을 복사하지 못했습니다. {e}"))?,
+                );
             }
         }
         // The first lookup goes out now, so the detection thread works while
@@ -401,7 +415,7 @@ impl App {
         let hooked_ms = ms_since(started);
         watchdog::beat();
         let overlay = Overlay::show(&self.overlay_window, desktop, backdrop, &view, magnified.as_ref())
-            .map_err(|e| format!("showing the overlay: {e}"))?;
+            .map_err(|e| tr_format!("showing the overlay: {e}", "캡처 화면을 표시하지 못했습니다. {e}"))?;
         watchdog::beat();
         let timer = Timer::start(self.hwnd, TIMER_CAPTURE, TICK_MS);
         if !excluded {
@@ -461,7 +475,10 @@ impl App {
                 pointer.map(|want| (want, screen::move_pointer(want))).filter(|(want, got)| want != got);
             if redraw && let Err(e) = capture.redraw() {
                 self.finish(End::Cancelled);
-                self.report("Capture stopped", format!("drawing the overlay failed: {e}"));
+                self.report(
+                    tr("Capture stopped", "캡처 중단"),
+                    tr_format!("drawing the overlay failed: {e}", "캡처 화면을 그리지 못했습니다. {e}"),
+                );
                 return;
             }
             let now = capture.started.elapsed();
@@ -516,22 +533,29 @@ impl App {
             End::Take(area) | End::Edit(area) => {
                 self.last_region = Some(area);
                 if let Err(e) = self.take(area, &leftovers, matches!(end, End::Edit(_))) {
-                    self.report("Capture failed", e);
+                    self.report(tr("Capture failed", "캡처 실패"), e);
                 }
             }
             End::Cancelled => {}
             End::Delay => self.start_delay(leftovers.settings.delay),
             End::TimedOut => self.tray.notify(
-                "capta: capture ended",
-                &format!(
-                    "Nothing happened for {} seconds, or the capture lasted {} minutes.",
-                    capture::IDLE_LIMIT.as_secs(),
-                    capture::CAPTURE_LIMIT.as_secs() / 60
-                ),
+                tr("capta: capture ended", "capta: 캡처 종료"),
+                &{
+                    let seconds = capture::IDLE_LIMIT.as_secs();
+                    let minutes = capture::CAPTURE_LIMIT.as_secs() / 60;
+                    tr_format!(
+                        "Nothing happened for {seconds} seconds, or the capture lasted {minutes} minutes.",
+                        "{seconds}초 동안 입력이 없었거나 캡처 시간이 {minutes}분을 넘었습니다."
+                    )
+                },
                 false,
             ),
             End::DisplayChanged => {
-                self.tray.notify("capta: capture cancelled", "The monitor layout changed during the capture.", false);
+                self.tray.notify(
+                    tr("capta: capture cancelled", "capta: 캡처 취소"),
+                    tr("The monitor layout changed during the capture.", "캡처 도중 모니터 배치가 변경되었습니다."),
+                    false,
+                );
             }
         }
         if let Some(open) = self.edit_next.take() {
@@ -553,16 +577,30 @@ impl App {
                 let leftovers = Leftovers { desktop: area, frozen: None, pointer, settings, grab_ms: Vec::new() };
                 log::info("repeating the last region");
                 if let Err(e) = self.take(area, &leftovers, false) {
-                    self.report("Repeat failed", e);
+                    self.report(tr("Repeat failed", "같은 영역 캡처 실패"), e);
                 }
             }
             Err(NoRepeat::NothingYet) => {
                 log::info("nothing to repeat yet");
-                self.tray.notify("capta: nothing to repeat", "No region has been captured since capta started.", false);
+                self.tray.notify(
+                    tr("capta: nothing to repeat", "capta: 다시 캡처할 영역 없음"),
+                    tr(
+                        "No region has been captured since capta started.",
+                        "capta를 실행한 뒤 아직 캡처한 영역이 없습니다.",
+                    ),
+                    false,
+                );
             }
             Err(NoRepeat::OffScreen) => {
                 log::info("the last region is no longer on the monitors");
-                self.tray.notify("capta: region not repeated", "Part of the last region is not on any screen.", false);
+                self.tray.notify(
+                    tr("capta: region not repeated", "capta: 같은 영역 캡처 불가"),
+                    tr(
+                        "Part of the last region is not on any screen.",
+                        "마지막 캡처 영역의 일부가 화면을 벗어났습니다.",
+                    ),
+                    false,
+                );
             }
         }
     }
@@ -575,7 +613,10 @@ impl App {
                 self.delay = Some(Delay { window, _timer: timer, started: Instant::now(), length });
                 log::info(format_args!("delayed capture in {} s", length.as_secs()));
             }
-            Err(e) => self.report("Delayed capture could not start", format!("showing the countdown: {e}")),
+            Err(e) => self.report(
+                tr("Delayed capture could not start", "예약 캡처를 시작하지 못했습니다"),
+                tr_format!("showing the countdown: {e}", "남은 시간을 표시하지 못했습니다. {e}"),
+            ),
         }
     }
 
@@ -590,7 +631,10 @@ impl App {
         if let Some(seconds) = capture::seconds_left(delay.length, delay.started.elapsed()) {
             if let Err(e) = delay.window.set(seconds) {
                 self.delay = None;
-                self.report("Delayed capture stopped", format!("drawing the countdown failed: {e}"));
+                self.report(
+                    tr("Delayed capture stopped", "예약 캡처 중단"),
+                    tr_format!("drawing the countdown failed: {e}", "남은 시간을 표시하지 못했습니다. {e}"),
+                );
             }
             return;
         }
@@ -636,7 +680,7 @@ impl App {
         }
         self.preview = None;
         if let Err(e) = editor::show(open) {
-            self.report("The editor could not be opened", e);
+            self.report(tr("The editor could not be opened", "편집기를 열지 못했습니다"), e);
         }
     }
 
@@ -654,10 +698,21 @@ impl App {
             Err(e) => {
                 log::error(format_args!("a capture was not saved: {e}"));
                 if after.sequence == 0 {
-                    self.tray.notify("capta: capture lost", &format!("It was neither copied nor saved. {e}"), true);
+                    self.tray.notify(
+                        tr("capta: capture lost", "capta: 캡처 실패"),
+                        &tr_format!(
+                            "It was neither copied nor saved. {e}",
+                            "캡처를 복사하거나 저장하지 못했습니다. {e}"
+                        ),
+                        true,
+                    );
                     return;
                 }
-                self.tray.notify("capta: capture copied but not saved", &format!("It is on the clipboard. {e}"), true);
+                self.tray.notify(
+                    tr("capta: capture copied but not saved", "capta: 복사 성공, 저장 실패"),
+                    &tr_format!("It is on the clipboard. {e}", "캡처는 클립보드에 있습니다. {e}"),
+                    true,
+                );
             }
         }
         if edit {
@@ -690,11 +745,13 @@ impl App {
     fn take(&mut self, area: Rect, leftovers: &Leftovers, edit: bool) -> Result<(), String> {
         let started = Instant::now();
         let mut image = if let Some(frozen) = &leftovers.frozen {
-            frozen.crop(leftovers.desktop.top_left(), area).ok_or("the region is empty")?
+            frozen
+                .crop(leftovers.desktop.top_left(), area)
+                .ok_or(tr("the region is empty", "캡처 영역이 비어 있습니다"))?
         } else {
             // The overlay, if there was one, was hidden just before.
             screen::wait_for_frames();
-            screen::copy(area).map_err(|e| format!("copying the screen: {e}"))?
+            screen::copy(area).map_err(|e| tr_format!("copying the screen: {e}", "화면을 복사하지 못했습니다. {e}"))?
         };
         if let Some(pointer) = &leftovers.pointer
             && let Err(e) = pointer.draw_into(&mut image, area.top_left())
@@ -702,7 +759,7 @@ impl App {
             log::warn(format_args!("could not draw the mouse pointer: {e}"));
         }
         let near = area.center();
-        let mut after = After { edit, near, preview: Duration::ZERO, sequence: 0 };
+        let mut after = After { language: language::current(), edit, near, preview: Duration::ZERO, sequence: 0 };
         let copied = clipboard::copy_image(self.hwnd, &image, None);
         if copied.is_ok() {
             log::info(format_args!("copied {area:?} to the clipboard in {:.1} ms", ms_since(started)));
@@ -711,13 +768,22 @@ impl App {
             after = After { preview: leftovers.settings.preview, sequence, ..after };
         }
         self.saver.save(image, window::source_at(near), after);
-        copied.map_err(|e| format!("copying to the clipboard: {e}. The capture is only in the library"))
+        copied.map_err(|e| {
+            tr_format!(
+                "copying to the clipboard: {e}. The capture is only in the library",
+                "클립보드에 복사하지 못했습니다. 캡처는 보관함에만 있습니다. {e}"
+            )
+        })
     }
 
     /// Log a failure and show it, since a tray app has nowhere else to say it.
     fn report(&self, what: &str, why: impl Display) {
         log::error(format_args!("{what}: {why}"));
-        self.tray.notify(&format!("capta: {what}"), &format!("{why}. Details are in capta.log."), true);
+        self.tray.notify(
+            &format!("capta: {what}"),
+            &tr_format!("{why}. Details are in capta.log.", "{why}. 자세한 내용은 capta.log를 확인하세요."),
+            true,
+        );
     }
 }
 
@@ -830,8 +896,14 @@ impl Capture {
         let received = freezing.recv_timeout(FREEZE_TIMEOUT);
         watchdog::beat();
         let copy = received
-            .map_err(|_| format!("copying the screen took more than {} s", FREEZE_TIMEOUT.as_secs()))?
-            .map_err(|e| format!("copying the screen: {e}"))?;
+            .map_err(|_| {
+                format!(
+                    "{} {} s",
+                    tr("copying the screen took more than", "화면 복사 시간 초과"),
+                    FREEZE_TIMEOUT.as_secs()
+                )
+            })?
+            .map_err(|e| tr_format!("copying the screen: {e}", "화면을 복사하지 못했습니다. {e}"))?;
         self.rest.frozen = Some(copy.picture);
         self.overlay.repaint_all();
         log::info(format_args!(
@@ -840,7 +912,7 @@ impl Capture {
             copy.done_ms,
             ms_since(self.started)
         ));
-        self.redraw().map_err(|e| format!("drawing the overlay failed: {e}"))
+        self.redraw().map_err(|e| tr_format!("drawing the overlay failed: {e}", "캡처 화면을 그리지 못했습니다. {e}"))
     }
 
     /// Remove the hooks, the timer and the overlay, in that order.

@@ -91,12 +91,21 @@ pub fn sequence() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 
-/// Replace the clipboard contents with `image` as `CF_DIB`, which every
-/// program that pastes images accepts. If it is the whole of a saved capture,
+/// Offer PNG first for transparency and an opaque DIB for older apps. If it is the whole of a saved capture,
 /// its number goes along in a format of capta's own: see [`capture`].
 pub fn copy_image(owner: HWND, image: &Image, capture: Option<CaptureId>) -> Result<()> {
     let id = capture.map(|c| (own_format(), c.0.to_le_bytes().to_vec()));
-    let formats: Vec<_> = [(u32::from(CF_DIB.0), dib::write(image))].into_iter().chain(id).collect();
+    let mut formats = Vec::new();
+    if image.pixels().iter().any(|p| p >> 24 != 255) {
+        // SAFETY: the format name is a static, terminated string.
+        let png = unsafe { RegisterClipboardFormatW(w!("PNG")) };
+        if png == 0 {
+            return Err(Error::from_thread());
+        }
+        formats.push((png, files::png(image).map_err(|_| Error::new(windows::Win32::Foundation::E_FAIL, "PNG"))?));
+    }
+    formats.push((u32::from(CF_DIB.0), dib::write(image)));
+    formats.extend(id);
     replace(owner, &formats)
 }
 

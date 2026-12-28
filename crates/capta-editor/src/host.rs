@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use capta_core::geom::Rect;
 use capta_core::image::Image;
+use capta_core::settings::Settings;
 
 use crate::library::CaptureId;
 
@@ -12,6 +13,7 @@ use crate::library::CaptureId;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Open {
     Capture(CaptureId),
+    Settings,
     /// The image on the clipboard, as something new.
     Clipboard,
     /// Only come to the front.
@@ -54,6 +56,10 @@ pub trait Host {
     /// The next thing that came from outside.
     fn asked(&mut self) -> Option<Ask>;
 
+    fn preferences(&self) -> Result<Settings, String>;
+    fn apply_preferences(&mut self, original: Settings, settings: Settings) -> Result<(), String>;
+    fn keyboard_settings(&mut self) -> Result<(), String>;
+
     fn paste(&mut self) -> Result<Pasted, String>;
     fn paste_text(&mut self) -> Option<String>;
     /// Put an image on the clipboard. `capture` is what it is the whole of, so
@@ -69,6 +75,8 @@ pub trait Host {
 
     /// The window is closing: take no more requests from other processes.
     fn closing(&mut self) {}
+    /// Update the capture controls in the tray process.
+    fn language_changed(&mut self, _language: crate::language::Language) {}
     /// Everything is saved, and the process may end.
     fn closed(&mut self) {}
 }
@@ -79,6 +87,7 @@ impl Open {
         match self {
             Open::Capture(CaptureId(id)) => id,
             Open::Nothing => 0,
+            Open::Settings => -2,
             Open::Clipboard => -1,
         }
     }
@@ -87,6 +96,7 @@ impl Open {
         match code {
             1.. => Open::Capture(CaptureId(code)),
             0 => Open::Nothing,
+            -2 => Open::Settings,
             _ => Open::Clipboard,
         }
     }
@@ -98,7 +108,7 @@ mod tests {
 
     #[test]
     fn what_to_open_survives_as_a_number() {
-        for open in [Open::Capture(CaptureId(1_766_000_000_000)), Open::Clipboard, Open::Nothing] {
+        for open in [Open::Capture(CaptureId(1_766_000_000_000)), Open::Clipboard, Open::Nothing, Open::Settings] {
             assert_eq!(Open::from_code(open.code()), open);
         }
     }

@@ -34,6 +34,8 @@ const FLOATING_MIDDLE: Pos2 = pos2(SIZE.0 / 2.0, (40.0 + SIZE.1 - 46.0) / 2.0);
 
 #[derive(Default)]
 struct Desk {
+    preferences: capta_core::settings::Settings,
+    keyboard_opened: bool,
     clipboard: Option<Pasted>,
     text: Option<String>,
     copied: Option<Image>,
@@ -50,6 +52,26 @@ impl Host for Fake {
 
     fn asked(&mut self) -> Option<Ask> {
         self.0.borrow_mut().asked.pop()
+    }
+
+    fn preferences(&self) -> Result<capta_core::settings::Settings, String> {
+        Ok(self.0.borrow().preferences)
+    }
+
+    fn apply_preferences(
+        &mut self,
+        original: capta_core::settings::Settings,
+        settings: capta_core::settings::Settings,
+    ) -> Result<(), String> {
+        let mut desk = self.0.borrow_mut();
+        assert_eq!(desk.preferences, original);
+        desk.preferences = settings;
+        Ok(())
+    }
+
+    fn keyboard_settings(&mut self) -> Result<(), String> {
+        self.0.borrow_mut().keyboard_opened = true;
+        Ok(())
     }
 
     fn paste(&mut self) -> Result<Pasted, String> {
@@ -104,7 +126,7 @@ impl Test {
             let window = window.get_or_insert_with(|| {
                 let library = Library::open(&dir);
                 let memory = library.as_ref().map(Library::memory).unwrap_or_default();
-                Window::new(ui.ctx(), start.take().expect("made once"), library, memory)
+                Window::prepare(start.take().expect("made once"), library, memory)(ui.ctx())
             });
             window.behind(ui.ctx());
             window.frame(ui);
@@ -273,6 +295,8 @@ impl Test {
         self.until("the strip", |t| t.harness.query_all_by_label("Capture, Just now").count() == 2);
         // The newest comes first, after the tile for a new image.
         let place = self.harness.get_all_by_label("Capture, Just now").next().expect("a tile").rect();
+        let trash = self.place("Trash");
+        assert!((trash.top() - place.top()).abs() < 1.0, "the caption must fit above the status line");
         self.harness.hover_at(place.center());
         self.steps();
     }
@@ -463,6 +487,36 @@ fn blacked_out_pixels_are_not_in_the_copy_but_the_library_keeps_them() {
 }
 
 #[test]
+fn the_background_changes_only_empty_space_and_survives_reopening() {
+    let mut t = Test::pasted("background");
+    t.paste(200, 100, 0xFF00_80FF);
+    let gap = 305 * 400;
+    assert_eq!(t.copied().pixels()[gap], 0);
+    t.button("Background");
+    let anchor = t.place("Background");
+    assert!(t.place("White").center().x > anchor.left() - 100.0);
+    assert!(t.place("Black").bottom() < anchor.top());
+    t.button("White");
+    assert_eq!(t.copied().pixels()[gap], 0xFFFF_FFFF);
+    t.display("Floating tools");
+    t.button("한국어");
+    t.button("배경");
+    t.button("검은색");
+    let library = t.library.clone();
+    t.close();
+    let id = Library::open(&library).expect("open").recent(1).expect("a list")[0];
+    let mut t = Test::again(library, Open::Capture(id));
+    t.until("loaded", |t| t.harness.query_by_label("확대 (Ctrl+Plus)").is_some());
+    t.button("English");
+    let out = t.copied();
+    assert_eq!(out.pixels()[gap], 0xFF00_0000);
+    assert_eq!(out.pixels()[0], PAPER);
+    t.button("Background");
+    t.button("Transparent");
+    assert_eq!(t.copied().pixels()[gap], 0);
+}
+
+#[test]
 fn pasted_pictures_are_arranged_and_come_back_with_everything_editable() {
     let mut t = Test::pasted("merge");
     t.button("Sticker");
@@ -558,7 +612,7 @@ fn the_wheel_zooms_by_whole_lines_however_they_arrive() {
 
 #[test]
 fn part_of_the_image_is_copied_and_pasted_back() {
-    let mut t = Test::pasted("part");
+    let mut t = Test::pasted("part-paste-back");
     t.button("Copy part");
     t.drag((-60.0, -40.0), (20.0, 10.0));
     t.ctrl(Key::C);
@@ -999,7 +1053,7 @@ fn deleting_what_is_not_finished_leaves_nothing_behind() {
 
 #[test]
 fn a_drag_that_is_not_finished_is_not_saved() {
-    let mut t = Test::pasted("unfinished");
+    let mut t = Test::pasted("unfinished-drag");
     t.key(Key::B);
     t.harness.hover_at(t.middle);
     t.harness.run_steps(1);
@@ -1177,4 +1231,169 @@ fn a_copy_says_so_on_its_button_and_which_capture_it_is() {
 fn a_capture_that_is_gone_says_so() {
     let mut t = Test::start("gone", Open::Capture(CaptureId(5)));
     t.until("the message", |t| t.harness.query_by_label_contains("no longer in the library").is_some());
+}
+
+#[test]
+fn language_changes_in_place_in_both_layouts_and_survives_reopening() {
+    for mut t in [Test::pasted("language"), Test::floating("language-floating")] {
+        t.key(Key::B);
+        t.drag((-70.0, -40.0), (70.0, 40.0));
+        let english = t.copied();
+        t.button("한국어");
+        assert!(t.harness.query_by_label("English").is_some());
+        assert!(t.harness.query_by_label("Select").is_none());
+        t.ctrl(Key::C);
+        assert_eq!(t.desk.borrow_mut().copied.take(), Some(english));
+        for tool in
+            ["선택", "사각형", "화살표", "텍스트", "스티커", "형광펜", "가리기", "자르기", "오려내기", "부분 복사"]
+        {
+            t.button(tool);
+            for size in [(820.0, 420.0), (960.0, 600.0), SIZE] {
+                t.fits(tool, size);
+            }
+        }
+        t.button("보기");
+        assert!(t.harness.query_by_label("빨간 펜").is_some());
+        t.key(Key::Escape);
+        let folder = t.library.clone();
+        t.close();
+        assert_eq!(Library::saved_language(&folder), capta_editor::language::Language::Korean);
+        let mut t = Test::again(folder, Open::Nothing);
+        assert!(t.harness.query_by_label("이미지로 시작하세요").is_some());
+        t.button("English");
+        assert!(t.harness.query_by_label("Start with an image").is_some());
+    }
+}
+
+#[test]
+fn moving_an_open_capture_to_trash_keeps_the_latest_edit_and_the_original() {
+    let mut t = Test::pasted("trash-open");
+    t.key(Key::R);
+    t.until("the capture", |t| t.harness.query_by_label("Capture, Just now").is_some());
+    t.key(Key::B);
+    t.drag((-60.0, -40.0), (60.0, 40.0));
+    t.harness.get_by_label("Capture, Just now").click_secondary();
+    t.steps();
+    t.button("Move to Trash");
+    t.until("the empty editor", |t| t.harness.query_by_label("Start with an image").is_some());
+    let folder = t.library.clone();
+    assert!(t.close().is_empty());
+    // Losing the thumbnail must not strand the original or its edits in Trash.
+    let capture = fs::read_dir(&**folder)
+        .expect("library")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.is_dir())
+        .expect("capture folder");
+    fs::remove_file(capture.join("small.png")).expect("remove thumbnail");
+    let mut t = Test::again(folder, Open::Nothing);
+    t.button("Trash");
+    t.until("a deleted capture", |t| t.harness.query_by_label("Restore, Just now").is_some());
+    t.button("Restore, Just now");
+    t.until("the empty trash", |t| t.harness.query_by_label("Trash is empty").is_some());
+    t.button("Back to Recent");
+    t.until("restored", |t| t.harness.query_by_label("Capture, Just now").is_some());
+    t.button("Capture, Just now");
+    t.until("open again", |t| t.harness.query_by_label("400 × 300 px").is_some());
+    assert!(count(&t.copied(), RED) > 0);
+    let restored = t.close();
+    assert_eq!(restored[0].doc.marks.len(), 1);
+    assert_eq!(restored[0].images[0].1, plain(400, 300, PAPER));
+}
+
+#[test]
+fn right_click_targets_the_thumbnail_and_never_replaces_the_current_image() {
+    let mut t = Test::floating("trash-other");
+    t.point_at_another();
+    t.button("한국어");
+    let menu = |t: &mut Test| {
+        t.harness.get_all_by_label("캡처, 방금").next().expect("another capture").click_secondary();
+        t.steps();
+    };
+    menu(&mut t);
+    assert!(t.harness.query_by_label("현재 이미지에 추가").is_some());
+    t.key(Key::Escape);
+    assert!(t.harness.query_by_label("휴지통으로 이동").is_none());
+    menu(&mut t);
+    t.button("휴지통으로 이동");
+    t.until("one left", |t| t.harness.query_all_by_label("캡처, 방금").count() == 1);
+    t.ctrl(Key::C);
+    assert_eq!(t.desk.borrow_mut().copied.take(), Some(plain(400, 300, PAPER)));
+    t.button("휴지통");
+    t.until("trash", |t| t.harness.query_by_label("복원, 방금").is_some());
+    t.harness.get_by_label("복원, 방금").click_secondary();
+    t.steps();
+    t.button("복원");
+    t.until("restored", |t| t.harness.query_by_label("휴지통이 비어 있습니다").is_some());
+    assert_eq!(t.close().len(), 2);
+}
+
+#[test]
+fn settings_change_only_on_apply_and_keep_editing_keys_out() {
+    let mut t = Test::pasted("preferences");
+    t.button("Settings");
+    t.key(Key::Delete);
+    t.button("Open Windows keyboard settings");
+    assert!(t.desk.borrow().keyboard_opened);
+    t.button("Capture");
+    t.button("Include mouse pointer");
+    t.button("Cancel");
+    assert!(!t.desk.borrow().preferences.include_cursor);
+    t.button("Settings");
+    t.button("Capture");
+    t.button("Include mouse pointer");
+    t.button("Keep live");
+    t.button("Apply");
+    assert!(t.desk.borrow().preferences.include_cursor);
+    assert_eq!(t.desk.borrow().preferences.capture, capta_core::settings::CaptureMode::Live);
+    assert_eq!(t.copied().pixels()[0], PAPER);
+}
+
+#[test]
+fn tray_settings_can_disable_a_shortcut_without_an_open_image() {
+    let mut t = Test::start("preferences-from-tray", Open::Settings);
+    t.harness.query_all_by(|n| n.role() == Role::ComboBox).nth(1).unwrap().click();
+    t.steps();
+    t.button("Off");
+    t.button("Apply");
+    assert_eq!(t.desk.borrow().preferences.shortcuts[0], None);
+    t.desk.borrow_mut().asked.push(Ask::Open(Open::Settings));
+    t.steps();
+    t.button("Restore defaults");
+    t.button("Apply");
+    assert_eq!(t.desk.borrow().preferences, capta_core::settings::Settings::default());
+}
+
+#[test]
+fn modified_clicks_select_without_opening_and_restore_as_a_group() {
+    let mut t = Test::pasted("multi-trash");
+    t.point_at_another();
+    let select = |t: &mut Test, label: &str, index: usize, modifiers: Modifiers| {
+        let pos = t.harness.get_all_by_label(label).nth(index).expect("thumbnail").rect().center();
+        t.harness.hover_at(pos);
+        t.steps();
+        t.send(Event::ModifiersChanged(modifiers));
+        for pressed in [true, false] {
+            t.send(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers });
+        }
+        t.send(Event::ModifiersChanged(Modifiers::NONE));
+        t.steps();
+    };
+    let recent = "Capture, Just now";
+    select(&mut t, recent, 0, Modifiers::CTRL);
+    assert!(t.harness.query_by_label("400 × 300 px").is_some());
+    t.harness.get_all_by_label(recent).next().unwrap().click_secondary();
+    t.steps();
+    t.button("Move 2 captures to Trash");
+    t.until("both moved", |t| t.harness.query_all_by_label(recent).count() == 0);
+    t.button("Trash");
+    let trash = "Restore, Just now";
+    t.until("both in trash", |t| t.harness.query_all_by_label(trash).count() == 2);
+    select(&mut t, trash, 1, Modifiers::CTRL);
+    select(&mut t, trash, 0, Modifiers::SHIFT);
+    t.harness.get_all_by_label(trash).next().unwrap().click_secondary();
+    t.steps();
+    t.button("Restore 2 captures");
+    t.until("restored together", |t| t.harness.query_by_label("Trash is empty").is_some());
+    assert_eq!(t.close().len(), 2);
 }

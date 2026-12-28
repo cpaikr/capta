@@ -11,19 +11,29 @@ use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::{DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageReader, Limits};
 
+use crate::language::tr;
+use crate::tr_format;
+
 const JPEG_QUALITY: u8 = 92;
 
 /// Read an image the right way up, whatever its name ends in.
 pub fn read(path: &Path) -> Result<Image, String> {
     let name = name(path);
     let unreadable = |e: image::ImageError| match e {
-        image::ImageError::Unsupported(_) => format!("{name} is not a PNG or JPEG image."),
-        image::ImageError::Limits(_) => format!("{name} is too large to open."),
-        _ => format!("{name} could not be read as an image."),
+        image::ImageError::Unsupported(_) => {
+            tr_format!("{name} is not a PNG or JPEG image.", "{name} 파일은 PNG나 JPEG 이미지가 아닙니다.")
+        }
+        image::ImageError::Limits(_) => {
+            tr_format!("{name} is too large to open.", "{name} 파일이 너무 커서 열 수 없습니다.")
+        }
+        _ => {
+            tr_format!("{name} could not be read as an image.", "{name} 파일을 이미지로 읽지 못했습니다.")
+        }
     };
-    let missing = |e: std::io::Error| format!("{name} could not be opened: {e}");
+    let missing =
+        |e: std::io::Error| tr_format!("{name} could not be opened: {e}", "{name} 파일을 열지 못했습니다. {e}");
     let reader = ImageReader::open(path).map_err(missing)?.with_guessed_format().map_err(missing)?;
-    decode(reader).map_err(unreadable)?.ok_or_else(|| format!("{name} is empty."))
+    decode(reader).map_err(unreadable)?.ok_or_else(|| tr_format!("{name} is empty.", "{name} 파일이 비어 있습니다."))
 }
 
 fn decode(reader: ImageReader<impl BufRead + Seek>) -> Result<Option<Image>, image::ImageError> {
@@ -64,7 +74,7 @@ pub fn write(path: &Path, image: &Image) -> Result<(), String> {
     let written = encode(part, image, jpeg).and_then(|()| Ok(replace(part, path)?));
     written.map_err(|e| {
         let _ = fs::remove_file(part);
-        format!("{} could not be saved: {e}", name(path))
+        format!("{} {} {e}", name(path), tr("could not be saved:", "파일을 저장하지 못했습니다."))
     })
 }
 
@@ -87,19 +97,41 @@ pub fn is_image(path: &Path) -> bool {
 
 fn encode(path: &Path, image: &Image, jpeg: bool) -> Result<(), image::ImageError> {
     let mut out = BufWriter::new(File::create(path)?);
-    let size = (image.width().unsigned_abs(), image.height().unsigned_abs());
-    // Only finished images are saved as JPEG, and those are opaque.
-    let opaque = image.pixels().iter().all(|p| p >> 24 == 255);
-    let (take, kind) = if opaque { (3, ExtendedColorType::Rgb8) } else { (4, ExtendedColorType::Rgba8) };
-    let px: Vec<u8> = image.pixels().iter().flat_map(|p| straight(*p).into_iter().take(take)).collect();
-    if jpeg {
-        JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY).write_image(&px, size.0, size.1, kind)?;
-    } else {
-        PngEncoder::new(&mut out).write_image(&px, size.0, size.1, kind)?;
-    }
+    encode_to(&mut out, image, jpeg)?;
     out.flush()?;
     out.get_ref().sync_all()?;
     Ok(())
+}
+
+/// The same PNG bytes used for files and the Windows clipboard.
+pub fn png(image: &Image) -> Result<Vec<u8>, image::ImageError> {
+    let mut bytes = Vec::new();
+    encode_to(&mut bytes, image, false)?;
+    Ok(bytes)
+}
+
+fn encode_to(out: impl Write, image: &Image, jpeg: bool) -> Result<(), image::ImageError> {
+    let (width, height) = (image.width().unsigned_abs(), image.height().unsigned_abs());
+    if jpeg {
+        let px: Vec<_> = image
+            .pixels()
+            .iter()
+            .flat_map(|p| {
+                let [b, g, r, _] = capta_core::image::on_white(*p).to_le_bytes();
+                [r, g, b]
+            })
+            .collect();
+        return JpegEncoder::new_with_quality(out, JPEG_QUALITY).write_image(
+            &px,
+            width,
+            height,
+            ExtendedColorType::Rgb8,
+        );
+    }
+    let opaque = image.pixels().iter().all(|p| p >> 24 == 255);
+    let (take, kind) = if opaque { (3, ExtendedColorType::Rgb8) } else { (4, ExtendedColorType::Rgba8) };
+    let px: Vec<u8> = image.pixels().iter().flat_map(|p| straight(*p).into_iter().take(take)).collect();
+    PngEncoder::new(out).write_image(&px, width, height, kind)
 }
 
 /// Red, green, blue and alpha of a premultiplied pixel.
@@ -114,7 +146,7 @@ fn straight(pixel: u32) -> [u8; 4] {
 
 /// The file's own name, for messages.
 fn name(path: &Path) -> String {
-    path.file_name().map_or_else(|| "The file".into(), |n| n.to_string_lossy().into_owned())
+    path.file_name().map_or_else(|| tr("The file", "해당 파일").into(), |n| n.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]
@@ -142,6 +174,16 @@ mod tests {
         assert_eq!(read(&path).expect("open"), sample());
         assert_eq!(from_png(&fs::read(&path).expect("read")), Some(sample()));
         assert_eq!(dir.read_dir().expect("a list").count(), 1, "no part of it is left");
+    }
+
+    #[test]
+    fn transparent_pixels_survive_clipboard_png_and_turn_white_in_jpeg() {
+        let blank = Image::from_pixels(16, 16, vec![0; 256]).unwrap();
+        assert_eq!(from_png(&png(&blank).unwrap()), Some(blank.clone()));
+        let dir = scratch("transparent");
+        let path = dir.join("blank.jpg");
+        write(&path, &blank).unwrap();
+        assert_eq!(read(&path).unwrap().pixels()[0], 0xFFFF_FFFF);
     }
 
     #[test]

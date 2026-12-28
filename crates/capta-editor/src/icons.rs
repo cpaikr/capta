@@ -37,6 +37,7 @@ pub enum Icon {
     Plus,
     Delete,
     Display,
+    Settings,
 }
 
 impl Icon {
@@ -71,6 +72,10 @@ impl Icon {
             Icon::Minus => ("M4.5 10 H15.5", ""),
             Icon::Plus => ("M10 4.5 V15.5 M4.5 10 H15.5", ""),
             Icon::Delete => ("M3.5 5.25 H16.5 M7.5 5 V3 H12.5 V5 M5 5.5 L5.75 17 H14.25 L15 5.5", ""),
+            Icon::Settings => (
+                "M8 2 H12 L12.5 4.3 L14 5.1 L16.2 4.5 L18.2 8 L16.5 9.5 V10.5 L18.2 12 L16.2 15.5 L14 14.9 L12.5 15.7 L12 18 H8 L7.5 15.7 L6 14.9 L3.8 15.5 L1.8 12 L3.5 10.5 V9.5 L1.8 8 L3.8 4.5 L6 5.1 L7.5 4.3 Z M13 10 A3 3 0 1 1 7 10 A3 3 0 1 1 13 10 Z",
+                "",
+            ),
             Icon::Display => {
                 let knobs = "M12.5 4 A2.25 2.25 0 1 1 12.5 8.5 A2.25 2.25 0 1 1 12.5 4 Z \
                     M7.5 11.5 A2.25 2.25 0 1 1 7.5 16 A2.25 2.25 0 1 1 7.5 11.5 Z \
@@ -155,6 +160,7 @@ mod tests {
             Icon::New,
             Icon::Delete,
             Icon::Display,
+            Icon::Settings,
         ];
         for icon in all {
             let drawn = icon.draw(40);

@@ -8,6 +8,7 @@ use eframe::egui::{
 };
 
 use super::{Bars, Role, divider, in_place, menu, swatch};
+use crate::language::tr;
 use crate::theme::{BAR, BAR_RADIUS, LINE, SHADOW};
 use crate::view::MARGIN;
 use crate::window::REACH;
@@ -52,9 +53,12 @@ impl Bars<'_> {
     pub fn floating(&mut self, ctx: &Context, stage: Rect) {
         let inner = stage.shrink(EDGE);
         let sources = bar(ctx, "sources", (Align2::LEFT_TOP, inner.left_top()), TOP, |ui| self.sources(ui, SMALL));
-        let tools = inner.center_bottom();
+        // Leave room for the view controls at the minimum window width.
+        let tools = inner.center_bottom() - vec2((450.0 - stage.width() / 2.0).max(0.0), 0.0);
         bar(ctx, "tools", (Align2::CENTER_BOTTOM, tools), TOOLS, |ui| self.marking(ui, LARGE));
         let finish = bar(ctx, "finish", (Align2::RIGHT_TOP, inner.right_top()), TOP, |ui| {
+            self.preferences(ui);
+            self.language(ui);
             self.undo(ui, SMALL);
             self.redo(ui, SMALL);
             self.save(ui, SMALL);
@@ -68,6 +72,7 @@ impl Bars<'_> {
                 self.zoom(ui);
                 ui.add_space(4.0);
             }
+            self.background(ui);
             self.display(ui);
         });
 
@@ -165,8 +170,8 @@ impl Bars<'_> {
         let id = Id::unique(PALETTE);
         let response = swatch(ui, color, false);
         let open = Popup::is_id_open(ui.ctx(), id);
-        response.widget_info(|| WidgetInfo::selected(Role::Button, true, open, "Colour"));
-        let response = response.on_hover_text("Colour");
+        response.widget_info(|| WidgetInfo::selected(Role::Button, true, open, tr("Colour", "색상")));
+        let response = response.on_hover_text(tr("Colour", "색상"));
         menu(&response, id, RectAlign::BOTTOM_START, PopupCloseBehavior::CloseOnClick, |ui| {
             ui.spacing_mut().item_spacing = vec2(3.0, 0.0);
             ui.horizontal(|ui| self.colors(ui, tool, color));

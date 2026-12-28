@@ -9,9 +9,11 @@ mod draw;
 pub mod files;
 mod host;
 mod icons;
+pub mod language;
 pub mod library;
 mod marks;
 mod overlay;
+mod preferences;
 #[cfg(test)]
 mod scratch;
 mod storage;

@@ -16,12 +16,14 @@ use eframe::egui::{
 pub use self::floating::clear;
 use crate::draw::Painter;
 use crate::icons::{self, Icon, Icons};
+use crate::language::tr;
 use crate::library::{CaptureId, Layout};
 use crate::text::to_f32;
 use crate::theme::{
     self, ACCENT, ACCENT_HOVER, CHOSEN, DISABLED, ERROR, HOVER, INK, INK_NAMES, LINE, MARKER, MARKER_NAMES, ON_ACCENT,
     ON_CHOSEN, PRESSED, QUIET, RADIUS, TEXT,
 };
+use crate::tr_format;
 use crate::view::View;
 
 pub const TOOLS_HEIGHT: f32 = 58.0;
@@ -32,7 +34,7 @@ pub const STATUS_HEIGHT: f32 = 28.0;
 const ALL_NAMED: f32 = 1050.0;
 /// From this width on, at least the tools have. It fits half of a 1920-pixel
 /// screen, for working beside the document.
-const TOOLS_NAMED: f32 = 938.0;
+const TOOLS_NAMED: f32 = 928.0;
 /// A button of the top row with its name under it, and without.
 const NAMED: Vec2 = vec2(50.0, 46.0);
 const BARE: Vec2 = vec2(34.0, 46.0);
@@ -44,6 +46,8 @@ pub enum Act {
     AddFile,
     Paste,
     Recent,
+    Language,
+    Preferences,
     Tool(Tool),
     Undo,
     Redo,
@@ -64,9 +68,12 @@ pub enum Act {
     Border(bool),
     Style(Style),
     Layout(Layout),
+    Background(crate::library::Background),
     Zoom(bool),
     ZoomFit,
     ZoomFull,
+    Listing(crate::library::Listing),
+    Trash(CaptureId, bool),
     OpenCapture(CaptureId),
     /// Put an earlier capture on this image.
     AddCapture(CaptureId),
@@ -86,50 +93,138 @@ enum Kind {
 
 /// The tools with their icon, name, key as egui names it, and what the
 /// tooltip adds.
-pub const TOOLS: [(Tool, Icon, &str, &str, &str); 10] = [
-    (Tool::Select, Icon::Select, "Select", "V", "Move, resize or change what is there"),
-    (Tool::Box, Icon::Box, "Box", "B", "Drag a box. Shift makes it square"),
-    (Tool::Arrow, Icon::Arrow, "Arrow", "A", "Drag to what it points at. Shift keeps it straight"),
-    (
-        Tool::Balloon,
-        Icon::Balloon,
-        "Text",
-        "T",
-        "Drag from what it is about to where the text goes, or click for text only",
-    ),
-    (Tool::Sticker, Icon::Sticker, "Sticker", "N", "Click to place the next number, letter or check mark"),
-    (Tool::Highlight, Icon::Highlight, "Highlight", "H", "Drag over what should stand out"),
-    (Tool::Redact, Icon::Redact, "Black out", "K", "Drag over what nobody should see"),
-    (Tool::Crop, Icon::Crop, "Crop", "C", "Keep part of the image"),
-    (Tool::CutOut, Icon::CutOut, "Cut out", "X", "Take out rows or columns from the middle"),
-    (Tool::Area, Icon::Area, "Copy part", "P", "Drag over the part to copy"),
-];
+pub fn tools() -> [(Tool, Icon, &'static str, &'static str, &'static str); 10] {
+    [
+        (
+            Tool::Select,
+            Icon::Select,
+            tr("Select", "선택"),
+            "V",
+            tr("Move, resize or change what is there", "이미지나 표시를 선택해 옮기거나 크기와 모양을 바꿉니다"),
+        ),
+        (
+            Tool::Box,
+            Icon::Box,
+            tr("Box", "사각형"),
+            "B",
+            tr("Drag a box. Shift makes it square", "드래그해 사각형을 그립니다. Shift를 누르면 정사각형이 됩니다"),
+        ),
+        (
+            Tool::Arrow,
+            Icon::Arrow,
+            tr("Arrow", "화살표"),
+            "A",
+            tr(
+                "Drag to what it points at. Shift keeps it straight",
+                "가리킬 곳까지 드래그합니다. Shift를 누르면 직선이 됩니다",
+            ),
+        ),
+        (
+            Tool::Balloon,
+            Icon::Balloon,
+            tr("Text", "텍스트"),
+            "T",
+            tr(
+                "Drag from what it is about to where the text goes, or click for text only",
+                "가리킬 곳에서 글을 쓸 곳까지 드래그합니다. 클릭하면 글만 넣습니다",
+            ),
+        ),
+        (
+            Tool::Sticker,
+            Icon::Sticker,
+            tr("Sticker", "스티커"),
+            "N",
+            tr(
+                "Click to place the next number, letter or check mark",
+                "클릭해 다음 번호나 알파벳, 체크 표시를 넣습니다",
+            ),
+        ),
+        (
+            Tool::Highlight,
+            Icon::Highlight,
+            tr("Highlight", "형광펜"),
+            "H",
+            tr("Drag over what should stand out", "강조할 곳을 드래그합니다"),
+        ),
+        (
+            Tool::Redact,
+            Icon::Redact,
+            tr("Black out", "가리기"),
+            "K",
+            tr("Drag over what nobody should see", "가릴 곳을 드래그합니다"),
+        ),
+        (Tool::Crop, Icon::Crop, tr("Crop", "자르기"), "C", tr("Keep part of the image", "선택한 부분만 남깁니다")),
+        (
+            Tool::CutOut,
+            Icon::CutOut,
+            tr("Cut out", "오려내기"),
+            "X",
+            tr("Take out rows or columns from the middle", "이미지 중간의 행이나 열을 없애고 양쪽을 붙입니다"),
+        ),
+        (
+            Tool::Area,
+            Icon::Area,
+            tr("Copy part", "부분 복사"),
+            "P",
+            tr("Drag over the part to copy", "복사할 곳을 드래그합니다"),
+        ),
+    ]
+}
 
 pub fn hint(editor: &Editor) -> &'static str {
     if editor.writing().is_some() {
-        return "Type the text. Esc or a click elsewhere finishes.";
+        return tr(
+            "Type the text. Esc or a click elsewhere finishes.",
+            "글을 입력하세요. Esc를 누르거나 다른 곳을 클릭하면 입력을 마칩니다.",
+        );
     }
     let chosen = editor.area().is_some_and(|a| a != editor.doc().canvas);
     match editor.tool() {
         Tool::Select if editor.selected().is_some() => match editor.selected_mark().map(|m| &m.shape) {
-            Some(Shape::Balloon { .. }) => "Double-click to change the text. Delete removes it.",
-            Some(_) => "Drag to move, or use the arrow keys. Delete removes it.",
-            None if editor.doc().has_others() => "Drag to move. Corners resize, sides trim.",
-            None => "Paste another image to put it below this one.",
+            Some(Shape::Balloon { .. }) => tr(
+                "Double-click to change the text. Delete removes it.",
+                "글을 고치려면 두 번 클릭하고, 지우려면 Delete를 누르세요.",
+            ),
+            Some(_) => tr(
+                "Drag to move, or use the arrow keys. Delete removes it.",
+                "드래그하거나 방향키로 옮기세요. Delete를 누르면 지웁니다.",
+            ),
+            None if editor.doc().has_others() => tr(
+                "Drag to move. Corners resize, sides trim.",
+                "드래그해 옮기세요. 모서리를 끌면 크기가 바뀌고 가장자리를 끌면 잘립니다.",
+            ),
+            None => tr(
+                "Paste another image to put it below this one.",
+                "다른 이미지를 붙여넣으면 이 이미지 아래에 놓입니다.",
+            ),
         },
-        Tool::Select => "Click something to select it.",
-        Tool::Box => "Drag to draw a box.",
-        Tool::Arrow => "Drag to what the arrow points at.",
-        Tool::Balloon => "Drag from what the text is about to where it goes, or click for text only.",
-        Tool::Sticker => "Click to place the next one.",
-        Tool::Highlight => "Drag over what should stand out.",
-        Tool::Redact => "Drag over what nobody should see.",
-        Tool::Crop if chosen => "Enter crops to this part. Esc starts over.",
-        Tool::Crop => "Drag the edges in, or drag over the part to keep.",
-        Tool::CutOut if chosen => "Enter takes this out and closes the gap.",
-        Tool::CutOut => "Drag over the rows or columns to take out.",
-        Tool::Area if chosen => "Copy takes this part. Paste puts it back as an image of its own.",
-        Tool::Area => "Drag over the part to copy.",
+        Tool::Select => tr("Click something to select it.", "이미지나 표시를 클릭해 선택하세요."),
+        Tool::Box => tr("Drag to draw a box.", "드래그해 사각형을 그리세요."),
+        Tool::Arrow => tr("Drag to what the arrow points at.", "화살표로 가리킬 곳까지 드래그하세요."),
+        Tool::Balloon => tr(
+            "Drag from what the text is about to where it goes, or click for text only.",
+            "가리킬 곳에서 글을 쓸 곳까지 드래그하세요. 클릭하면 글만 넣습니다.",
+        ),
+        Tool::Sticker => tr("Click to place the next one.", "다음 스티커를 넣을 곳을 클릭하세요."),
+        Tool::Highlight => tr("Drag over what should stand out.", "강조할 곳을 드래그하세요."),
+        Tool::Redact => tr("Drag over what nobody should see.", "가릴 곳을 드래그하세요."),
+        Tool::Crop if chosen => tr(
+            "Enter crops to this part. Esc starts over.",
+            "Enter를 누르면 선택 영역만 남깁니다. Esc로 다시 선택하세요.",
+        ),
+        Tool::Crop => tr(
+            "Drag the edges in, or drag over the part to keep.",
+            "가장자리를 안쪽으로 끌거나 남길 곳을 드래그하세요.",
+        ),
+        Tool::CutOut if chosen => {
+            tr("Enter takes this out and closes the gap.", "Enter를 누르면 선택 영역을 오려내고 양쪽을 붙입니다.")
+        }
+        Tool::CutOut => tr("Drag over the rows or columns to take out.", "오려낼 행이나 열을 드래그하세요."),
+        Tool::Area if chosen => tr(
+            "Copy takes this part. Paste puts it back as an image of its own.",
+            "선택 영역을 복사한 뒤 붙여넣으면 별도 이미지로 추가됩니다.",
+        ),
+        Tool::Area => tr("Drag over the part to copy.", "복사할 곳을 드래그하세요."),
     }
 }
 
@@ -166,7 +261,9 @@ impl<'a> Bars<'a> {
         let width = ui.available_width();
         let size = |from: f32| if width >= from { NAMED } else { BARE };
         let (around, tools) = (size(ALL_NAMED), size(TOOLS_NAMED));
-        ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
+        // The window frame can take another 16 points at half-screen width.
+        let gap = if (TOOLS_NAMED..938.0).contains(&width) { 1.0 } else { 2.0 };
+        ui.spacing_mut().item_spacing = vec2(gap, 0.0);
         ui.horizontal_centered(|ui| {
             self.sources(ui, around);
             divider(ui);
@@ -182,13 +279,53 @@ impl<'a> Bars<'a> {
         });
     }
 
+    fn preferences(&mut self, ui: &mut Ui) {
+        self.small(ui, Icon::Settings, tr("Settings", "설정"), true, Act::Preferences);
+    }
+
+    fn language(&mut self, ui: &mut Ui) {
+        let name = tr("한국어", "English");
+        let (color, response) = button(ui, vec2(54.0, 28.0), name, Kind::Plain, true);
+        ui.painter().text(response.rect.center(), Align2::CENTER_CENTER, name, FontId::proportional(12.0), color);
+        let tip = tr("Switch to Korean", "영어로 전환");
+        self.ask(response.on_hover_text(tip).clicked(), Act::Language);
+    }
+
     fn sources(&mut self, ui: &mut Ui, size: Vec2) {
         let (empty, recent) = (self.is_empty(), Kind::Toggle(self.recent));
         for (icon, name, tip, kind, enabled, act) in [
-            (Icon::New, "New", "Start with an empty image (Ctrl+N)", Kind::Plain, !empty, Act::New),
-            (Icon::Open, "Add file", "Add an image from a file (Ctrl+O)", Kind::Plain, true, Act::AddFile),
-            (Icon::Paste, "Paste", "Add the image on the clipboard (Ctrl+V)", Kind::Plain, true, Act::Paste),
-            (Icon::Recent, "Recent", "Show earlier captures (R)", recent, true, Act::Recent),
+            (
+                Icon::New,
+                tr("New", "새로"),
+                tr("Start with an empty image (Ctrl+N)", "빈 화면에서 시작 (Ctrl+N)"),
+                Kind::Plain,
+                !empty,
+                Act::New,
+            ),
+            (
+                Icon::Open,
+                tr("Add file", "파일 추가"),
+                tr("Add an image from a file (Ctrl+O)", "이미지 파일 추가 (Ctrl+O)"),
+                Kind::Plain,
+                true,
+                Act::AddFile,
+            ),
+            (
+                Icon::Paste,
+                tr("Paste", "붙여넣기"),
+                tr("Add the image on the clipboard (Ctrl+V)", "클립보드 이미지 붙여넣기 (Ctrl+V)"),
+                Kind::Plain,
+                true,
+                Act::Paste,
+            ),
+            (
+                Icon::Recent,
+                tr("Recent", "최근"),
+                tr("Show earlier captures (R)", "최근 캡처 보기 (R)"),
+                recent,
+                true,
+                Act::Recent,
+            ),
         ] {
             self.tool(ui, size, (icon, name, tip), kind, enabled, act);
         }
@@ -196,7 +333,7 @@ impl<'a> Bars<'a> {
 
     fn marking(&mut self, ui: &mut Ui, size: Vec2) {
         let empty = self.is_empty();
-        for (tool, icon, name, key, tip) in TOOLS {
+        for (tool, icon, name, key, tip) in tools() {
             if tool == Tool::Crop {
                 divider(ui);
             }
@@ -207,27 +344,42 @@ impl<'a> Bars<'a> {
     }
 
     fn undo(&mut self, ui: &mut Ui, size: Vec2) {
-        self.tool(ui, size, (Icon::Undo, "Undo", "Undo (Ctrl+Z)"), Kind::Plain, self.editor.can_undo(), Act::Undo);
+        self.tool(
+            ui,
+            size,
+            (Icon::Undo, tr("Undo", "실행 취소"), tr("Undo (Ctrl+Z)", "실행 취소 (Ctrl+Z)")),
+            Kind::Plain,
+            self.editor.can_undo(),
+            Act::Undo,
+        );
     }
 
     fn redo(&mut self, ui: &mut Ui, size: Vec2) {
-        self.tool(ui, size, (Icon::Redo, "Redo", "Redo (Ctrl+Y)"), Kind::Plain, self.editor.can_redo(), Act::Redo);
+        self.tool(
+            ui,
+            size,
+            (Icon::Redo, tr("Redo", "다시 실행"), tr("Redo (Ctrl+Y)", "다시 실행 (Ctrl+Y)")),
+            Kind::Plain,
+            self.editor.can_redo(),
+            Act::Redo,
+        );
     }
 
     fn save(&mut self, ui: &mut Ui, size: Vec2) {
-        let named = (Icon::Save, "Save", "Save the image as a file (Ctrl+S)");
+        let named =
+            (Icon::Save, tr("Save", "저장"), tr("Save the image as a file (Ctrl+S)", "이미지를 파일로 저장 (Ctrl+S)"));
         self.tool(ui, size, named, Kind::Plain, !self.is_empty(), Act::Save);
     }
 
     fn copy(&mut self, ui: &mut Ui) {
         let (label, tip) = if self.editor.tool() == Tool::Area && self.editor.area().is_some() {
-            ("Copy part", "Copy the chosen part (Ctrl+C)")
+            (tr("Copy part", "부분 복사"), tr("Copy the chosen part (Ctrl+C)", "선택 영역 복사 (Ctrl+C)"))
         } else {
-            ("Copy", "Copy the finished image (Ctrl+C)")
+            (tr("Copy", "복사"), tr("Copy the finished image (Ctrl+C)", "완성한 이미지 복사 (Ctrl+C)"))
         };
-        let (icon, name) = if self.copied { (Icon::Check, "Copied") } else { (Icon::Copy, label) };
+        let (icon, name) = if self.copied { (Icon::Check, tr("Copied", "복사됨")) } else { (Icon::Copy, label) };
         // As wide with every name, so nothing beside it jumps.
-        let room = wide(ui, "Copy part", 14.0).max(wide(ui, "Copied", 14.0));
+        let room = wide(ui, "Copy part", 14.0).max(wide(ui, "부분 복사", 14.0));
         let clicked = self.main(ui, icon, name, room, !self.is_empty()).on_hover_text(tip).clicked();
         self.ask(clicked, Act::Copy);
     }
@@ -316,7 +468,11 @@ impl<'a> Bars<'a> {
         let doc = editor.doc();
         let selected = editor.selected_mark();
         if selected.is_some_and(|m| matches!(m.shape, Shape::Tear { .. })) {
-            ui.label(egui::RichText::new("Seam of a cut-out").font(FontId::proportional(13.0)).color(QUIET));
+            ui.label(
+                egui::RichText::new(tr("Seam of a cut-out", "오려낸 자리"))
+                    .font(FontId::proportional(13.0))
+                    .color(QUIET),
+            );
             return;
         }
         let subject = editor.subject();
@@ -338,7 +494,13 @@ impl<'a> Bars<'a> {
                 if let Some(Shape::Balloon { tip, .. }) = shape {
                     divider(ui);
                     let on = tip.is_some();
-                    self.switch(ui, "Pointer", "Point at something, or be text only", on, Act::Pointer(!on));
+                    self.switch(
+                        ui,
+                        tr("Pointer", "지시선"),
+                        tr("Point at something, or be text only", "글에 지시선을 붙이거나 뗍니다"),
+                        on,
+                        Act::Pointer(!on),
+                    );
                 }
             }
             Tool::Sticker => {
@@ -356,26 +518,33 @@ impl<'a> Bars<'a> {
     }
 
     fn delete(&mut self, ui: &mut Ui) {
-        self.small(ui, Icon::Delete, "Delete (Del)", true, Act::Delete);
+        self.small(ui, Icon::Delete, tr("Delete (Del)", "삭제 (Del)"), true, Act::Delete);
     }
 
     fn colors(&mut self, ui: &mut Ui, tool: Tool, chosen: Color) {
         let (colors, names) =
             if tool == Tool::Highlight { (&MARKER[..], &MARKER_NAMES[..]) } else { (&INK[..], &INK_NAMES[..]) };
-        for (color, name) in colors.iter().zip(names) {
+        for (color, &(english, korean)) in colors.iter().zip(names) {
+            let name = tr(english, korean);
             let on = *color == chosen;
             let response = swatch(ui, *color, on);
-            response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, *name));
-            self.ask(response.on_hover_text(*name).clicked(), Act::Color(*color));
+            response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, name));
+            self.ask(response.on_hover_text(name).clicked(), Act::Color(*color));
         }
     }
 
     fn sizes(&mut self, ui: &mut Ui, tool: Tool, sizes: [i32; 5], chosen: i32) {
         for (size, step) in sizes.into_iter().zip(0_u8..) {
             let name = match tool {
-                Tool::Balloon => format!("Text size {size}"),
-                Tool::Sticker => format!("Size {size}"),
-                _ => format!("Line width {size}"),
+                Tool::Balloon => {
+                    tr_format!("Text size {size}", "글자 크기 {size}")
+                }
+                Tool::Sticker => {
+                    tr_format!("Size {size}", "크기 {size}")
+                }
+                _ => {
+                    tr_format!("Line width {size}", "선 두께 {size}")
+                }
             };
             let (color, response) = button(ui, vec2(30.0, 28.0), &name, Kind::Choice(size == chosen), true);
             let (at, painter) = (response.rect.center(), ui.painter());
@@ -397,27 +566,47 @@ impl<'a> Bars<'a> {
     }
 
     fn stickers(&mut self, ui: &mut Ui, chosen: Label, first: i32) {
-        let kinds = [(Label::Number, "1 2 3"), (Label::Letter, "A B C"), (Label::Check, "Check")];
+        let kinds = [(Label::Number, "1 2 3"), (Label::Letter, "A B C"), (Label::Check, tr("Check", "체크"))];
         for (label, name) in kinds {
             self.word(ui, name, "", Kind::Choice(label == chosen), true, Act::Label(label));
         }
         // Grey without numbers, but in its place.
         let numbers = chosen == Label::Number;
         divider(ui);
-        self.small(ui, Icon::Minus, "Start one lower", numbers && first > 0, Act::FirstNumber(first - 1));
+        self.small(
+            ui,
+            Icon::Minus,
+            tr("Start one lower", "시작 번호 줄이기"),
+            numbers && first > 0,
+            Act::FirstNumber(first - 1),
+        );
         let (rect, _) = ui.allocate_exact_size(vec2(58.0, 28.0), Sense::hover());
-        let (from, color) = (format!("From {first}"), if numbers { TEXT } else { DISABLED });
+        let (from, color) = (tr_format!("From {first}", "{first}부터"), if numbers { TEXT } else { DISABLED });
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, from, FontId::proportional(13.0), color);
-        self.small(ui, Icon::Plus, "Start one higher", numbers && first < 999, Act::FirstNumber(first + 1));
+        self.small(
+            ui,
+            Icon::Plus,
+            tr("Start one higher", "시작 번호 늘리기"),
+            numbers && first < 999,
+            Act::FirstNumber(first + 1),
+        );
     }
 
     fn covers(&mut self, ui: &mut Ui, chosen: Cover) {
-        for (cover, name) in [(Cover::Black, "Black"), (Cover::Pixelate, "Pixelate"), (Cover::Blur, "Blur")] {
+        for (cover, name) in [
+            (Cover::Black, tr("Black", "검은색")),
+            (Cover::Pixelate, tr("Pixelate", "모자이크")),
+            (Cover::Blur, tr("Blur", "흐리게")),
+        ] {
             self.word(ui, name, "", Kind::Choice(cover == chosen), true, Act::Cover(cover));
         }
         ui.add_space(8.0);
-        let black = "Nothing underneath can be recovered from the copy.";
-        let other = "Large or known text can still be guessed. Use black for client data.";
+        let black =
+            tr("Nothing underneath can be recovered from the copy.", "복사본에서는 가린 내용을 복원할 수 없습니다.");
+        let other = tr(
+            "Large or known text can still be guessed. Use black for client data.",
+            "가린 글자를 알아볼 수 있습니다. 고객 정보는 검은색으로 가리세요.",
+        );
         // As wide with either, so that nothing moves.
         let room = wide(ui, black, 12.0).max(wide(ui, other, 12.0));
         quiet(ui, if chosen == Cover::Black { black } else { other }, 12.0, room, QUIET);
@@ -425,8 +614,22 @@ impl<'a> Bars<'a> {
 
     fn for_pictures(&mut self, ui: &mut Ui, doc: &Document) {
         if matches!(self.editor.selected(), Some(Item::Picture(_))) && doc.has_others() {
-            self.word(ui, "To front", "Put this picture over the others", Kind::Plain, true, Act::Raise(true));
-            self.word(ui, "To back", "Put this picture under the others", Kind::Plain, true, Act::Raise(false));
+            self.word(
+                ui,
+                tr("To front", "맨 앞으로"),
+                tr("Put this picture over the others", "다른 이미지 위로 옮깁니다"),
+                Kind::Plain,
+                true,
+                Act::Raise(true),
+            );
+            self.word(
+                ui,
+                tr("To back", "맨 뒤로"),
+                tr("Put this picture under the others", "다른 이미지 아래로 옮깁니다"),
+                Kind::Plain,
+                true,
+                Act::Raise(false),
+            );
             if self.layout == Layout::Rows {
                 divider(ui);
             }
@@ -439,7 +642,13 @@ impl<'a> Bars<'a> {
 
     fn border(&mut self, ui: &mut Ui) {
         let on = self.editor.doc().border;
-        self.switch(ui, "Image border", "Draw a thin line around the finished image", on, Act::Border(!on));
+        self.switch(
+            ui,
+            tr("Image border", "테두리"),
+            tr("Draw a thin line around the finished image", "완성한 이미지에 얇은 테두리를 두릅니다"),
+            on,
+            Act::Border(!on),
+        );
     }
 
     fn for_area(&mut self, ui: &mut Ui, tool: Tool) {
@@ -447,24 +656,27 @@ impl<'a> Bars<'a> {
         let area = self.editor.area().filter(|a| *a != canvas);
         if tool == Tool::CutOut {
             let looks = self.editor.looks();
-            for (axis, name) in [(Axis::Rows, "Rows"), (Axis::Columns, "Columns")] {
+            for (axis, name) in [(Axis::Rows, tr("Rows", "행")), (Axis::Columns, tr("Columns", "열"))] {
                 self.word(ui, name, "", Kind::Choice(axis == looks.axis), true, Act::Axis(axis));
             }
             divider(ui);
-            let tip = "Leave a visible seam, so it is clear that something is missing";
-            self.switch(ui, "Show the seam", tip, looks.tear, Act::Tear(!looks.tear));
+            let tip = tr(
+                "Leave a visible seam, so it is clear that something is missing",
+                "일부를 오려냈다는 표시를 남깁니다",
+            );
+            self.switch(ui, tr("Show the seam", "오려낸 자리 표시"), tip, looks.tear, Act::Tear(!looks.tear));
             divider(ui);
         }
         if tool != Tool::Area {
-            let name = if tool == Tool::Crop { "Crop" } else { "Cut out" };
+            let name = if tool == Tool::Crop { tr("Crop", "자르기") } else { tr("Cut out", "오려내기") };
             let kind = if area.is_some() { Kind::Main } else { Kind::Plain };
             self.word(ui, name, "Enter", kind, area.is_some(), Act::Apply);
         }
         ui.add_space(8.0);
         if tool == Tool::CutOut {
             let size = match self.editor.looks().axis {
-                Axis::Rows => format!("{} px high", area.map_or(0, |a| a.height())),
-                Axis::Columns => format!("{} px wide", area.map_or(0, |a| a.width())),
+                Axis::Rows => format!("{} px{}", area.map_or(0, |a| a.height()), tr(" high", " 높이")),
+                Axis::Columns => format!("{} px{}", area.map_or(0, |a| a.width()), tr(" wide", " 너비")),
             };
             let room = wide(ui, "00000 px wide", 13.0);
             quiet(ui, &size, 13.0, room, if area.is_some() { QUIET } else { DISABLED });
@@ -477,7 +689,10 @@ impl<'a> Bars<'a> {
     pub fn status(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            self.preferences(ui);
             self.display(ui);
+            self.background(ui);
+            self.language(ui);
             ui.add_space(10.0);
             if !self.is_empty() {
                 self.zoom(ui);
@@ -513,9 +728,9 @@ impl<'a> Bars<'a> {
         let from_right = ui.layout().prefer_right_to_left();
         self.closer(ui, from_right);
         let (name, act) = if (zoom - 1.0).abs() < 0.001 && !self.view.is_fit() {
-            ("Show everything (Ctrl+0)", Act::ZoomFit)
+            (tr("Show everything (Ctrl+0)", "화면에 맞추기 (Ctrl+0)"), Act::ZoomFit)
         } else {
-            ("Show at full size (Ctrl+1)", Act::ZoomFull)
+            (tr("Show at full size (Ctrl+1)", "원본 크기 (Ctrl+1)"), Act::ZoomFull)
         };
         let percent = format!("{:.0} %", zoom * 100.0);
         let (color, response) = button(ui, vec2(48.0, 24.0), name, Kind::Plain, true);
@@ -532,9 +747,15 @@ impl<'a> Bars<'a> {
     fn closer(&mut self, ui: &mut Ui, closer: bool) {
         let zoom = self.view.zoom();
         if closer {
-            self.small(ui, Icon::Plus, "Zoom in (Ctrl+Plus)", zoom < 7.99, Act::Zoom(true));
+            self.small(ui, Icon::Plus, tr("Zoom in (Ctrl+Plus)", "확대 (Ctrl+Plus)"), zoom < 7.99, Act::Zoom(true));
         } else {
-            self.small(ui, Icon::Minus, "Zoom out (Ctrl+Minus)", zoom > 0.101, Act::Zoom(false));
+            self.small(
+                ui,
+                Icon::Minus,
+                tr("Zoom out (Ctrl+Minus)", "축소 (Ctrl+Minus)"),
+                zoom > 0.101,
+                Act::Zoom(false),
+            );
         }
     }
 
@@ -543,21 +764,29 @@ impl<'a> Bars<'a> {
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             ui.add_space((ui.available_height() / 2.0 - 70.0).max(12.0));
-            ui.label(egui::RichText::new("Start with an image").font(FontId::proportional(20.0)).color(TEXT));
+            ui.label(
+                egui::RichText::new(tr("Start with an image", "이미지로 시작하세요"))
+                    .font(FontId::proportional(20.0))
+                    .color(TEXT),
+            );
             let how = if earlier {
-                "Paste a capture, drop a file here, or open an earlier one below."
+                tr(
+                    "Paste a capture, drop a file here, or open an earlier one below.",
+                    "캡처를 붙여넣거나 파일을 여기로 끌어오세요. 아래에서 이전 캡처를 열 수도 있습니다.",
+                )
             } else {
-                "Paste a capture, or drop a file here."
+                tr("Paste a capture, or drop a file here.", "캡처를 붙여넣거나 파일을 여기로 끌어오세요.")
             };
             ui.label(egui::RichText::new(how).font(FontId::proportional(13.0)).color(QUIET));
             ui.add_space(10.0);
             // Both buttons and the space between them.
-            let (paste, add) = (wide(ui, "Paste", 14.0), wide(ui, "Add a file", 13.0));
+            let (paste, add) = (wide(ui, tr("Paste", "붙여넣기"), 14.0), wide(ui, tr("Add a file", "파일 추가"), 13.0));
             let width = paste + 46.0 + 8.0 + add + 20.0;
             ui.allocate_ui_with_layout(vec2(width, 36.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                let clicked = self.main(ui, Icon::Paste, "Paste", paste, true).on_hover_text("Ctrl+V").clicked();
+                let clicked =
+                    self.main(ui, Icon::Paste, tr("Paste", "붙여넣기"), paste, true).on_hover_text("Ctrl+V").clicked();
                 self.ask(clicked, Act::Paste);
-                self.word(ui, "Add a file", "Ctrl+O", Kind::Plain, true, Act::AddFile);
+                self.word(ui, tr("Add a file", "파일 추가"), "Ctrl+O", Kind::Plain, true, Act::AddFile);
             });
         });
     }

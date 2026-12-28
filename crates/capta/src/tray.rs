@@ -1,6 +1,8 @@
 //! The notification-area icon, its menu, and the messages it shows.
 
 use capta_core::marks::icon;
+use capta_core::shortcuts::Shortcuts;
+use capta_editor::language::tr;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
 use windows::Win32::UI::Shell::{
@@ -12,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MF_STRING, PostMessageW, SM_CXSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
 };
-use windows::core::{PCWSTR, Result, w};
+use windows::core::{HSTRING, PCWSTR, Result};
 
 use crate::messages::WM_APP_TRAY;
 
@@ -25,33 +27,37 @@ pub enum Command {
     Delay,
     CancelDelay,
     OpenEditor,
+    Settings,
     OpenSettings,
     Exit,
 }
 
 impl Command {
-    fn text(self) -> PCWSTR {
-        match self {
-            Command::Capture => w!("&Capture region\tPrint Screen"),
-            Command::Repeat => w!("&Repeat last region\tCtrl+Alt+F11"),
-            Command::Delay => w!("Capture after a &delay"),
-            Command::CancelDelay => w!("Cancel the &delayed capture"),
-            Command::OpenEditor => w!("Open &editor\tCtrl+Alt+F10"),
-            Command::OpenSettings => w!("Open &settings file"),
-            Command::Exit => w!("E&xit"),
-        }
+    fn text(self, active: Shortcuts) -> HSTRING {
+        let (name, shortcut) = match self {
+            Command::Capture => (tr("&Capture region", "영역 캡처(&C)"), active[0]),
+            Command::Repeat => (tr("&Repeat last region", "마지막 영역 다시 캡처(&R)"), active[1]),
+            Command::Delay => (tr("Capture after a &delay", "예약 캡처(&D)"), None),
+            Command::CancelDelay => (tr("Cancel the &delayed capture", "예약 캡처 취소(&D)"), None),
+            Command::OpenEditor => (tr("Open &editor", "편집기 열기(&E)"), active[2]),
+            Command::Settings => (tr("&Settings…", "설정(&S)…"), None),
+            Command::OpenSettings => (tr("Open settings &file", "설정 파일 열기(&F)"), None),
+            Command::Exit => (tr("E&xit", "종료(&X)"), None),
+        };
+        shortcut.map_or_else(|| HSTRING::from(name), |key| HSTRING::from(format!("{name}\t{key}")))
     }
 }
 
 pub struct Tray {
     hwnd: HWND,
     icon: HICON,
+    pub active: Shortcuts,
 }
 
 impl Tray {
     /// Create the icon image. Call [`Tray::add`] to show it.
     pub fn new(hwnd: HWND) -> Result<Tray> {
-        Ok(Tray { hwnd, icon: make_icon()? })
+        Ok(Tray { hwnd, icon: make_icon()?, active: [None; 3] })
     }
 
     /// Show the icon. Call again after Explorer restarts.
@@ -60,9 +66,19 @@ impl Tray {
         data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         data.uCallbackMessage = WM_APP_TRAY;
         data.hIcon = self.icon;
-        copy_wide(&mut data.szTip, "capta: Print Screen to capture");
+        copy_wide(&mut data.szTip, &tip(self.active));
         // SAFETY: `data` is fully initialised and outlives the call.
         unsafe { Shell_NotifyIconW(NIM_ADD, &raw const data) }.ok()
+    }
+
+    pub fn update_tip(&self) {
+        let mut data = self.data();
+        data.uFlags = NIF_TIP;
+        copy_wide(&mut data.szTip, &tip(self.active));
+        // SAFETY: same icon and lifetime as in add.
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &raw const data);
+        }
     }
 
     pub fn notify(&self, title: &str, text: &str, error: bool) {
@@ -100,9 +116,17 @@ impl Drop for Tray {
 
 /// Show the menu at the cursor and wait for a choice. This runs a modal loop
 /// that dispatches other messages, so call it without holding app state.
-pub fn show_menu(hwnd: HWND, counting_down: bool) -> Option<Command> {
+pub fn show_menu(hwnd: HWND, counting_down: bool, active: Shortcuts) -> Option<Command> {
     let delay = if counting_down { Command::CancelDelay } else { Command::Delay };
-    let entries = [Command::Capture, Command::Repeat, delay, Command::OpenEditor, Command::OpenSettings, Command::Exit];
+    let entries = [
+        Command::Capture,
+        Command::Repeat,
+        delay,
+        Command::OpenEditor,
+        Command::Settings,
+        Command::OpenSettings,
+        Command::Exit,
+    ];
     // SAFETY: the menu is destroyed before returning. SetForegroundWindow and
     // the WM_NULL post are what Windows needs to close the menu when the user
     // clicks elsewhere.
@@ -112,7 +136,7 @@ pub fn show_menu(hwnd: HWND, counting_down: bool) -> Option<Command> {
             if *command == Command::Exit {
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             }
-            let _ = AppendMenuW(menu, MF_STRING, i + 1, command.text());
+            let _ = AppendMenuW(menu, MF_STRING, i + 1, &command.text(active));
         }
         let at = crate::screen::cursor_pos();
         let _ = SetForegroundWindow(hwnd);
@@ -130,6 +154,10 @@ pub fn show_menu(hwnd: HWND, counting_down: bool) -> Option<Command> {
         let index = usize::try_from(chosen.0).ok()?.checked_sub(1)?;
         entries.get(index).copied()
     }
+}
+
+fn tip(active: Shortcuts) -> String {
+    active[0].map_or_else(|| "capta".into(), |key| format!("capta: {key}{}", tr(" to capture", "으로 캡처")))
 }
 
 fn copy_wide(dst: &mut [u16], text: &str) {

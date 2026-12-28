@@ -12,7 +12,8 @@ use eframe::egui::{
 use super::{Act, Bars, Kind, button, menu, wide};
 use crate::draw::Painter;
 use crate::icons::Icon;
-use crate::library::Layout;
+use crate::language::tr;
+use crate::library::{Background, Layout};
 use crate::strip::{caption, tile};
 use crate::theme::{ACCENT, BAR, QUIET, STAGE, TEXT};
 
@@ -26,10 +27,15 @@ fn paint_sample(ui: &Ui, painter: &mut Painter, style: Style, rect: egui::Rect) 
     // On whole pixels, or it blurs.
     let rect = rect.round_to_pixels(scale);
     let doc = sample(painter, style, f64::from(scale), rect.size());
-    let pixels = painter.paint(&doc, doc.canvas);
+    let pixels = painter.paint_on(&doc, doc.canvas, Background::White);
     let size = [usize::from(pixels.width()), usize::from(pixels.height())];
     let image = ColorImage::from_rgba_premultiplied(size, pixels.data_as_u8_slice());
-    let picture = ui.ctx().load_texture_cached("sample", Id::unique(("sample", style)), image, TextureOptions::LINEAR);
+    let picture = ui.ctx().load_texture_cached(
+        "sample",
+        Id::unique(("sample", style, crate::language::current())),
+        image,
+        TextureOptions::LINEAR,
+    );
     let all = egui::Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
     ui.painter().image(picture.id(), rect, all, Color32::WHITE);
 }
@@ -39,7 +45,7 @@ fn sample(painter: &mut Painter, style: Style, scale: f64, size: Vec2) -> Docume
     let px = |v: f64| round(v * scale);
     let at = |x: f64, y: f64| Point::new(px(x), px(y));
     let mark = |shape, size: f64| Mark::new(shape, RED, px(size));
-    let text = "Note";
+    let text = tr("Note", "메모");
     let (width, height) = painter.fonts.measure(text, px(13.0), MAX_LINE);
     let note = Rect::at(at(84.0, 38.0), width + 2 * PADDING, height + 2 * PADDING);
     Document {
@@ -56,12 +62,61 @@ fn sample(painter: &mut Painter, style: Style, scale: f64, size: Vec2) -> Docume
 }
 
 impl Bars<'_> {
+    pub(super) fn background(&mut self, ui: &mut Ui) {
+        let id = Id::unique("canvas-background-menu");
+        let name = tr("Background", "배경");
+        let selected = self.painter.background();
+        let choices = [
+            (Background::Transparent, tr("Transparent", "투명")),
+            (Background::White, tr("White", "흰색")),
+            (Background::Black, tr("Black", "검은색")),
+        ];
+        let rows = self.layout == Layout::Rows;
+        let width = if rows { wide(ui, name, 12.0) + 36.0 } else { 28.0 };
+        let kind = Kind::Toggle(Popup::is_id_open(ui.ctx(), id));
+        let (color, response) = button(ui, vec2(width, 24.0), name, kind, true);
+        let left = response.rect.left_center();
+        let at = left + vec2(14.0, 0.0);
+        let rect = egui::Rect::from_center_size(at, vec2(14.0, 14.0));
+        match selected {
+            Background::Transparent => crate::view::checker(ui.painter(), rect, 7.0),
+            Background::White | Background::Black => {
+                let fill = if selected == Background::White { Color32::WHITE } else { Color32::BLACK };
+                ui.painter().rect_filled(rect, 1.0, fill);
+            }
+        }
+        ui.painter().rect_stroke(rect, 1.0, (1.0, QUIET), egui::StrokeKind::Outside);
+        if rows {
+            ui.painter().text(left + vec2(27.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(12.0), color);
+        }
+        let current = choices.iter().find(|(bg, _)| *bg == selected).map_or("", |(_, text)| *text);
+        let response = response.on_hover_text(format!("{name} · {current}"));
+        menu(&response, id, RectAlign::TOP_END, PopupCloseBehavior::CloseOnClick, |ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            for (bg, label) in choices {
+                let (color, response) = button(ui, vec2(124.0, 28.0), label, Kind::Toggle(selected == bg), true);
+                let left = response.rect.left_center();
+                if selected == bg {
+                    self.icons.paint(ui.painter(), Icon::Check, left + vec2(14.0, 0.0), 14.0, color);
+                }
+                ui.painter().text(
+                    left + vec2(28.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    label,
+                    FontId::proportional(13.0),
+                    color,
+                );
+                self.ask(response.clicked(), Act::Background(bg));
+            }
+        });
+    }
+
     /// The button for the menu, and the menu while it is open.
     pub(super) fn display(&mut self, ui: &mut Ui) {
         let id = Id::unique("display");
         let kind = Kind::Toggle(Popup::is_id_open(ui.ctx(), id));
-        let name = "Display";
-        let word = wide(ui, name, 12.0);
+        let name = tr("Display", "보기");
+        let word = wide(ui, "Display", 12.0).max(wide(ui, "보기", 12.0));
         let response = match self.layout {
             Layout::Rows => {
                 let (color, response) = button(ui, vec2(word + 38.0, 24.0), name, kind, true);
@@ -77,25 +132,32 @@ impl Bars<'_> {
                 response
             }
         };
-        let response = response.on_hover_text("Choose the layout and how marks look");
+        let response =
+            response.on_hover_text(tr("Choose the layout and how marks look", "도구 배치와 표시 스타일을 선택합니다"));
         menu(&response, id, RectAlign::TOP_END, PopupCloseBehavior::CloseOnClickOutside, |ui| self.choices(ui));
     }
 
     fn choices(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-        heading(ui, "Layout", "");
+        heading(ui, tr("Layout", "도구 배치"), "");
         ui.horizontal(|ui| {
-            for (layout, name) in [(Layout::Rows, "Two rows"), (Layout::Floating, "Floating tools")] {
+            for (layout, name) in
+                [(Layout::Rows, tr("Two rows", "두 줄")), (Layout::Floating, tr("Floating tools", "떠 있는 도구"))]
+            {
                 let (rect, clicked) = choice(ui, name, layout == self.layout);
                 window(ui.painter(), rect, layout);
                 self.ask(clicked, Act::Layout(layout));
             }
         });
         ui.add_space(6.0);
-        let scope = if self.is_empty() { "on new images" } else { "on this image and new ones" };
-        heading(ui, "Marks", scope);
+        let scope = if self.is_empty() {
+            tr("on new images", "새 이미지에 적용")
+        } else {
+            tr("on this image and new ones", "현재 이미지와 새 이미지에 적용")
+        };
+        heading(ui, tr("Marks", "표시 스타일"), scope);
         ui.horizontal(|ui| {
-            for (style, name) in [(Style::Pen, "Red pen"), (Style::Solid, "Solid")] {
+            for (style, name) in [(Style::Pen, tr("Red pen", "빨간 펜")), (Style::Solid, tr("Solid", "단색"))] {
                 let (rect, clicked) = choice(ui, name, style == self.editor.doc().style);
                 paint_sample(ui, self.painter, style, rect);
                 self.ask(clicked, Act::Style(style));

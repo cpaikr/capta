@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn words_and_digits_can_be_read_in_every_colour() {
-        for (color, name) in theme::INK.into_iter().map(rgba).zip(theme::INK_NAMES) {
+        for (color, (name, _)) in theme::INK.into_iter().map(rgba).zip(theme::INK_NAMES) {
             let words = contrast(on_white(color), WHITE);
             assert!(words >= 4.5, "{name} words on white: {words}");
             // Bold and large, for which less is enough.

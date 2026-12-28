@@ -189,6 +189,11 @@ function Menu {
   Until 'the tray menu' { [Win]::Shown('#32768') }
 }
 function Preview { Until 'the preview is there' { [Win]::Shown('capta.preview') } }
+function Open-Preview {
+  Preview
+  $r = [Win]::Frame([Win]::FindWindow('capta.preview', 0))
+  [Win]::Click(($r.l + $r.r) / 2, ($r.t + $r.b) / 2)
+}
 function Editor {
   Logged 'editor' 'editor started'
   $script:editor = Get-Process capta | Where-Object Id -ne $tray.Id
@@ -284,11 +289,9 @@ try {
   Menu
   Picture '2-menu'
   Finish 'the last region again, from the menu' { Keys 'r' } (Copy-Of 150 120 300 210)
-  Preview
 
   Write-Host '--  the preview opens the editor'
-  $r = [Win]::Frame([Win]::FindWindow('capta.preview', 0))
-  [Win]::Click(($r.l + $r.r) / 2, ($r.t + $r.b) / 2)
+  Open-Preview
   Editor
   Picture '3-editor'
   $r = [Win]::Frame([Win]::GetForegroundWindow())
@@ -307,6 +310,26 @@ try {
     }
   }
   Copied 300 210
+
+  Write-Host '--  switch language without closing the capture'
+  $h = [Win]::GetForegroundWindow()
+  Press $h '한국어'
+  Until 'the tools are in Korean' { Control $h '선택' }
+  Picture '3-korean'
+  Press $h 'English'
+  Until 'the tools are in English again' { Control $h 'Select' }
+
+  Write-Host '--  the preview restores the same minimised editor'
+  [void][Win]::ShowWindow($h, 6)
+  Until 'the editor is minimised' { [Win]::InFront() -ne $editor.Id }
+  Start-Capture
+  [Win]::Drag(150, 120, 349, 269)
+  Finish 'a new region while minimised' { Keys '{ENTER}' } (Copy-Of 150 120 200 150)
+  Open-Preview
+  Until 'the same editor shows the new capture' {
+    [Win]::InFront() -eq $editor.Id -and [Win]::GetForegroundWindow() -eq $h -and (Control $h '200 × 150 px')
+  }
+  Copied 200 150
 
   # The toolbar is in the middle under the region, and the pencil is its second
   # button.
@@ -416,6 +439,7 @@ try {
 
   Keys '%{F4}'
   Logged 'editor' 'editor closed'
+  Until 'the closed editor exits' { $editor.HasExited }
   Free
 
   Write-Host '--  a second start, whose message stays open while the first one ends'

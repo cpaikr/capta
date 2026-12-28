@@ -19,6 +19,7 @@ const PREVIEW: i32 = 600;
 
 /// What to do with a capture besides saving it.
 pub struct After {
+    pub language: capta_editor::language::Language,
     /// Open it in the editor.
     pub edit: bool,
     /// Where it was taken, for the preview's place.
@@ -52,6 +53,7 @@ impl Saver {
         let (outbox, saved) = mpsc::channel();
         let work = move || {
             for (image, source, after) in inbox {
+                capta_editor::language::set(after.language);
                 let started = Instant::now();
                 let id = save(&library, &image, &source);
                 let answer = Saved { id, small: shrink(&image, PREVIEW), after, took: started.elapsed() };

@@ -4,6 +4,7 @@
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 
+use capta_editor::language::tr;
 use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::SystemInformation::GetLocalTime;
@@ -20,7 +21,10 @@ pub fn open_images(owner: HWND) -> Result<Vec<PathBuf>> {
     // results are used only here.
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-        dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Images"), pszSpec: w!("*.png;*.jpg;*.jpeg") }])?;
+        dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+            pszName: tr(w!("Images"), w!("이미지")),
+            pszSpec: w!("*.png;*.jpg;*.jpeg"),
+        }])?;
         dialog.SetOptions(dialog.GetOptions()? | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM)?;
         if !confirmed(dialog.Show(Some(owner)))? {
             return Ok(Vec::new());
@@ -36,16 +40,22 @@ pub fn save_image(owner: HWND) -> Result<Option<PathBuf>> {
     unsafe {
         let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
         dialog.SetFileTypes(&[
-            COMDLG_FILTERSPEC { pszName: w!("PNG image"), pszSpec: w!("*.png") },
-            COMDLG_FILTERSPEC { pszName: w!("JPEG image"), pszSpec: w!("*.jpg;*.jpeg") },
+            COMDLG_FILTERSPEC { pszName: tr(w!("PNG image"), w!("PNG 이미지")), pszSpec: w!("*.png") },
+            COMDLG_FILTERSPEC { pszName: tr(w!("JPEG image"), w!("JPEG 이미지")), pszSpec: w!("*.jpg;*.jpeg") },
         ])?;
         // Follows the chosen type, and is added to a name without one.
         dialog.SetDefaultExtension(w!("png"))?;
         dialog.SetOptions(dialog.GetOptions()? | FOS_FORCEFILESYSTEM)?;
         let t = GetLocalTime();
         let name = format!(
-            "Capture {:04}-{:02}-{:02} {:02}{:02}{:02}",
-            t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+            "{} {:04}-{:02}-{:02} {:02}{:02}{:02}",
+            tr("Capture", "캡처"),
+            t.wYear,
+            t.wMonth,
+            t.wDay,
+            t.wHour,
+            t.wMinute,
+            t.wSecond
         );
         dialog.SetFileName(&HSTRING::from(name))?;
         if !confirmed(dialog.Show(Some(owner)))? {

@@ -8,6 +8,7 @@ use capta_core::geom::{Point, Rect};
 use capta_core::image::Image;
 use capta_core::marks::{ACCENT, LOUPE_FRAME, TOOLBAR_EDGE, scale};
 use capta_core::preview::Layout;
+use capta_editor::language::tr;
 use capta_editor::library::shrink;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -91,7 +92,7 @@ fn draw(surface: &mut Dib, layout: &Layout, dpi: u32, small: &Image) {
     let mut write = |text: &str, area, color| {
         draw_text(surface, font, &text.encode_utf16().collect::<Vec<_>>(), area, color);
     };
-    write("Copied. Click to edit", layout.caption, TEXT);
+    write(tr("Copied. Click to edit", "복사됨. 클릭하면 편집합니다"), layout.caption, TEXT);
     write("\u{d7}", layout.close, QUIET);
     release_font(surface.dc, font);
 }

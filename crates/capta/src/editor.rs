@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 
 use capta_core::geom::{Point, Rect};
 use capta_core::image::Image;
+use capta_editor::language::{self, Language, tr};
 use capta_editor::library::CaptureId;
+use capta_editor::tr_format;
 use capta_editor::{Ask, Host, Open, Pasted, Start};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
@@ -107,7 +109,9 @@ pub fn run(open: Open) -> Result<(), String> {
         }
         // The other one is starting, or saving before it ends.
         if started.elapsed() > HANDOVER {
-            return Err("Another editor is open but does not answer.".into());
+            return Err(
+                tr("Another editor is open but does not answer.", "열려 있는 편집기가 응답하지 않습니다.").into()
+            );
         }
         thread::sleep(Duration::from_millis(50));
     };
@@ -175,7 +179,9 @@ impl Windows {
         // A number, because handles cannot cross threads.
         let owner = self.owner().0 as isize;
         let sender = self.sender.clone();
+        let language = language::current();
         let work = move || {
+            language::set(language);
             // SAFETY: joins this thread to an apartment of its own, which
             // dialogs need, and leaves it when the dialog is gone.
             let joined = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
@@ -195,7 +201,7 @@ impl Windows {
 
 fn unopened(e: &Error) -> String {
     log::warn(format_args!("dialog: {e}"));
-    format!("The dialog could not be opened: {e}")
+    tr_format!("The dialog could not be opened: {e}", "대화 상자를 열지 못했습니다. {e}")
 }
 
 impl Host for Windows {
@@ -251,6 +257,45 @@ impl Host for Windows {
         self.dialog(|owner| Ask::Target(dialogs::save_image(owner).map_err(|e| unopened(&e))));
     }
 
+    fn preferences(&self) -> Result<capta_core::settings::Settings, String> {
+        crate::files::load_settings()
+    }
+
+    fn apply_preferences(
+        &mut self,
+        original: capta_core::settings::Settings,
+        settings: capta_core::settings::Settings,
+    ) -> Result<(), String> {
+        crate::hotkeys::save(original, settings)
+    }
+
+    fn keyboard_settings(&mut self) -> Result<(), String> {
+        use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+        let owner = self.owner();
+        // SAFETY: fixed system settings URI with a valid owner window.
+        let opened = unsafe {
+            ShellExecuteW(Some(owner), w!("open"), w!("ms-settings:easeofaccess-keyboard"), None, None, SW_SHOWNORMAL)
+        };
+        if opened.0 as usize <= 32 {
+            return Err(tr(
+                "Open Windows Settings > Accessibility > Keyboard.",
+                "Windows 설정 > 접근성 > 키보드를 여세요.",
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    fn language_changed(&mut self, language: Language) {
+        // SAFETY: look up the tray window by class and post only a number.
+        unsafe {
+            if let Ok(tray) = FindWindowW(w!("capta.tray"), None) {
+                let korean = usize::from(language == Language::Korean);
+                let _ = PostMessageW(Some(tray), crate::messages::WM_APP_LANGUAGE, WPARAM(korean), LPARAM(0));
+            }
+        }
+    }
+
     fn closing(&mut self) {
         // From now on another process finds no editor, and starts one that
         // waits for this one to end.
@@ -274,7 +319,7 @@ impl Host for Windows {
         }
         // What was asked for while the window was closing.
         for ask in self.asked.try_iter() {
-            if let Ask::Open(open @ (Open::Capture(_) | Open::Clipboard)) = ask
+            if let Ask::Open(open @ (Open::Capture(_) | Open::Clipboard | Open::Settings)) = ask
                 && let Err(e) = show(open)
             {
                 log::error(format_args!("could not start another editor: {e}"));
@@ -285,7 +330,11 @@ impl Host for Windows {
 
 fn busy(e: &Error) -> String {
     log::warn(format_args!("clipboard: {e}"));
-    "The clipboard is in use by another program. Try again.".into()
+    tr(
+        "The clipboard is in use by another program. Try again.",
+        "다른 프로그램이 클립보드를 사용 중입니다. 다시 시도하세요.",
+    )
+    .into()
 }
 
 /// What the inbox's window needs, on its thread.

@@ -47,10 +47,20 @@ pub const INK: [Color; 8] = [
     Color(0x20_2020),
     Color(0x75_7575),
 ];
-pub const INK_NAMES: [&str; 8] = ["Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Black", "Grey"];
+pub const INK_NAMES: [(&str, &str); 8] = [
+    ("Red", "빨간색"),
+    ("Orange", "주황색"),
+    ("Yellow", "노란색"),
+    ("Green", "초록색"),
+    ("Blue", "파란색"),
+    ("Purple", "보라색"),
+    ("Black", "검은색"),
+    ("Grey", "회색"),
+];
 pub const MARKER: [Color; 5] =
     [Color(0xFF_EB3B), Color(0xA5_F2A0), Color(0x90_E0FF), Color(0xFF_B3D1), Color(0xFF_CC80)];
-pub const MARKER_NAMES: [&str; 5] = ["Yellow", "Green", "Blue", "Pink", "Orange"];
+pub const MARKER_NAMES: [(&str, &str); 5] =
+    [INK_NAMES[2], INK_NAMES[3], INK_NAMES[4], ("Pink", "분홍색"), INK_NAMES[1]];
 
 pub fn screen(color: Color) -> Color32 {
     let [b, g, r, _] = color.0.to_le_bytes();

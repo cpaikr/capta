@@ -13,6 +13,7 @@ use vello_cpu::kurbo::{self, Affine, BezPath, Cap, Join, Stroke, Vec2};
 use vello_cpu::peniko::{BlendMode, Compose, ImageQuality, ImageSampler, Mix};
 use vello_cpu::{Glyph, ImageSource, Pixmap, RenderContext, Resources};
 
+use crate::library::Background;
 use crate::marks;
 use crate::text::{BALLOON_WEIGHT, Brush, Fonts, to_f32};
 
@@ -56,6 +57,7 @@ struct Squares {
 #[derive(Default)]
 pub struct Painter {
     pub fonts: Fonts,
+    background: Background,
     resources: Resources,
     pictures: HashMap<ImageId, Stored>,
     /// Cropped images that are shown scaled, cut to what may be seen of them:
@@ -65,6 +67,18 @@ pub struct Painter {
 }
 
 impl Painter {
+    pub fn background(&self) -> Background {
+        self.background
+    }
+
+    pub fn set_background(&mut self, background: Background) {
+        if self.background != background {
+            self.background = background;
+            // Pixelated covers average the colours underneath them.
+            self.blocks.clear();
+        }
+    }
+
     /// Keep `image` for the pictures that show `id`. `None` if it is larger than
     /// can be shown, or read again from the library.
     #[must_use]
@@ -99,7 +113,7 @@ impl Painter {
             for (row, y) in rows.zip(count(sheet.top - area.top)..) {
                 let start = y * count(area.width()) + count(sheet.left - area.left);
                 for (to, p) in out[start..].iter_mut().zip(row) {
-                    *to = u32::from_le_bytes([p.b, p.g, p.r, 0xFF]);
+                    *to = u32::from_le_bytes([p.b, p.g, p.r, p.a]);
                 }
             }
         }
@@ -107,16 +121,22 @@ impl Painter {
     }
 
     /// Draw the part of the document in `area`, at most `u16` pixels wide and
-    /// high. Whatever nothing covers is white.
+    /// high.
     pub fn paint(&mut self, doc: &Document, area: Rect) -> Pixmap {
+        self.paint_on(doc, area, self.background)
+    }
+
+    pub fn paint_on(&mut self, doc: &Document, area: Rect, background: Background) -> Pixmap {
         let side = |v: i32| u16::try_from(v).expect("callers draw in sheets");
         let (width, height) = (side(area.width()), side(area.height()));
 
         self.parts.retain(|(image, source, _)| doc.pictures.iter().any(|p| p.image == *image && p.source == *source));
         let mut ctx = RenderContext::new(width, height);
         ctx.set_transform(Affine::translate((-f64::from(area.left), -f64::from(area.top))));
-        ctx.set_paint(WHITE);
-        ctx.fill_rect(&rect(area));
+        if background != Background::Transparent {
+            ctx.set_paint(if background == Background::White { WHITE } else { Rgba::BLACK });
+            ctx.fill_rect(&rect(area));
+        }
         for picture in &doc.pictures {
             self.picture(&mut ctx, picture, area);
         }
@@ -577,7 +597,7 @@ mod tests {
             assert_eq!(out.crop(doc.canvas.top_left(), pasted).as_ref(), Some(&below));
             for gap in doc.canvas.subtract(&kept).into_iter().flat_map(|r| r.subtract(&pasted)) {
                 let part = out.crop(doc.canvas.top_left(), gap).expect("gap");
-                assert!(part.pixels().iter().all(|p| *p == 0xFFFF_FFFF), "{tool:?} {axis:?}");
+                assert!(part.pixels().iter().all(|p| *p == 0), "{tool:?} {axis:?}");
             }
             assert_eq!(editor.hit(hidden), None);
             assert_eq!(editor.balloon_at(hidden.at), None);
@@ -593,13 +613,19 @@ mod tests {
     }
 
     #[test]
-    fn what_nothing_covers_is_white() {
+    fn uncovered_pixels_follow_the_background() {
         let image = noise(20, 20);
         let mut p = painter(&image);
         let doc = document(vec![picture(0, Rect::new(0, 0, 20, 20))], Vec::new());
         let out = p.flatten(&doc, Rect::new(10, 10, 40, 40)).expect("an image");
         assert_eq!(pixel(&out, 0, 0), pixel(&image, 10, 10));
-        assert_eq!(pixel(&out, 15, 5), 0xFFFF_FFFF);
+        assert_eq!(pixel(&out, 15, 5), 0);
+        for (background, expected) in [(Background::White, 0xFFFF_FFFF), (Background::Black, 0xFF00_0000)] {
+            p.set_background(background);
+            let out = p.flatten(&doc, Rect::new(10, 10, 40, 40)).unwrap();
+            assert_eq!(pixel(&out, 0, 0), pixel(&image, 10, 10));
+            assert_eq!(pixel(&out, 15, 5), expected);
+        }
         assert_eq!(p.flatten(&doc, Rect::new(5, 5, 5, 9)), None);
     }
 

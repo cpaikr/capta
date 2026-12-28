@@ -24,7 +24,7 @@ pub fn library_dir() -> std::io::Result<PathBuf> {
     Ok(data_dir()?.join("library"))
 }
 
-fn settings_path() -> std::io::Result<PathBuf> {
+pub fn settings_path() -> std::io::Result<PathBuf> {
     Ok(data_dir()?.join("settings.toml"))
 }
 

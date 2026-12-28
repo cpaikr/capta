@@ -124,7 +124,7 @@ impl Overlay {
         let started = Instant::now();
         let (monitor, dpi) = monitor_at(view.cursor);
         let style = Style::for_dpi(dpi);
-        let text: Vec<u16> = label_text(view).encode_utf16().collect();
+        let text: Vec<u16> = label_text(view, capta_editor::language::current()).encode_utf16().collect();
         let font = self.font_for(dpi, Face::Text);
         let label_size = measure(self.surface.dc, font, &text);
         let marks = Marks::layout(view, monitor, &style, label_size);

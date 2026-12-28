@@ -196,6 +196,20 @@ pub struct Tiles {
     shown: Document,
 }
 
+/// One repeating texture, independent of zoom and never part of the image.
+pub fn checker(screen: &egui::Painter, rect: egui::Rect, side: f32) {
+    let light = Color32::from_gray(114);
+    let dark = Color32::from_gray(98);
+    let texture = screen.ctx().load_texture_cached(
+        "checker",
+        egui::Id::unique("checker"),
+        ColorImage::new([2, 2], vec![light, dark, dark, light]),
+        TextureOptions { wrap_mode: TextureWrapMode::Repeat, ..TextureOptions::NEAREST },
+    );
+    let uv = egui::Rect::from_min_size(Pos2::ZERO, rect.size() / (2.0 * side));
+    screen.image(texture.id(), rect, uv, Color32::WHITE);
+}
+
 impl Tiles {
     /// Take the changes since the last frame into account.
     pub fn update(&mut self, doc: &Document) {
@@ -226,6 +240,9 @@ impl Tiles {
         let Some(seen) = Rect::new(from.x - 1, from.y - 1, to.x + 1, to.y + 1).intersect(&self.shown.canvas) else {
             return;
         };
+        if painter.background() == crate::library::Background::Transparent {
+            checker(&screen, canvas, 10.0);
+        }
         for row in seen.top.div_euclid(TILE)..=(seen.bottom - 1).div_euclid(TILE) {
             for column in seen.left.div_euclid(TILE)..=(seen.right - 1).div_euclid(TILE) {
                 let area = tile((column, row));
