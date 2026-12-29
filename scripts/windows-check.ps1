@@ -206,8 +206,11 @@ function Finish([string]$what, [scriptblock]$act, [string]$wanted, [switch]$Cove
 }
 # The icon is new, so Windows keeps it behind the arrow.
 function Menu {
-  Press ([Win]::FindWindow('Shell_TrayWnd', 0)) 'Show Hidden Icons'
   $hidden = 'TopLevelWindowForOverflowXamlIsland'
+  # Windows can leave this panel open after Check for updates.
+  if (-not [Win]::Shown($hidden)) {
+    Press ([Win]::FindWindow('Shell_TrayWnd', 0)) 'Show Hidden Icons'
+  }
   Until 'the hidden icons' { [Win]::Shown($hidden) }
   Press ([Win]::FindWindow($hidden, 0)) 'capta: Print Screen to capture' -Right
   Until 'the tray menu' { [Win]::Shown('#32768') }
