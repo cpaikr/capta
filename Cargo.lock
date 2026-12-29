@@ -474,7 +474,7 @@ dependencies = [
 
 [[package]]
 name = "capta"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "capta-core",
  "capta-editor",
@@ -484,7 +484,7 @@ dependencies = [
 
 [[package]]
 name = "capta-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "semver",
  "serde",
@@ -495,7 +495,7 @@ dependencies = [
 
 [[package]]
 name = "capta-editor"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "capta-core",
  "eframe",
