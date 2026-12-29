@@ -57,6 +57,8 @@ pub const WM_APP_LANGUAGE: u32 = WM_APP + 13;
 /// Apply the candidate settings file, replying with success or a conflict.
 pub const WM_APP_SETTINGS: u32 = WM_APP + 14;
 
+pub const WM_APP_SCROLL: u32 = WM_APP + 15;
+pub const TIMER_SCROLL: usize = 5;
 pub const TIMER_CAPTURE: usize = 1;
 pub const TIMER_AFTER_MENU: usize = 2;
 pub const TIMER_COUNTDOWN: usize = 3;

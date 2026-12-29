@@ -31,11 +31,11 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, HWND_TOPMOST, IDC_HAND, LoadCursorW, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, ULW_ALPHA,
-    UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WM_DPICHANGED,
-    WNDCLASSEXW, WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IDC_HAND, LoadCursorW, RegisterClassExW, SW_HIDE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
+    ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE,
+    WM_DPICHANGED, WNDCLASSEXW, WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{Error, PCWSTR, Result, w};
 
@@ -50,6 +50,42 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
         WM_DPICHANGED => LRESULT(0),
         // SAFETY: default handling with the arguments we were given.
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// A static, click-through outline and dim backdrop. The selection overlay and its input
+/// hooks are already gone, so the app keeps receiving wheel and drag input.
+pub(crate) struct ScrollFrame(HWND);
+
+impl ScrollFrame {
+    pub(crate) fn show(area: Rect) -> Result<Self> {
+        let (monitor, dpi) = monitor_at(area.center());
+        let thickness = scale(2, dpi);
+        let desktop = crate::screen::virtual_desktop();
+        let bounds = capta_core::scroll::frame_bounds(area, monitor, desktop, thickness);
+        let style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        let frame = Self(create_window(w!("capta.scroll.frame"), Some(overlay_proc), w!("capta"), style, desktop)?);
+        // SAFETY: our own top-level window. Only an inset edge can be
+        // visible in a screen copy if exclusion is unavailable.
+        if let Err(error) = unsafe { SetWindowDisplayAffinity(frame.0, WDA_EXCLUDEFROMCAPTURE) }
+            && !bounds.inflate(-thickness).encloses(&area)
+        {
+            return Err(error);
+        }
+        let mut surface = Dib::new(desktop.width(), desktop.height())?;
+        capta_core::scroll::paint_frame(&mut surface.canvas(), desktop.top_left(), area, bounds, dpi);
+        update_layered(frame.0, surface.dc, desktop, None)?;
+        show_on_top(frame.0)?;
+        Ok(frame)
+    }
+}
+
+impl Drop for ScrollFrame {
+    fn drop(&mut self) {
+        // SAFETY: owned by this UI thread, including on partial startup.
+        unsafe {
+            let _ = DestroyWindow(self.0);
+        }
     }
 }
 
@@ -188,6 +224,23 @@ impl Overlay {
             self.draw_loupe(&loupe, magnified, style.zoom, (font, &text));
         }
 
+        if let Some((pane, scale_dpi)) = marks.pane {
+            use capta_core::scroll::Mode;
+            let arrow_font = self.font_for(scale_dpi, Face::Text);
+            for (mode, button) in pane.buttons(scale_dpi) {
+                let r = to_canvas(button);
+                if dirty.iter().any(|d| d.intersect(&r).is_some()) {
+                    self.surface.canvas().fill(r, ACCENT);
+                    let arrow = match mode {
+                        Mode::Down => "↓",
+                        Mode::Right => "→",
+                        Mode::Both => "↘",
+                        Mode::Manual => continue,
+                    };
+                    draw_text(&mut self.surface, arrow_font, &arrow.encode_utf16().collect::<Vec<_>>(), r, ON_ACCENT);
+                }
+            }
+        }
         let full = self.last.is_none();
         self.last = Some((marks, style));
         let parts: Vec<Option<Rect>> = if full { vec![None] } else { dirty.into_iter().map(Some).collect() };
@@ -253,6 +306,7 @@ impl Overlay {
             } else {
                 let (icon, background) = match control {
                     Control::Capture => (ICON_CAPTURE, Some(if hover { ACCENT_HOVER } else { ACCENT })),
+                    Control::Scroll => ("↕", hover.then_some(TOOLBAR_HOVER)),
                     Control::Edit => (ICON_EDIT, hover.then_some(TOOLBAR_HOVER)),
                     Control::Again => (ICON_AGAIN, hover.then_some(TOOLBAR_HOVER)),
                     Control::Cancel | Control::Width | Control::Height => (ICON_CANCEL, hover.then_some(TOOLBAR_HOVER)),
@@ -261,7 +315,8 @@ impl Overlay {
                     self.surface.canvas().fill(r, b);
                 }
                 let color = if control == Control::Capture { ON_ACCENT } else { TEXT_COLOR };
-                draw_text(&mut self.surface, icon_font, &icon.encode_utf16().collect::<Vec<_>>(), r, color);
+                let face = if control == Control::Scroll { text_font } else { icon_font };
+                draw_text(&mut self.surface, face, &icon.encode_utf16().collect::<Vec<_>>(), r, color);
             }
         }
         let times: Vec<u16> = "\u{d7}".encode_utf16().collect();

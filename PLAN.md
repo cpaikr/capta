@@ -16,12 +16,12 @@ Chosen by the owner on 2026-12-17.
   Enter. Off by default, because it adds a step to every capture.
 - Capture open menus with Print Screen, or start a delayed capture.
 - Repeat the last region with one hotkey.
-- Scrolling capture: you scroll by hand while capta stitches the frames.
+- Scrolling capture: scroll by hand or let capta drive a detected pane.
 - Optionally include the mouse cursor.
 
 One main hotkey starts a capture: click takes the highlighted element, drag
-takes a region. A second hotkey repeats the last region. Delay and scrolling
-start from the tray menu or a key pressed during capture.
+takes a region. A second hotkey repeats the last region. Delay starts from the
+tray menu or D. Use S, the adjust toolbar or a pane arrow for scrolling.
 
 **Edit**
 
@@ -172,8 +172,8 @@ first. See milestone 8.
   Frozen mode keeps the menu in the picture while selecting.
 - **Capture controls come before the editor,** including repeat and delay. They
   build on the capture code, the editor does not depend on them, and the owner
-  uses capture every day meanwhile. Scrolling capture stays last, because it is
-  hard and the owner is content to wait for it.
+  uses capture every day meanwhile. The owner moved scrolling capture ahead
+  of the remaining library work on 2026-12-29.
 - **Elastic License 2.0,** as in `xllock`.
 - **Settings live in a file,** `%LOCALAPPDATA%\capta\settings.toml`, opened from
   the tray menu and read when each capture starts. Settings in the tray and editor
@@ -260,7 +260,7 @@ first. See milestone 8.
   A pencil button that opens the region in the editor came with the editor.
   Its colours are the four of `DESIGN.md`, with a near-black camera on the orange
   button (owner, 2026-12-25).
-  Later the toolbar gets a scrolling button (milestone 7). No video button: recording is
+  The scrolling button starts manual stitching (milestone 7). No video button: recording is
   out of scope. The corner preview stays until both have been used.
 - **A forgotten capture ends after 60 s without input,** and any capture after
   5 minutes, instead of 60 s from the start, so adjusting a region is not cut
@@ -345,7 +345,20 @@ Each one leaves a usable app.
    restore groups with edits intact. The grid by day, search, size warning, age-based moves and
    emptying Trash remain. Library version 2 requires the new build.
 6. **Finishing touches.** Resizing the finished image, shadow.
-7. **Scrolling capture.** The last one for Windows, because it is the hardest.
+7. **Scrolling capture.** Brought forward at the owner's request (2026-12-29).
+   - Manual first. Press S over a highlight or during a drag, or use the
+     adjust toolbar. Return input to the app and capture the live region.
+   - Offer automatic down and right arrows on detected scrollable panes.
+     For both axes, sweep alternate rows in opposite directions.
+   - Keep a fixed orange dashed frame visible through manual and automatic
+     scrolling. Dim the surroundings as in normal capture. Let input through
+     and exclude the overlay, growing preview
+     and Done and Cancel controls from copies.
+     If overlap is lost, keep the good image and guide the user back.
+     Enter copies and saves through the usual preview path. Esc discards.
+   - Check on Windows with a browser, a nested pane and a wide spreadsheet.
+     Verify slow and fast scroll, repeated rows, pinned headers, full screen,
+     cancellation, timeout, and that no controls appear in the result.
 8. **macOS.** The whole app: capture, highlighting, hotkeys, menu bar, clipboard,
    preview, file dialogs and the editor. `capta-core` and `capta-editor` need no
    Windows and can be reused. What the `capta` crate does needs a Mac version of
@@ -360,7 +373,6 @@ Each one leaves a usable app.
 | Can users add functions of their own as plugins? | After milestone 5 | Proposed in [docs/plugins.md](docs/plugins.md): the user's own AI agent writes an outside program, which the editor starts with the finished image. |
 | Do stickers keep lining up with each other? | Before milestone 5 | The scope doesn't mention it. A sticker dragged to within about 3 pixels on screen of another one's row or column jumps into line with it, and a line shows it. Shift turns that off, and a plain click places a sticker exactly. Without it, about 35 lines go; pictures still snap. The owner kept it on 2026-12-25, to discuss after using it on Windows. |
 | Does the cut-out keep the choice to hide its seam? | Before milestone 5 | The scope says "torn edge" and names no choice. "Show the seam" is on at first and remembered. Switched off, nobody can see that something is missing. Without the choice, about 14 lines go. Kept on 2026-12-25 to discuss together with the stickers. |
-| Which key starts scrolling during a capture? | Milestone 7 | |
 | Keep the name capta? | Before a public release | A Rust audio crate already uses it on crates.io. Products and trademarks have not been checked. |
 
 ## Waiting for Windows
@@ -479,6 +491,9 @@ Guesses to test against, not measurements:
   Windows click-to-ready time still needs measuring.
 
 ## Next step
+
+Verify the milestone 7 scrolling checks above on Windows. Manual and automatic
+capture are implemented, including a live preview and recovery guidance.
 
 Check Print Screen on Windows with an open right-click menu and submenu.
 Confirm both stay visible while dragging and appear in the copy in frozen mode.

@@ -49,6 +49,7 @@ or choose **Settings** from the tray menu.
 | Enter | Take the highlight, or finish a region |
 | Space | Start a region at the pointer; Space or Enter finishes it |
 | Wheel | Widen or narrow the highlight |
+| S | Start scrolling capture on the highlight or the region being dragged or adjusted |
 | D | Leave, count down, then start the capture again (for menus) |
 | Esc or right-click | Cancel |
 
@@ -59,6 +60,32 @@ or all of it after a click), or type its width and height (click a field or
 press Tab; Enter or Tab applies, Esc leaves the field). Enter, a click inside
 the region or the toolbar's camera button copies it; the toolbar also selects
 again or cancels. To copy a highlight without adjusting it, double-click it.
+
+## Scrolling capture
+
+Press **Print Screen** and hover over the pane you want. If an orange arrow
+appears, click it to capture down, right, or both from the current position.
+Capta scrolls the pane and finishes at the edge. The diagonal arrow sweeps a
+row at a time. Only complete rows are saved if you stop it early.
+
+For manual capture, press **S** over a highlight or while still dragging a
+rectangle. With adjustment on, you can also click the scrolling button beside
+the pencil. Leave toolbars and scrollbars outside your rectangle when possible.
+The selection switches to live capture even in frozen mode. A dashed orange
+frame stays fixed around the area while you scroll. The desktop outside it
+dims just as it does during normal capture. The overlay stays out of the copy
+and lets clicks and wheel input through. Scroll slowly down
+or right in the app, one direction per capture. Watch the thumbnail and pixel
+count grow. If the preview stops growing, scroll back until the frames overlap,
+then continue more slowly. Repeated patterns and animated content can prevent
+a reliable match.
+
+**Done** or **Enter** copies and saves the stitched image. **Esc** or **Cancel**
+discards it. The usual corner preview opens the editor. Repeat captures the
+visible region again. A capture stops growing at 32 million pixels or 65,535
+pixels on either side. It expires after a minute without progress or five
+minutes total. Automatic scrolling requires a Windows UI Automation scroll
+provider. If it stops responding, continue by hand.
 
 ## Editor
 

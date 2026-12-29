@@ -102,7 +102,7 @@ pub fn windows_at(p: Point) -> (Lookup, Option<HWND>) {
         None => (None, Vec::new(), None),
     };
     let monitor = screen::monitor(p);
-    (Lookup { at: p, stage: Stage::Windows, elements: Vec::new(), children, window, monitor }, top)
+    (Lookup { pane: None, at: p, stage: Stage::Windows, elements: Vec::new(), children, window, monitor }, top)
 }
 
 /// Runs until the process ends. Nobody waits for it, because a lookup stuck in
@@ -163,8 +163,12 @@ fn answer(uia: Option<&Uia>, p: Point, newer_waiting: &dyn Fn() -> bool, send: &
     // leaves out the invisible borders.
     if let Some(uia) = uia
         && let Ok(Some(leaf)) = uia.element_at(p)
-        && !uia.is_window(&leaf, top)
     {
+        lookup.pane = leaf.pane();
+        if uia.is_window(&leaf, top) {
+            send(lookup, started.elapsed());
+            return;
+        }
         lookup.elements.extend(leaf.rect());
         send(Lookup { stage: Stage::Leaf, ..lookup.clone() }, started.elapsed());
 
@@ -179,6 +183,7 @@ fn answer(uia: Option<&Uia>, p: Point, newer_waiting: &dyn Fn() -> bool, send: &
                 break;
             }
             let Some(parent) = uia.parent(&current) else { break };
+            lookup.pane = lookup.pane.or_else(|| parent.pane());
             if uia.is_window(&parent, top) {
                 break;
             }

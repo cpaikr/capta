@@ -1,8 +1,8 @@
 //! The UI Automation client: the element under a point and its parents.
 //!
-//! Only the detection thread uses it. Every call can wait for the program
+//! The detection and automatic scrolling workers each own a client. Every call can wait for the program
 //! under the cursor, up to the timeouts set here, so it must never run on the
-//! UI thread or the hook thread. Only rectangles, process ids and window
+//! UI thread or the hook thread. Only scroll properties, rectangles, process ids and window
 //! handles are read; never names or text.
 
 use std::collections::HashSet;
@@ -12,9 +12,10 @@ use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation8, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationTreeWalker,
-    UIA_BoundingRectanglePropertyId, UIA_IsOffscreenPropertyId, UIA_NativeWindowHandlePropertyId,
-    UIA_ProcessIdPropertyId,
+    CUIAutomation8, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationScrollPattern,
+    IUIAutomationTreeWalker, UIA_BoundingRectanglePropertyId, UIA_IsOffscreenPropertyId,
+    UIA_NativeWindowHandlePropertyId, UIA_ProcessIdPropertyId, UIA_ScrollHorizontallyScrollablePropertyId,
+    UIA_ScrollPatternId, UIA_ScrollVerticallyScrollablePropertyId,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
 use windows::core::Result;
@@ -40,6 +41,23 @@ pub struct Uia {
 pub struct Element(IUIAutomationElement);
 
 impl Element {
+    pub fn pattern(&self) -> Option<IUIAutomationScrollPattern> {
+        // SAFETY: reading the pattern cached with this element, on its COM thread.
+        unsafe { self.0.GetCachedPatternAs(UIA_ScrollPatternId) }.ok()
+    }
+    pub fn pane(&self) -> Option<capta_core::scroll::Pane> {
+        let pattern = self.pattern()?;
+        // SAFETY: both properties are part of the cache request.
+        let (vertical, horizontal) = unsafe {
+            (
+                pattern.CachedVerticallyScrollable().ok()?.as_bool(),
+                pattern.CachedHorizontallyScrollable().ok()?.as_bool(),
+            )
+        };
+        let area = self.rect()?;
+        (vertical || horizontal).then_some(capta_core::scroll::Pane { area, vertical, horizontal })
+    }
+
     /// Where it is on screen, or `None` when it says it is offscreen.
     pub fn rect(&self) -> Option<Rect> {
         // SAFETY: cached properties read from a live COM object.
@@ -69,6 +87,9 @@ impl Uia {
             client.SetConnectionTimeout(CONNECTION_TIMEOUT_MS)?;
             client.SetTransactionTimeout(TRANSACTION_TIMEOUT_MS)?;
             let cache = client.CreateCacheRequest()?;
+            cache.AddPattern(UIA_ScrollPatternId)?;
+            cache.AddProperty(UIA_ScrollVerticallyScrollablePropertyId)?;
+            cache.AddProperty(UIA_ScrollHorizontallyScrollablePropertyId)?;
             for property in [
                 UIA_BoundingRectanglePropertyId,
                 UIA_IsOffscreenPropertyId,

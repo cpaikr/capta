@@ -39,10 +39,12 @@ use crate::messages::{
     WM_APP_FOUND, WM_APP_KEY, WM_APP_MOVE, WM_APP_PREVIEW_CLICKED, WM_APP_SAVED, WM_APP_TRAY, WM_APP_WHEEL, post,
     send_to,
 };
+use crate::messages::{TIMER_SCROLL, WM_APP_SCROLL};
 use crate::overlay::{Overlay, OverlayWindow, create_window};
 use crate::preview::Preview;
 use crate::saver::{After, Saved, Saver};
 use crate::screen::{self, Pointer};
+use crate::scrolling::Scroll;
 use crate::tray::{self, Command, Tray};
 use crate::{clipboard, editor, files, log, watchdog, window};
 
@@ -121,7 +123,7 @@ fn open_menu(hwnd: HWND) {
     let may_open = APP.with(|cell| {
         let mut app = cell.try_borrow_mut().ok()?;
         let app = app.as_mut()?;
-        if app.capture.is_some() {
+        if app.capture.is_some() || app.scroll.is_some() {
             return None;
         }
         app.menu_open = true;
@@ -151,6 +153,7 @@ struct App {
     /// detection thread is never applied to the next capture.
     captures: u64,
     capture: Option<Capture>,
+    scroll: Option<Scroll>,
     delay: Option<Delay>,
     menu_open: bool,
     /// When the tray menu last closed; it takes a moment to fade.
@@ -187,6 +190,7 @@ impl App {
             detection,
             captures: 0,
             capture: None,
+            scroll: None,
             delay: None,
             menu_open: false,
             menu_closed: None,
@@ -268,6 +272,12 @@ impl App {
                     self.feed(event);
                 }
             }
+            WM_APP_SCROLL => {
+                if let Some(done) = self.scroll.as_ref().and_then(|s| s.action(wparam, lparam)) {
+                    self.end_scroll(done);
+                }
+            }
+            WM_TIMER if wparam.0 == TIMER_SCROLL => self.scroll_tick(),
             WM_TIMER if wparam.0 == TIMER_CAPTURE => self.feed(Event::Tick),
             // One-shot: dropping the timer stops it.
             WM_TIMER if wparam.0 == TIMER_AFTER_MENU => match self.after_menu.take().map(|(command, _)| command) {
@@ -350,7 +360,7 @@ impl App {
     }
 
     fn start_capture(&mut self) {
-        if self.capture.is_some() || self.menu_open {
+        if self.scroll.is_some() || self.capture.is_some() || self.menu_open {
             return;
         }
         // The hotkey during a countdown starts the capture now.
@@ -444,6 +454,9 @@ impl App {
     }
 
     fn feed(&mut self, event: Event) {
+        if matches!(event, Event::Cancel | Event::DisplayChanged) {
+            self.end_scroll(false);
+        }
         let Some(capture) = &mut self.capture else { return };
         watchdog::beat();
         let step = capture.session.handle(capture.started.elapsed(), event);
@@ -536,6 +549,14 @@ impl App {
                     self.report(tr("Capture failed", "캡처 실패"), e);
                 }
             }
+            End::Scroll(area, mode) => {
+                let preview = leftovers.settings.preview;
+                drop(leftovers);
+                match Scroll::start(self.hwnd, area, mode, preview) {
+                    Ok(scroll) => self.scroll = Some(scroll),
+                    Err(e) => self.report(tr("Could not start scrolling capture", "스크롤 캡처 시작 실패"), e),
+                }
+            }
             End::Cancelled => {}
             End::Delay => self.start_delay(leftovers.settings.delay),
             End::TimedOut => self.tray.notify(
@@ -565,7 +586,7 @@ impl App {
 
     /// Copy the last region again at once, without capture mode.
     fn repeat(&mut self) {
-        if self.capture.is_some() || self.menu_open {
+        if self.scroll.is_some() || self.capture.is_some() || self.menu_open {
             return;
         }
         let monitors: Vec<Rect> = screen::screens().into_iter().map(|s| s.rect).collect();
@@ -652,7 +673,7 @@ impl App {
     /// the clipboard, taken just now or copied from the editor, else what a
     /// running editor shows, else whatever image is on the clipboard.
     fn open_editor(&mut self) {
-        if self.capture.is_some() {
+        if self.scroll.is_some() || self.capture.is_some() {
             return;
         }
         let copied = self.last.as_mut().filter(|last| last.sequence == clipboard::sequence());
@@ -673,7 +694,7 @@ impl App {
     }
 
     fn edit(&mut self, open: Open) {
-        if self.capture.is_some() {
+        if self.scroll.is_some() || self.capture.is_some() {
             // The editor's window would be in the shot.
             self.edit_next = Some(open);
             return;
@@ -720,6 +741,7 @@ impl App {
         } else if let Ok(id) = id
             && !after.preview.is_zero()
             && self.capture.is_none()
+            && self.scroll.is_none()
         {
             self.preview = None;
             match Preview::show(after.near, &small) {
@@ -739,9 +761,43 @@ impl App {
         }
     }
 
-    /// Copy `area`, then hand it to the storage thread, also if another
-    /// program kept the clipboard to itself. With `edit`, it opens in the
-    /// editor once it is saved.
+    fn scroll_tick(&mut self) {
+        let Some(scroll) = &mut self.scroll else { return };
+        if scroll.expired() {
+            self.end_scroll(false);
+            self.tray.notify("capta", tr("Scrolling capture timed out.", "스크롤 캡처 시간이 초과되었습니다."), false);
+            return;
+        }
+        match scroll.tick() {
+            Ok(true) => self.end_scroll(true),
+            Ok(false) => {}
+            Err(e) => {
+                self.end_scroll(false);
+                self.report(tr("Scrolling capture failed", "스크롤 캡처 실패"), e);
+            }
+        }
+    }
+
+    fn end_scroll(&mut self, done: bool) {
+        let Some(scroll) = self.scroll.take() else { return };
+        if done {
+            let (area, preview) = (scroll.area, scroll.preview);
+            let result = scroll.finish().map_err(|e| e.to_string()).and_then(|image| {
+                self.last_region = Some(area);
+                self.publish(image, area, preview, false, Instant::now())
+            });
+            if let Err(e) = result {
+                self.report(tr("Capture failed", "캡처 실패"), e);
+            }
+        } else {
+            drop(scroll);
+        }
+        if let Some(open) = self.edit_next.take() {
+            self.edit(open);
+        }
+    }
+
+    /// Copy the selected area and hand it to the storage thread.
     fn take(&mut self, area: Rect, leftovers: &Leftovers, edit: bool) -> Result<(), String> {
         let started = Instant::now();
         let mut image = if let Some(frozen) = &leftovers.frozen {
@@ -758,6 +814,17 @@ impl App {
         {
             log::warn(format_args!("could not draw the mouse pointer: {e}"));
         }
+        self.publish(image, area, leftovers.settings.preview, edit, started)
+    }
+
+    fn publish(
+        &mut self,
+        image: Image,
+        area: Rect,
+        preview: Duration,
+        edit: bool,
+        started: Instant,
+    ) -> Result<(), String> {
         let near = area.center();
         let mut after = After { language: language::current(), edit, near, preview: Duration::ZERO, sequence: 0 };
         let copied = clipboard::copy_image(self.hwnd, &image, None);
@@ -765,7 +832,7 @@ impl App {
             log::info(format_args!("copied {area:?} to the clipboard in {:.1} ms", ms_since(started)));
             let sequence = clipboard::sequence();
             self.last = Some(Last { sequence, id: None, edit });
-            after = After { preview: leftovers.settings.preview, sequence, ..after };
+            after = After { preview, sequence, ..after };
         }
         self.saver.save(image, window::source_at(near), after);
         copied.map_err(|e| {

@@ -119,6 +119,12 @@ Known limit: after widening with the wheel, moving onto a hung window that
 lies inside the chosen level keeps that level, because a fallback inside the
 picked rectangle does not replace it. A click then takes the wider level.
 
+The cache also requests the Scroll pattern and its horizontal and vertical
+availability flags. Only an on-screen pane enclosing the cursor inside the
+window can offer automatic arrows. The live scroll worker runs after selection
+has closed. It looks for a matching rectangle under its centre before calling
+the provider. A missing pattern leaves manual capture available.
+
 ## Not tested
 
 - Teams, Excel, Chrome and Electron apps with clicks and the wheel. They were

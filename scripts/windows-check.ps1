@@ -56,6 +56,7 @@ public static class Win {
     mouse_event(0x8001, Scaled(x, GetSystemMetrics(0)), Scaled(y, GetSystemMetrics(1)), 0, UIntPtr.Zero); Thread.Sleep(40);
   }
   static void Button(uint flags) { mouse_event(flags, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(40); }
+  public static void WheelDown() { mouse_event(0x0800, 0, 0, unchecked((uint)-120), UIntPtr.Zero); }
   public static void Click(int x, int y) { Move(x, y); Button(2); Button(4); }
   public static void RightClick(int x, int y) { Move(x, y); Button(8); Button(16); }
   public static void Drag(int x, int y, int toX, int toY) {
@@ -143,6 +144,26 @@ $window.Runspace = $space
     $popup.Add_Closed({ $target.patch = $null })
     $target.popup = $popup
     $button.ContextMenuStrip = $popup
+    # Each row encodes its document position. One wheel notch moves 32 rows.
+    $strip = [Windows.Forms.Panel]@{ Location = '60, 160'; Size = '200, 80' }
+    $target.offset = 0
+    $strip.Add_MouseWheel({
+        if ($_.Delta -lt 0) {
+          $target.offset = 32
+          $strip.Refresh()
+        }
+      })
+    $strip.Add_Paint({
+        $g = $_.Graphics
+        for ($row = 0; $row -lt 80; $row++) {
+          $brush = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(24, ($row + $target.offset), 230))
+          $g.FillRectangle($brush, 0, $row, 200, 1)
+          $brush.Dispose()
+        }
+        $target.strip = $strip.RectangleToScreen($strip.ClientRectangle)
+        $target.painted = $target.offset
+      })
+    $form.Controls.Add($strip)
     $form.Controls.Add($button)
     $form.Add_Shown({ $target.at = $button.RectangleToScreen($button.ClientRectangle); $form.Activate() })
     [void]$form.ShowDialog()
@@ -281,6 +302,43 @@ try {
   } finally { $shot.Dispose() }
 
   Settings "capture = `"live`"`nadjust_region = true"
+  Until 'the scrolling test strip is painted' { $target.strip }
+  $stripRect = $target.strip
+  foreach ($cancel in $true, $false) {
+    Start-Capture
+    [Win]::Drag($stripRect.Left, $stripRect.Top, $stripRect.Right - 1, $stripRect.Bottom - 1)
+    [Win]::Press(0x53, 0) # S
+    Until 'scrolling replaces the selection overlay' {
+      [Win]::Shown('capta.scroll') -and [Win]::Shown('capta.scroll.frame') -and -not [Win]::Shown('capta.overlay')
+    }
+    if ($cancel) {
+      [Win]::Press(0x1B, 0)
+      Until 'Esc removes the scrolling panel and frame' {
+        -not [Win]::Shown('capta.scroll') -and -not [Win]::Shown('capta.scroll.frame')
+      }
+      Free
+      continue
+    }
+    [Win]::Move($stripRect.Left + 100, $stripRect.Top + 40)
+    [Win]::WheelDown()
+    Until 'the wheel reaches the source' { $target.painted -eq 32 }
+    if (-not [Win]::Shown('capta.scroll.frame')) { throw 'the frame vanished during scrolling' }
+    Start-Sleep -Milliseconds 400
+    Finish 'a manual scrolling capture' { [Win]::Press(0x0D, 0) } (Copy-Of $stripRect.Left $stripRect.Top 200 80)
+    Until 'Enter removes the scrolling panel and frame' {
+      -not [Win]::Shown('capta.scroll') -and -not [Win]::Shown('capta.scroll.frame')
+    }
+    $stitched = [Windows.Forms.Clipboard]::GetImage()
+    try {
+      if ($stitched.Width -ne 200 -or $stitched.Height -ne 112) { throw "wrong scrolling size $($stitched.Size)" }
+      for ($row = 0; $row -lt 112; $row++) {
+        foreach ($column in 0, 100, 199) {
+          if ($stitched.GetPixel($column, $row).G -ne $row) { throw "wrong scrolling pixel at $column, $row" }
+        }
+      }
+    } finally { $stitched.Dispose() }
+  }
+
   Start-Capture
   [Win]::Drag(150, 120, 349, 269)
   Finish 'a typed size, live' { Keys '{TAB}300{TAB}210{ENTER}{ENTER}' } (Copy-Of 150 120 300 210)
@@ -335,7 +393,7 @@ try {
   # button.
   Start-Capture
   [Win]::Drag(200, 300, 599, 499)
-  Finish 'the pencil, while the editor is open' { [Win]::Click(400 - 131 + 50, 500 + 28) } `
+  Finish 'the pencil, while the editor is open' { [Win]::Click(400 - 147 + 50, 500 + 28) } `
     (Copy-Of 200 300 400 200) -Covered
   Until 'the editor is in front again' { [Win]::InFront() -eq $editor.Id }
   Start-Sleep 2

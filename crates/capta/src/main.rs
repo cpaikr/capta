@@ -19,6 +19,7 @@ mod overlay;
 mod preview;
 mod saver;
 mod screen;
+mod scrolling;
 mod tray;
 mod uia;
 mod watchdog;

@@ -59,6 +59,7 @@ pub enum Key {
     Escape,
     /// Leaves capture and starts it again after the delay (the D key).
     Delay,
+    Scroll,
     Tab,
     Backspace,
     /// A digit, 0 to 9, typed into a size field.
@@ -67,7 +68,7 @@ pub enum Key {
 
 impl Key {
     /// Every key, in the order of [`Key::index`].
-    pub const ALL: [Key; 20] = [
+    pub const ALL: [Key; 21] = [
         Key::Left,
         Key::Right,
         Key::Up,
@@ -88,9 +89,10 @@ impl Key {
         Key::Digit(7),
         Key::Digit(8),
         Key::Digit(9),
+        Key::Scroll,
     ];
 
-    /// A number below 20 for each key, used for bit sets and messages.
+    /// A number below 21 for each key, used for bit sets and messages.
     pub const fn index(self) -> usize {
         match self {
             Key::Left => 0,
@@ -101,6 +103,7 @@ impl Key {
             Key::Space => 5,
             Key::Escape => 6,
             Key::Delay => 7,
+            Key::Scroll => 20,
             Key::Tab => 8,
             Key::Backspace => 9,
             Key::Digit(d) => 10 + d as usize,
@@ -143,8 +146,8 @@ pub enum KeyVerdict {
 pub struct Keys(u32);
 
 impl Keys {
-    /// What every capture wants: the arrows, Enter, Space, Esc and D.
-    pub const CAPTURE: Keys = Keys(0xFF);
+    /// What every capture wants: the arrows, Enter, Space, Esc, D and S.
+    pub const CAPTURE: Keys = Keys(0x10_00FF);
     /// Tab, wanted while a region is adjusted with its toolbar.
     pub const TAB: Keys = Keys(1 << 8);
     /// Digits and Backspace, wanted while a size field is edited.
@@ -451,7 +454,8 @@ mod tests {
             bits | k.bit()
         });
         assert_eq!(all, ALL.bits());
-        let capture = [Key::Left, Key::Right, Key::Up, Key::Down, Key::Enter, Key::Space, Key::Escape, Key::Delay];
+        let capture =
+            [Key::Left, Key::Right, Key::Up, Key::Down, Key::Enter, Key::Space, Key::Escape, Key::Delay, Key::Scroll];
         assert_eq!(capture.into_iter().collect::<Keys>(), Keys::CAPTURE);
         assert_eq!([Key::Tab].into_iter().collect::<Keys>(), Keys::TAB);
         let text: Keys = (0..10).map(Key::Digit).chain([Key::Backspace]).collect();

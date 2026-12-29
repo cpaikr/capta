@@ -8,7 +8,8 @@ is built too: the editor, saving every capture, and the preview. It runs on the
 Windows machine in CI and has not been tried on a PC yet (see "Waiting for
 Windows" in `PLAN.md`). The editor and capture controls support Korean and
 English. Recent supports moving captures to Trash and restoring them. The grid,
-search, size warning, emptying Trash and scroll stitching are to come.
+search, size warning and emptying Trash are to come. Manual and automatic
+scrolling capture are implemented. Desktop verification is pending.
 
 ## Three crates
 
@@ -30,6 +31,7 @@ through one trait, `Host`, that `capta` implements.
 | `highlight` | Turning what was found at a point into levels, and the wheel's place in them |
 | `edit` | The edited image and what the mouse and keys do to it: pictures, marks and the course of their lines, canvas, tools, selection, snapping and undo |
 | `toolbar` | Where the adjust step's toolbar goes, what is under a point on it, and typing a size into its fields |
+| `scroll` | Pane arrows, preview layout, scroll steps, overlap matching and assembly of complete rows |
 | `input` | Which mouse input and capture keys the hooks swallow, and which presses they report |
 | `geom`, `image` | Rectangles, pixel buffers, the frozen or live backdrop |
 | `dib` | Bitmaps as the Windows clipboard holds them |
@@ -54,6 +56,7 @@ through one trait, `Host`, that `capta` implements.
 | `capta` module | Holds |
 | --- | --- |
 | `app` | The hidden window that turns messages into events, and capture mode itself |
+| `scrolling` | Live frame timer, excluded control panel and automatic scrolling worker |
 | `hook` | The thread with the low-level mouse and keyboard hooks |
 | `detection` | The detection thread, and the window-only lookup the UI thread may call |
 | `uia` | The UI Automation client, used only on the detection thread |
@@ -142,7 +145,7 @@ an event and returns the actions to carry out:
 event  (mouse moved, button, wheel, key, lookup answer, time passed) + time since start
   -> capture state
   -> step (redraw, look up a point, move the pointer,
-           or end: take a rectangle, cancel, delay, time out)
+           or end: take a rectangle, start scrolling, cancel, delay, time out)
 ```
 
 `capta` turns Windows messages into events and carries out the actions. The
@@ -156,6 +159,32 @@ cover it. A delay ends the session with `End::Delay`, so capture mode is fully
 left (hooks removed, overlay hidden) while the countdown runs; the countdown
 window never takes focus, is kept out of screen copies, and is destroyed and
 flushed off screen before the next capture starts.
+
+## Scrolling capture
+
+`End::Scroll` closes the selection session and its hooks before the first
+live copy. A separate click-through layered window draws a fixed dashed
+frame outside the viewport and applies the normal 40% black live backdrop
+to the rest of the virtual desktop. At monitor edges the frame moves inward and
+requires capture exclusion. The scrolling session owns the frame and removes
+it on every exit. The panel registers Enter and Esc for its lifetime, leaves focus
+with the source and requests exclusion from screen copies. If exclusion fails
+and the panel overlaps the region, startup fails. The tray timer samples every
+80 ms. Dropping the session stops the timer and destroys the panel. Suspend,
+display changes, exit, cancellation and timeouts discard the image.
+
+The detection thread caches scroll support alongside element bounds. A separate
+COM worker resolves the chosen pane again and moves it by 45% of the visible
+page per step. It waits for the tray to accept a frame before the next step.
+A stalled provider yields to manual input. Both axes use alternating horizontal
+sweeps, returning to the initial column after every second row.
+
+`scroll::Stitch` estimates displacement using changed pixels in overlapping
+frames. It rejects ambiguous matches and retains the last good frame for retry.
+The first horizontal pass sets the width. Partial later rows are clipped on
+export. A 32 MP budget bounds allocations, and the 16-bit side limit matches
+the clipboard reader and editor. Successful images use the normal clipboard,
+saver and preview path. Repeat remembers the viewport.
 
 ## Frozen and live capture
 

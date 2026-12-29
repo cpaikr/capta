@@ -77,12 +77,20 @@ pub fn label_text(view: &View, language: Language) -> String {
         (_, Some(ToolbarView { entry: None, .. })) => language.pick("    Enter: copy", "    Enter로 복사"),
         _ => "",
     };
-    format!("{}, {}{size}{last}", view.cursor.x, view.cursor.y)
+    let scroll = if view.selection.is_some_and(|r| r.width() >= 24 && r.height() >= 24)
+        && view.toolbar.is_none_or(|t| t.entry.is_none())
+    {
+        language.pick("    S: scroll", "    S로 스크롤")
+    } else {
+        ""
+    };
+    format!("{}, {}{size}{last}{scroll}", view.cursor.x, view.cursor.y)
 }
 
 /// Everything drawn over the backdrop for one frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Marks {
+    pub pane: Option<(crate::scroll::Pane, u32)>,
     pub selection: Option<Rect>,
     /// Squares on the corners and the middle of each side of a region that is
     /// being adjusted.
@@ -112,8 +120,17 @@ impl Marks {
     /// the monitor holding the region.
     pub fn layout(view: &View, monitor: Rect, style: &Style, label_size: (i32, i32)) -> Marks {
         let handles = view.selection.zip(view.toolbar).map(|(s, t)| handles(s, &Style::for_dpi(t.layout.dpi)));
-        let bare = Marks { selection: view.selection, handles, toolbar: view.toolbar, crosshair: None, loupe: None };
-        if view.toolbar.is_some_and(|t| t.layout.bounds.contains(view.cursor)) {
+        let bare = Marks {
+            pane: view.pane,
+            selection: view.selection,
+            handles,
+            toolbar: view.toolbar,
+            crosshair: None,
+            loupe: None,
+        };
+        if view.pane.is_some_and(|(p, dpi)| p.buttons(dpi).any(|(_, r)| r.contains(view.cursor)))
+            || view.toolbar.is_some_and(|t| t.layout.bounds.contains(view.cursor))
+        {
             return bare;
         }
         let c = view.cursor;
@@ -147,6 +164,11 @@ impl Marks {
         }
         if self.handles != next.handles {
             out.extend(self.handles.iter().chain(&next.handles).flatten());
+        }
+        if self.pane != next.pane {
+            for &(pane, dpi) in self.pane.iter().chain(&next.pane) {
+                out.extend(pane.buttons(dpi).map(|(_, r)| r));
+            }
         }
         if self.toolbar != next.toolbar {
             out.extend(self.toolbar.iter().chain(&next.toolbar).map(|t| t.layout.bounds));
@@ -218,7 +240,7 @@ mod tests {
     const MONITOR: Rect = Rect::new(-1920, 0, 0, 1080);
 
     fn view(x: i32, y: i32, selection: Option<Rect>) -> View {
-        View { cursor: Point::new(x, y), selection, level: None, toolbar: None }
+        View { cursor: Point::new(x, y), selection, level: None, toolbar: None, pane: None }
     }
 
     #[test]
@@ -338,7 +360,7 @@ mod tests {
     #[test]
     fn the_label_says_what_enter_does_only_where_it_does() {
         let mut v = adjusting_view(-500, 90, Rect::new(-900, 90, -500, 301));
-        assert_eq!(label_text(&v, Language::English), "-500, 90    400 \u{d7} 211    Enter: copy");
+        assert_eq!(label_text(&v, Language::English), "-500, 90    400 \u{d7} 211    Enter: copy    S: scroll");
         v.toolbar.as_mut().expect("a toolbar").entry = Some(Entry::new(Field::Width, 400));
         assert_eq!(label_text(&v, Language::English), "-500, 90    400 \u{d7} 211", "Enter ends the typing");
         let window = View { level: Some(LevelKind::Window), ..view(1, 2, None) };

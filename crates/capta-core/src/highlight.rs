@@ -60,6 +60,7 @@ pub enum Stage {
 /// What the app found at one point.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lookup {
+    pub pane: Option<crate::scroll::Pane>,
     pub at: Point,
     pub stage: Stage,
     /// UI Automation elements, innermost first, without offscreen ones.
@@ -214,6 +215,7 @@ mod tests {
     fn lookup(at: (i32, i32), elements: &[Rect], window: Option<Rect>) -> Lookup {
         Lookup {
             at: Point::new(at.0, at.1),
+            pane: None,
             stage: Stage::Final,
             elements: elements.to_vec(),
             children: Vec::new(),

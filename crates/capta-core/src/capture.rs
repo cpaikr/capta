@@ -99,6 +99,7 @@ impl Step {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
+    Scroll(Rect, crate::scroll::Mode),
     /// Copy this area of the desktop.
     Take(Rect),
     /// Copy it, and open it in the editor.
@@ -113,6 +114,7 @@ pub enum End {
 /// What the overlay shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct View {
+    pub pane: Option<(crate::scroll::Pane, u32)>,
     pub cursor: Point,
     /// The area that would be taken: the region once it has started,
     /// otherwise the highlighted level.
@@ -193,6 +195,7 @@ enum Phase {
 
 #[derive(Clone, Debug)]
 pub struct Session {
+    pane: Option<crate::scroll::Pane>,
     desktop: Rect,
     /// Every monitor, for placing the toolbar and sizing the grips.
     screens: Vec<Screen>,
@@ -221,6 +224,7 @@ impl Session {
     pub fn start(desktop: Rect, screens: &[Screen], cursor: Point, options: Options, now: Duration) -> Session {
         let cursor = clamp(cursor, desktop);
         Session {
+            pane: None,
             desktop,
             screens: screens.to_vec(),
             options: Options { drag_threshold: options.drag_threshold.max(1), ..options },
@@ -263,7 +267,11 @@ impl Session {
                 (current.map(|l| l.rect), current.map(|l| l.kind), None)
             }
         };
-        View { cursor: self.cursor, selection, level, toolbar }
+        let pane = self.pane.filter(|p| matches!(self.phase, Phase::Aiming) && p.area.contains(self.cursor)).map(|p| {
+            let dpi = crate::toolbar::screen_of(p.area, &self.screens).map_or(96, |s| s.dpi);
+            (p, dpi)
+        });
+        View { cursor: self.cursor, selection, level, toolbar, pane }
     }
 
     /// Handle `event`, which happened `now` after the capture started.
@@ -292,7 +300,27 @@ impl Session {
             }
             Event::Wheel(delta) => self.wheel(delta),
             Event::Key(press) => self.key(press, now),
-            Event::Found(lookup) => self.found(now, &lookup),
+            Event::Found(lookup) => {
+                let before = self.view().pane;
+                if lookup.at == self.cursor
+                    && lookup.stage == Stage::Final
+                    && matches!(self.phase, Phase::Aiming)
+                    && !before.is_some_and(|(p, dpi)| p.buttons(dpi).any(|(_, r)| r.contains(self.cursor)))
+                {
+                    self.pane = lookup.pane.filter(|p| {
+                        self.desktop.encloses(&p.area)
+                            && p.area.contains(self.cursor)
+                            && lookup.window.is_some_and(|w| w.encloses(&p.area))
+                    });
+                }
+                let mut step = self.found(now, &lookup);
+                if before != self.view().pane
+                    && let Step::Carry { redraw, .. } = &mut step
+                {
+                    *redraw = true;
+                }
+                step
+            }
             Event::Cancel => Step::End(End::Cancelled),
             Event::Tick => Step::STAY,
             Event::DisplayChanged => Step::End(End::DisplayChanged),
@@ -308,6 +336,11 @@ impl Session {
     fn left_down(&mut self, p: Point, now: Duration) -> Step {
         match self.phase {
             Phase::Aiming => {
+                if let Some((pane, dpi)) = self.view().pane
+                    && let Some((mode, _)) = pane.buttons(dpi).find(|(_, r)| r.contains(p))
+                {
+                    return Step::End(End::Scroll(pane.area, mode));
+                }
                 let moved = self.move_to(p, now);
                 self.phase = Phase::Pressed { anchor: self.cursor };
                 self.last_press = Some((now, self.cursor));
@@ -345,6 +378,7 @@ impl Session {
         if on_toolbar {
             return match control {
                 Some(Control::Capture) => Step::End(End::Take(region)),
+                Some(Control::Scroll) => Step::End(End::Scroll(region, crate::scroll::Mode::Manual)),
                 Some(Control::Edit) => Step::End(End::Edit(region)),
                 Some(Control::Cancel) => Step::End(End::Cancelled),
                 Some(Control::Again) => self.select_again(now),
@@ -370,6 +404,7 @@ impl Session {
     /// Drop the region and choose again, from a fresh look at the cursor.
     fn select_again(&mut self, now: Duration) -> Step {
         self.phase = Phase::Aiming;
+        self.pane = None;
         self.highlight = Highlight::default();
         self.waiting = Some(now);
         self.fallback_at = None;
@@ -399,7 +434,7 @@ impl Session {
                 None
             }
             Key::Escape => None,
-            Key::Left | Key::Right | Key::Up | Key::Down | Key::Space | Key::Delay => return Step::STAY,
+            Key::Left | Key::Right | Key::Up | Key::Down | Key::Space | Key::Delay | Key::Scroll => return Step::STAY,
         };
         self.phase = Phase::Adjusting { region, edges, grab: None, entry };
         Step::REDRAW
@@ -418,6 +453,11 @@ impl Session {
             // The rest act once per press, not on auto-repeat.
             _ if press.repeat => Step::STAY,
             Key::Escape => Step::End(End::Cancelled),
+            Key::Scroll => self
+                .view()
+                .selection
+                .filter(|r| r.contains(self.cursor) || matches!(self.phase, Phase::Adjusting { .. }))
+                .map_or(Step::STAY, |r| Step::End(End::Scroll(r, crate::scroll::Mode::Manual))),
             Key::Delay => Step::End(End::Delay),
             Key::Enter => match self.phase {
                 Phase::Aiming | Phase::Pressed { .. } => self.click(),
@@ -732,6 +772,7 @@ mod tests {
     /// What the app would find at `at` in a window at [`WINDOW`].
     fn found(at: Point, stage: Stage, elements: &[Rect]) -> Event {
         Event::Found(Lookup {
+            pane: None,
             at,
             stage,
             elements: elements.to_vec(),
@@ -772,7 +813,7 @@ mod tests {
     fn start_waits_for_the_starting_point() {
         // Clamped to the desktop.
         let mut s = Session::start(DESKTOP, &SCREENS, pt(-5000, 9000), OPTIONS, ms(200));
-        assert_eq!(s.view(), View { cursor: pt(-1920, 1079), selection: None, level: None, toolbar: None });
+        assert_eq!(s.view(), View { cursor: pt(-1920, 1079), selection: None, level: None, toolbar: None, pane: None });
         // The wait counts from when the lookup was sent, not from the hotkey.
         assert_eq!(s.handle(ms(449), Event::Tick), Step::STAY);
         assert_eq!(s.handle(ms(450), Event::Tick), fallback(pt(-1920, 1079)));
@@ -786,7 +827,13 @@ mod tests {
         assert_eq!(s.handle(ms(2), Event::Moved(pt(-50, -60))), Step::REDRAW, "dragging looks nothing up");
         assert_eq!(
             s.view(),
-            View { cursor: pt(-50, -60), selection: Some(Rect::new(-100, -100, -49, -59)), level: None, toolbar: None }
+            View {
+                cursor: pt(-50, -60),
+                selection: Some(Rect::new(-100, -100, -49, -59)),
+                level: None,
+                toolbar: None,
+                pane: None
+            }
         );
         assert_eq!(s.handle(ms(3), Event::LeftUp(pt(20, 30))), Step::End(End::Take(Rect::new(-100, -100, 21, 31))));
     }
@@ -1057,7 +1104,8 @@ mod tests {
                 cursor: pt(-850, 120),
                 selection: Some(Rect::new(-850, 120, -849, 121)),
                 level: None,
-                toolbar: None
+                toolbar: None,
+                pane: None
             }
         );
         assert_eq!(
@@ -1238,6 +1286,34 @@ mod tests {
     }
 
     #[test]
+    fn scrolling_is_available_with_or_without_adjustment() {
+        use crate::scroll::Mode;
+        let p = pt(-850, 120);
+        let mut s = start_at(p.x, p.y);
+        s.handle(ms(1), found(p, Stage::Final, &[PANE]));
+        assert_eq!(s.handle(ms(2), key(Key::Scroll)), Step::End(End::Scroll(PANE, Mode::Manual)));
+        let mut s = adjusting_on_button();
+        s.handle(ms(20), Event::LeftDown(p));
+        s.handle(ms(30), Event::LeftUp(p));
+        let button = bar(&s).rect(Control::Scroll);
+        assert_eq!(s.handle(ms(900), Event::LeftDown(button.center())), Step::End(End::Scroll(BUTTON, Mode::Manual)));
+    }
+
+    #[test]
+    fn automatic_arrows_target_the_pane_even_over_a_child() {
+        use crate::scroll::{Mode, Pane};
+        let p = pt(-850, 120);
+        let mut s = start_at(p.x, p.y);
+        let Event::Found(mut lookup) = found(p, Stage::Final, &[BUTTON, PANE]) else { unreachable!() };
+        lookup.pane = Some(Pane { area: PANE, vertical: true, horizontal: true });
+        s.handle(ms(1), Event::Found(lookup));
+        let (pane, dpi) = s.view().pane.unwrap();
+        let (_, button) = pane.buttons(dpi).find(|(m, _)| *m == Mode::Both).unwrap();
+        s.handle(ms(2), Event::Moved(button.center()));
+        assert_eq!(s.handle(ms(3), Event::LeftDown(button.center())), Step::End(End::Scroll(PANE, Mode::Both)));
+    }
+
+    #[test]
     fn with_adjusting_on_a_click_keeps_the_highlight_to_be_adjusted() {
         let mut s = adjusting_on_button();
         assert_eq!(s.handle(ms(20), Event::LeftDown(pt(-850, 120))), Step::STAY);
@@ -1386,7 +1462,7 @@ mod tests {
         let mut s = adjusting();
         let again = bar(&s).rect(Control::Again).center();
         assert_eq!(s.handle(ms(4), Event::LeftDown(again)), look(again));
-        assert_eq!(s.view(), View { cursor: again, selection: None, level: None, toolbar: None });
+        assert_eq!(s.view(), View { cursor: again, selection: None, level: None, toolbar: None, pane: None });
         assert_eq!(s.wanted_keys(), Keys::CAPTURE);
         assert_eq!(s.handle(ms(5), Event::LeftUp(again)), Step::STAY, "its release does nothing");
         // Highlighting works again, and so does a new drag.

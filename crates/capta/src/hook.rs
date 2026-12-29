@@ -117,7 +117,7 @@ pub fn decode_wheel(wparam: WPARAM) -> i32 {
 
 /// The virtual keys the hooks look at, and the key each one is, apart from the
 /// digits; see [`key_codes`].
-const KEY_CODES: [(VIRTUAL_KEY, Key); 10] = [
+const KEY_CODES: [(VIRTUAL_KEY, Key); 11] = [
     (VK_LEFT, Key::Left),
     (VK_RIGHT, Key::Right),
     (VK_UP, Key::Up),
@@ -126,6 +126,7 @@ const KEY_CODES: [(VIRTUAL_KEY, Key); 10] = [
     (VK_SPACE, Key::Space),
     (VK_ESCAPE, Key::Escape),
     (VK_D, Key::Delay),
+    (windows::Win32::UI::Input::KeyboardAndMouse::VK_S, Key::Scroll),
     (VK_TAB, Key::Tab),
     (VK_BACK, Key::Backspace),
 ];
@@ -422,7 +423,7 @@ mod tests {
                 assert_eq!(decode_press(encode_press(press)), Some(press));
             }
         }
-        assert_eq!(decode_press(WPARAM(20)), None);
+        assert_eq!(decode_press(WPARAM(21)), None);
     }
 
     #[test]
