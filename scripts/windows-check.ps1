@@ -102,7 +102,10 @@ function Logged([string]$log, [string]$pattern) {
   }
 }
 
-function Settings([string]$text) { Set-Content (Join-Path $data 'settings.toml') $text }
+# Keep the desktop run independent of live GitHub releases and notifications.
+function Settings([string]$text) {
+  Set-Content (Join-Path $data 'settings.toml') "automatic_updates = false`n$text"
+}
 
 # A control of another program by its name, as a screen reader finds it.
 function Control([IntPtr]$window, [string]$name) {
@@ -503,6 +506,15 @@ try {
   Logged 'editor' 'editor closed'
   Until 'the closed editor exits' { $editor.HasExited }
   Free
+
+  # Check the tray command without depending on the network or Windows showing a notification.
+  $historyPath = Join-Path $data 'updates.json'
+  if (Test-Path $historyPath) { throw 'automatic update check ran while disabled' }
+  Menu
+  Keys 'u'
+  Until 'a manual update check was recorded with automatic checks off' {
+    (Test-Path $historyPath) -and (Get-Content -Raw $historyPath | ConvertFrom-Json).attempted -gt 0
+  }
 
   Write-Host '--  a second start, whose message stays open while the first one ends'
   $second = Start-Process $exe -PassThru

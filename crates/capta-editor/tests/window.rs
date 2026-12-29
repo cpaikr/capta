@@ -1350,6 +1350,24 @@ fn settings_change_only_on_apply_and_keep_editing_keys_out() {
 }
 
 #[test]
+fn automatic_update_checks_follow_the_capture_draft() {
+    let mut t = Test::start("update-settings", Open::Settings);
+    t.button("Capture");
+    t.button("Automatically check for updates");
+    t.button("Cancel");
+    assert!(t.desk.borrow().preferences.automatic_updates);
+
+    for (button, enabled) in [("Automatically check for updates", false), ("Restore defaults", true)] {
+        t.desk.borrow_mut().asked.push(Ask::Open(Open::Settings));
+        t.steps();
+        t.button("Capture");
+        t.button(button);
+        t.button("Apply");
+        assert_eq!(t.desk.borrow().preferences.automatic_updates, enabled);
+    }
+}
+
+#[test]
 fn tray_settings_can_disable_a_shortcut_without_an_open_image() {
     let mut t = Test::start("preferences-from-tray", Open::Settings);
     t.harness.query_all_by(|n| n.role() == Role::ComboBox).nth(1).unwrap().click();

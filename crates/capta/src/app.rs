@@ -12,6 +12,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::hotkeys;
+use crate::messages::TIMER_UPDATES;
+use crate::updates::Updates;
 use capta_core::capture::{self, End, Event, LookUp, NoRepeat, Options, Session, Step};
 use capta_core::geom::{Point, Rect};
 use capta_core::highlight::Stage;
@@ -127,10 +129,10 @@ fn open_menu(hwnd: HWND) {
             return None;
         }
         app.menu_open = true;
-        Some((app.delay.is_some(), app.tray.active))
+        Some((app.delay.is_some(), app.tray.active, app.updates.available()))
     });
-    let Some((counting_down, active)) = may_open else { return };
-    let chosen = tray::show_menu(hwnd, counting_down, active);
+    let Some((counting_down, active, version)) = may_open else { return };
+    let chosen = tray::show_menu(hwnd, counting_down, active, version.as_deref());
     APP.with(|cell| {
         if let Ok(mut app) = cell.try_borrow_mut()
             && let Some(app) = app.as_mut()
@@ -147,6 +149,8 @@ fn open_menu(hwnd: HWND) {
 struct App {
     hwnd: HWND,
     tray: Tray,
+    updates: Updates,
+    update_timer: Timer,
     overlay_window: OverlayWindow,
     detection: Detection,
     /// Captures begun so far; numbers each one, so a late answer from the
@@ -186,6 +190,8 @@ impl App {
         let mut app = App {
             hwnd,
             tray,
+            updates: Updates::new(),
+            update_timer: Timer::start(hwnd, TIMER_UPDATES, 1000),
             overlay_window,
             detection,
             captures: 0,
@@ -277,6 +283,17 @@ impl App {
                     self.end_scroll(done);
                 }
             }
+            WM_TIMER if wparam.0 == TIMER_UPDATES => {
+                if self.capture.is_none()
+                    && self.scroll.is_none()
+                    && self.delay.is_none()
+                    && !self.menu_open
+                    && self.after_menu.is_none()
+                {
+                    self.updates.tick(&self.tray);
+                    self.update_timer.reset(self.updates.interval_ms());
+                }
+            }
             WM_TIMER if wparam.0 == TIMER_SCROLL => self.scroll_tick(),
             WM_TIMER if wparam.0 == TIMER_CAPTURE => self.feed(Event::Tick),
             // One-shot: dropping the timer stops it.
@@ -327,6 +344,11 @@ impl App {
             }
             Command::CancelDelay => self.cancel_delay(),
             Command::OpenEditor => self.open_editor(),
+            Command::CheckUpdates => {
+                self.updates.check(true);
+                self.update_timer.reset(self.updates.interval_ms());
+            }
+            Command::Releases => self.updates.guide(),
             Command::Settings => self.edit(Open::Settings),
             Command::OpenSettings => {
                 if let Err(e) = files::open_settings(self.hwnd) {
@@ -1054,11 +1076,16 @@ struct Timer {
 
 impl Timer {
     fn start(hwnd: HWND, id: usize, every_ms: u32) -> Timer {
-        // SAFETY: a timer on our own window; killed in Drop.
+        let timer = Timer { hwnd, id };
+        timer.reset(every_ms);
+        timer
+    }
+
+    fn reset(&self, every_ms: u32) {
+        // SAFETY: a timer on our own window, replaced by ID and killed in Drop.
         unsafe {
-            SetTimer(Some(hwnd), id, every_ms, None);
+            SetTimer(Some(self.hwnd), self.id, every_ms, None);
         }
-        Timer { hwnd, id }
     }
 }
 

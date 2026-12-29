@@ -201,4 +201,5 @@ fn capture(ui: &mut Ui, draft: &mut Settings) {
             }
         });
     }
+    ui.checkbox(&mut draft.automatic_updates, tr("Automatically check for updates", "자동으로 업데이트 확인"));
 }

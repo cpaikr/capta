@@ -63,3 +63,4 @@ pub const TIMER_CAPTURE: usize = 1;
 pub const TIMER_AFTER_MENU: usize = 2;
 pub const TIMER_COUNTDOWN: usize = 3;
 pub const TIMER_PREVIEW: usize = 4;
+pub const TIMER_UPDATES: usize = 6;

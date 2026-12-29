@@ -9,7 +9,7 @@ Windows machine in CI and has not been tried on a PC yet (see "Waiting for
 Windows" in `PLAN.md`). The editor and capture controls support Korean and
 English. Recent supports moving captures to Trash and restoring them. The grid,
 search, size warning and emptying Trash are to come. Manual and automatic
-scrolling capture are implemented. Desktop verification is pending.
+scrolling capture and tray update checks are implemented. Desktop verification is pending.
 
 ## Three crates
 
@@ -38,6 +38,7 @@ through one trait, `Host`, that `capta` implements.
 | `marks` | Layout and repainting of the selection frame, handles, crosshair and loupe |
 | `preview` | Layout of the preview in the corner |
 | `settings` | The settings file format and its defaults |
+| `updates` | Stable release parsing, semantic version comparison, daily checks and notification history |
 
 | `capta-editor` module | Holds |
 | --- | --- |
@@ -70,6 +71,7 @@ through one trait, `Host`, that `capta` implements.
 | `tray`, `clipboard`, `files`, `log` | Tray icon and notifications, clipboard, settings file, log file |
 | `watchdog` | The thread that ends a stuck process |
 | `hotkeys` | Windows shortcut registration and committing a settings change |
+| `updates` | WinHTTP request, local check history, tray results and opening the fixed releases page on request |
 | `messages` | Every private message and timer number, and posting to the tray's hidden window |
 
 ## Two processes
@@ -219,6 +221,21 @@ rather than itself.
 Selection, dragging and highlighting work the same way in both. The overlay
 stays click-through in frozen mode too, so element lookup still reaches the app.
 
+## Update checks
+
+Only the tray checks for releases. It records the attempt in `updates.json`
+beside the settings before starting a worker, so restarting after a failure
+keeps the 24-hour interval. A manual check can join a running request or
+retry immediately. The tray defers results during capture and countdowns.
+It remembers the offered version across restarts and drops it after upgrading.
+
+WinHTTP requests only `https://api.github.com/repos/cpaikr/capta/releases/latest`
+with redirects, cookies and authentication disabled. The worker uses four-second
+operation timeouts, checks elapsed time between reads and limits the body to
+512 KiB. Only the version and release flags are read. The versioned tray command
+asks before opening the fixed GitHub Releases page in the default browser.
+The user replaces the executable.
+
 ## Threads in the tray process
 
 | Thread | Job | Rule |
@@ -229,6 +246,7 @@ stays click-through in frozen mode too, so element lookup still reaches the app.
 | Watchdog | Ends the process when capture mode is stuck | Never logs or waits first |
 | Detection | Owns the UI Automation client | Answers only the newest cursor point |
 | Storage | Encodes the PNG and writes the library | Never delays the clipboard copy |
+| Update check | Fetches one public release | Only one request at a time. The tray never waits for it |
 
 The input hook thread holds both low-level hooks, mouse and keyboard, and
 exists only during capture, plus up to 3 s after it when a swallowed button or

@@ -56,6 +56,8 @@ tray menu or D. Use S, the adjust toolbar or a pane arrow for scrolling.
 - Choose whether the screen freezes or stays live during a capture.
 - Choose whether a selection can be adjusted before it is copied.
 - Length of the capture delay.
+- Check for stable GitHub releases every 24 hours by default. The tray also
+  checks on request. Downloads and replacement of capta.exe stay manual.
 
 **Left out:** video and GIF recording, OCR, automatic export to a folder of the
 owner's choice, saved tool styles, and pinning captures on screen.
@@ -377,6 +379,11 @@ Each one leaves a usable app.
 | Keep the name capta? | Before a public release | A Rust audio crate already uses it on crates.io. Products and trademarks have not been checked. |
 
 ## Waiting for Windows
+
+Check the English and Korean tray commands and quiet notifications on Windows.
+Try a manual check offline, then retry with automatic checks disabled.
+With a newer release available, verify the versioned action survives restart,
+declining leaves the browser closed and confirming opens GitHub Releases.
 
 A Windows machine in CI runs all tests and then uses capta with real keys and
 clicks: captures, the tray menu, the preview and the editor, with Korean typed into

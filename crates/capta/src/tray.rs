@@ -5,8 +5,8 @@ use capta_editor::language::tr;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_ERROR, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_ERROR, NIIF_INFO, NIIF_NOSOUND, NIIF_WARNING, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, NOTIFY_ICON_INFOTIP_FLAGS, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetSystemMetrics, HICON, IMAGE_ICON, LR_DEFAULTCOLOR,
@@ -28,11 +28,13 @@ pub enum Command {
     OpenEditor,
     Settings,
     OpenSettings,
+    CheckUpdates,
+    Releases,
     Exit,
 }
 
 impl Command {
-    fn text(self, active: Shortcuts) -> HSTRING {
+    fn text(self, active: Shortcuts, version: Option<&str>) -> HSTRING {
         let (name, shortcut) = match self {
             Command::Capture => (tr("&Capture region", "영역 캡처(&C)"), active[0]),
             Command::Repeat => (tr("&Repeat last region", "마지막 영역 다시 캡처(&R)"), active[1]),
@@ -41,6 +43,11 @@ impl Command {
             Command::OpenEditor => (tr("Open &editor", "편집기 열기(&E)"), active[2]),
             Command::Settings => (tr("&Settings…", "설정(&S)…"), None),
             Command::OpenSettings => (tr("Open settings &file", "설정 파일 열기(&F)"), None),
+            Command::CheckUpdates => (tr("Check for &updates…", "업데이트 확인(&U)…"), None),
+            Command::Releases => {
+                let version = version.unwrap_or_default();
+                return HSTRING::from(capta_editor::tr_format!("Get capta {version}…", "capta {version} 다운로드…"));
+            }
             Command::Exit => (tr("E&xit", "종료(&X)"), None),
         };
         shortcut.map_or_else(|| HSTRING::from(name), |key| HSTRING::from(format!("{name}\t{key}")))
@@ -81,13 +88,20 @@ impl Tray {
     }
 
     pub fn notify(&self, title: &str, text: &str, error: bool) {
+        self.balloon(title, text, if error { NIIF_ERROR } else { NIIF_WARNING });
+    }
+
+    pub fn inform(&self, title: &str, text: &str) {
+        self.balloon(title, text, NIIF_INFO | NIIF_NOSOUND);
+    }
+
+    fn balloon(&self, title: &str, text: &str, flags: NOTIFY_ICON_INFOTIP_FLAGS) {
         let mut data = self.data();
         data.uFlags = NIF_INFO;
-        data.dwInfoFlags = if error { NIIF_ERROR } else { NIIF_WARNING };
+        data.dwInfoFlags = flags;
         copy_wide(&mut data.szInfoTitle, title);
         copy_wide(&mut data.szInfo, text);
-        // SAFETY: as in `add`. A notification that cannot be shown is already
-        // in the log, so a failure here is ignored.
+        // SAFETY: as in `add`. Windows may suppress notifications.
         unsafe {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &raw const data);
         }
@@ -116,17 +130,21 @@ impl Drop for Tray {
 
 /// Show the menu at the cursor and wait for a choice. This runs a modal loop
 /// that dispatches other messages, so call it without holding app state.
-pub fn show_menu(hwnd: HWND, counting_down: bool, active: Shortcuts) -> Option<Command> {
+pub fn show_menu(hwnd: HWND, counting_down: bool, active: Shortcuts, version: Option<&str>) -> Option<Command> {
     let delay = if counting_down { Command::CancelDelay } else { Command::Delay };
-    let entries = [
+    let mut entries = vec![
         Command::Capture,
         Command::Repeat,
         delay,
         Command::OpenEditor,
         Command::Settings,
         Command::OpenSettings,
-        Command::Exit,
+        Command::CheckUpdates,
     ];
+    if version.is_some() {
+        entries.push(Command::Releases);
+    }
+    entries.push(Command::Exit);
     // SAFETY: the menu is destroyed before returning. SetForegroundWindow and
     // the WM_NULL post are what Windows needs to close the menu when the user
     // clicks elsewhere.
@@ -136,7 +154,7 @@ pub fn show_menu(hwnd: HWND, counting_down: bool, active: Shortcuts) -> Option<C
             if *command == Command::Exit {
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             }
-            let _ = AppendMenuW(menu, MF_STRING, i + 1, &command.text(active));
+            let _ = AppendMenuW(menu, MF_STRING, i + 1, &command.text(active, version));
         }
         let at = crate::screen::cursor_pos();
         let _ = SetForegroundWindow(hwnd);

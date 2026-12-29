@@ -49,6 +49,7 @@ pub struct Settings {
     pub delay: Duration,
     /// How long the preview of a capture stays in the corner. Zero shows none.
     pub preview: Duration,
+    pub automatic_updates: bool,
 }
 
 /// The longest delay and preview the settings file accepts, in seconds.
@@ -63,6 +64,7 @@ impl Default for Settings {
             adjust_region: false,
             delay: Duration::from_secs(3),
             preview: Duration::from_secs(5),
+            automatic_updates: true,
         }
     }
 }
@@ -96,6 +98,9 @@ delay_seconds = 3
 # Seconds a small preview of each capture stays in the corner of the screen,
 # up to 60. Click it to open the capture in the editor. 0: no preview.
 preview_seconds = 5
+
+# Check GitHub daily. Downloads are always manual.
+automatic_updates = true
 "#;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,6 +161,7 @@ impl Settings {
                     }
                 }
                 "include_cursor" => settings.include_cursor = flag()?,
+                "automatic_updates" => settings.automatic_updates = flag()?,
                 "adjust_region" => settings.adjust_region = flag()?,
                 "delay_seconds" => {
                     settings.delay = seconds(value, 1).ok_or_else(|| invalid("a whole number from 1 to 60"))?;
@@ -187,6 +193,7 @@ impl Settings {
         }
         set("capture", if self.capture == CaptureMode::Frozen { "frozen" } else { "live" }.into());
         set("include_cursor", self.include_cursor.into());
+        set("automatic_updates", self.automatic_updates.into());
         set("adjust_region", self.adjust_region.into());
         set("delay_seconds", self.delay.as_secs().cast_signed().into());
         set("preview_seconds", self.preview.as_secs().cast_signed().into());
@@ -211,6 +218,8 @@ mod tests {
         let mut next = Settings::default();
         next.shortcuts[0] = Shortcut::parse("Ctrl+Shift+S");
         next.shortcuts[1] = None;
+        assert!(next.automatic_updates);
+        next.automatic_updates = false;
         next.preview = Duration::ZERO;
         let text = next.updated("# note\npreview_seconds = 5 # time\n").unwrap();
         assert!(text.contains("# note") && text.contains("0 # time"));
@@ -263,6 +272,7 @@ mod tests {
             ("captur = \"live\"", "unknown setting \"captur\""),
             ("capture = \"Live\"", "\"capture\" must be \"frozen\" or \"live\""),
             ("include_cursor = \"yes\"", "\"include_cursor\" must be true or false"),
+            ("automatic_updates = 1", "\"automatic_updates\" must be true or false"),
             ("adjust_region = 1", "\"adjust_region\" must be true or false"),
             ("delay_seconds = 0", delay),
             ("delay_seconds = 61", delay),

@@ -22,6 +22,7 @@ mod screen;
 mod scrolling;
 mod tray;
 mod uia;
+mod updates;
 mod watchdog;
 mod window;
 

@@ -40,6 +40,23 @@ or choose **Settings** from the tray menu.
   If Windows refuses a shortcut, choose another or turn it off. Your previous
   shortcuts remain active until the changes succeed.
 
+### Updates
+
+Choose **Check for updates…** in the tray menu at any time. By default capta
+also checks GitHub for a stable release once every 24 hours. To turn that off,
+clear **Automatically check for updates** under **Settings > Capture** and
+click **Apply**. The manual check still works.
+
+The request sends no captures, window titles, settings or device identifiers.
+The tray remembers the last attempt and release versions in
+`%LOCALAPPDATA%\capta\updates.json`. A failed background check stays silent.
+
+When an update is available, choose **Get capta** with the new version number
+in the tray menu. Confirm to open [GitHub Releases](https://github.com/cpaikr/capta/releases).
+Download **capta.exe**, close the editor and choose **Exit** in the tray menu.
+Replace your old executable with the download and run it again. Your settings
+and library stay in place.
+
 ### Capture keys
 
 | Key | Does |

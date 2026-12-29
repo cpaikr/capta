@@ -16,3 +16,4 @@ pub mod scroll;
 pub mod settings;
 pub mod shortcuts;
 pub mod toolbar;
+pub mod updates;
