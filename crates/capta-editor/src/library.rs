@@ -364,6 +364,32 @@ mod tests {
     }
 
     #[test]
+    fn scrolling_capture_round_trips_through_dib_and_library() {
+        use capta_core::{
+            dib,
+            geom::Point,
+            scroll::{Mode, Progress, Stitch},
+        };
+        let original = Image::from_pixels(120, 420, (0..120 * 420).map(|i| 0xff00_0000 | i).collect()).unwrap();
+        let frame = |y| original.crop(Point::new(0, 0), Rect::new(0, y, 120, y + 120)).unwrap();
+        let mut stitch = Stitch::new(frame(0), Mode::Manual).unwrap();
+        assert_eq!(stitch.push(frame(0)), Progress::Same);
+        assert_eq!(stitch.push(frame(200)), Progress::Lost);
+        for y in [55, 120, 165, 230, 300] {
+            assert_eq!(stitch.push(frame(y)), Progress::Joined);
+        }
+        let image = stitch.finish();
+        assert_eq!(image, original);
+        assert_eq!(dib::read(&dib::write(&image)).unwrap(), original);
+        let dir = Scratch::new("library-scroll");
+        let library = Library::open(&dir).unwrap();
+        let id = Library::reserve(&dir).unwrap();
+        library.add(id, &image, &Source::default()).unwrap();
+        assert_eq!(library.load(id).unwrap().images, vec![(ImageId(0), original)]);
+        assert_eq!(library.small(id).unwrap().height(), 320);
+    }
+
+    #[test]
     fn a_new_capture_opens_as_it_was_taken() {
         let dir = Scratch::new("library-new");
         let library = Library::open(&dir).expect("open");

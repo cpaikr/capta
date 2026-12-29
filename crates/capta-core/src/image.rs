@@ -54,6 +54,16 @@ impl Image {
         &mut self.px
     }
 
+    /// Extend a scrolling picture at its lower edge. Replace the lower
+    /// half of the overlap to leave fixed headers and footers at the ends.
+    pub(crate) fn append_rows(&mut self, frame: &Image, distance: i32) {
+        debug_assert_eq!(self.width, frame.width);
+        let skip = (frame.height - distance) / 2;
+        self.height += distance;
+        self.px.truncate(len(self.width, self.height - frame.height + skip));
+        self.px.extend_from_slice(&frame.px[len(frame.width, skip)..]);
+    }
+
     /// Make every pixel opaque. Screen copies leave alpha undefined.
     pub fn make_opaque(&mut self) {
         for p in &mut self.px {
