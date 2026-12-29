@@ -13,16 +13,16 @@ pub struct Screen {
 
 /// Sizes at 100 % scaling, in pixels.
 const PADDING: i32 = 4;
-const BUTTON: i32 = 28;
-const FIELD_WIDTH: i32 = 52;
-const FIELD_HEIGHT: i32 = 24;
-/// Room for the "×" between the fields.
-const TIMES: i32 = 14;
-/// Space between groups: capture and edit, the fields, the other buttons.
-const SEPARATOR: i32 = 8;
-/// Space between the region and the toolbar. More than the grip on the
-/// region's edges, so a press on the toolbar is never meant for an edge.
-const GAP: i32 = 10;
+const SPACING: i32 = 2;
+const CAPTURE_WIDTH: i32 = 58;
+const ACTION: i32 = 48;
+const BUTTON: i32 = 32;
+const FIELD_WIDTH: i32 = 48;
+const FIELD_HEIGHT: i32 = 32;
+const TIMES: i32 = 18;
+const SEPARATOR: i32 = 13;
+/// Clear the grips on the region's edges.
+const GAP: i32 = 12;
 
 /// Something on the toolbar that reacts to a click.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,22 +105,9 @@ impl Layout {
         let s = |px: i32| scale(px, dpi);
         let (pad, button, sep) = (s(PADDING), s(BUTTON), s(SEPARATOR));
         let (field_w, field_h, times_w) = (s(FIELD_WIDTH), s(FIELD_HEIGHT), s(TIMES));
-        let w = pad
-            + button
-            + pad
-            + button
-            + pad
-            + button
-            + sep
-            + field_w
-            + times_w
-            + field_w
-            + sep
-            + button
-            + pad
-            + button
-            + pad;
-        let h = button + 2 * pad;
+        let (space, capture_w, action) = (s(SPACING), s(CAPTURE_WIDTH), s(ACTION));
+        let w = 2 * pad + capture_w + 2 * action + 3 * space + 2 * sep + 2 * field_w + times_w + 2 * button;
+        let h = action + 2 * pad;
         let gap = s(GAP);
 
         // Centred under the region, then kept on its monitor.
@@ -136,14 +123,14 @@ impl Layout {
         let bounds = Rect::at(Point::new(left, top), w, h);
 
         let row = |x: i32, width: i32, height: i32| Rect::at(Point::new(x, top + (h - height) / 2), width, height);
-        let capture = row(left + pad, button, button);
-        let edit = row(capture.right + pad, button, button);
-        let scroll = row(edit.right + pad, button, button);
+        let capture = row(left + pad, capture_w, action);
+        let edit = row(capture.right + space, action, action);
+        let scroll = row(edit.right + space, action, action);
         let width = row(scroll.right + sep, field_w, field_h);
         let times = row(width.right, times_w, field_h);
         let height = row(times.right, field_w, field_h);
         let again = row(height.right + sep, button, button);
-        let cancel = row(again.right + pad, button, button);
+        let cancel = row(again.right + space, button, button);
         Layout { bounds, controls: [capture, edit, scroll, width, height, again, cancel], times, dpi }
     }
 
@@ -241,9 +228,9 @@ mod tests {
         let region = Rect::new(400, 300, 801, 501);
         let t = place(region);
         assert_eq!(t.dpi, 96);
-        assert_eq!(t.bounds.top, 511, "10 px below");
-        assert_eq!(t.bounds.height(), 36);
-        assert_eq!(t.bounds.width(), 294);
+        assert_eq!(t.bounds.top, 513, "12 px below");
+        assert_eq!(t.bounds.height(), 56);
+        assert_eq!(t.bounds.width(), 372);
         assert_eq!(t.bounds.left + t.bounds.width() / 2, 600, "centred");
     }
 
@@ -266,26 +253,26 @@ mod tests {
     fn it_goes_above_at_the_bottom_of_the_monitor_and_inside_when_neither_fits() {
         // Ends 30 px above the main monitor's bottom.
         let t = place(Rect::new(400, 600, 801, 1050));
-        assert_eq!(t.bounds.bottom, 590, "10 px above");
+        assert_eq!(t.bounds.bottom, 588, "12 px above");
         // As tall as the monitor: inside, along the bottom.
         let t = place(Rect::new(400, 0, 801, 1080));
-        assert_eq!(t.bounds.bottom, 1070);
+        assert_eq!(t.bounds.bottom, 1068);
         assert!(Rect::new(400, 0, 801, 1080).encloses(&t.bounds));
         // Taller than the room above, and nothing below.
         let t = place(Rect::new(400, 20, 801, 1075));
-        assert_eq!(t.bounds.bottom, 1065);
+        assert_eq!(t.bounds.bottom, 1063);
     }
 
     #[test]
     fn it_stays_on_the_monitor_at_its_sides_and_corners() {
         let t = place(Rect::new(1900, 1060, 1920, 1080));
         assert_eq!(t.bounds.right, 1920);
-        assert_eq!(t.bounds.bottom, 1050, "above the bottom-right corner");
+        assert_eq!(t.bounds.bottom, 1048, "above the bottom-right corner");
         let t = place(Rect::new(0, 0, 10, 10));
-        assert_eq!(t.bounds.top_left(), Point::new(0, 20));
+        assert_eq!(t.bounds.top_left(), Point::new(0, 22));
         // The top-left corner of the whole desktop, at 150 %.
         let t = place(Rect::new(-1920, -200, -1900, -190));
-        assert_eq!(t.bounds.top_left(), Point::new(-1920, -175));
+        assert_eq!(t.bounds.top_left(), Point::new(-1920, -172));
     }
 
     #[test]
@@ -294,8 +281,8 @@ mod tests {
         let region = Rect::new(-600, 100, 100, 300);
         let t = place(region);
         assert_eq!(t.dpi, 144);
-        assert_eq!(t.bounds.height(), 54);
-        assert_eq!(t.bounds.width(), 441);
+        assert_eq!(t.bounds.height(), 84);
+        assert_eq!(t.bounds.width(), 559);
         assert!(LEFT.rect.encloses(&t.bounds), "kept on that monitor: {t:?}");
         // Mostly on the main one.
         let t = place(Rect::new(-100, 100, 600, 300));

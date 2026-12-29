@@ -1320,7 +1320,7 @@ mod tests {
         assert_eq!(s.view().toolbar, None, "only once the button is released");
         assert_eq!(s.handle(ms(30), Event::LeftUp(pt(-850, 120))), Step::REDRAW);
         assert_eq!(s.view().selection, Some(BUTTON));
-        assert_eq!(bar(&s).bounds.top, BUTTON.bottom + 10);
+        assert_eq!(bar(&s).bounds.top, BUTTON.bottom + 12);
         assert_eq!(s.wanted_keys(), Keys::CAPTURE.with(Keys::TAB));
         // The arrows move it whole, as after a press inside a region.
         s.handle(ms(901), key(Key::Right));
@@ -1439,7 +1439,7 @@ mod tests {
     fn the_toolbar_shows_below_the_region_and_reports_what_is_pointed_at() {
         let mut s = adjusting();
         let t = bar(&s);
-        assert_eq!(t.bounds.top, REGION.bottom + 10);
+        assert_eq!(t.bounds.top, REGION.bottom + 12);
         assert_eq!(s.view().toolbar.and_then(|t| t.hover), None);
         s.handle(ms(4), Event::Moved(t.rect(Control::Again).center()));
         assert_eq!(s.view().toolbar.and_then(|t| t.hover), Some(Control::Again));

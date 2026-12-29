@@ -269,12 +269,17 @@ impl Overlay {
         let layout = &t.layout;
         let dpi = layout.dpi;
         let text_font = self.font_for(dpi, Face::Text);
-        let icon_font = self.font_for(dpi, Face::Icons);
+        let number = self.font_for(dpi, Face::Number);
+        let s = |px| scale(px, dpi);
         let thin = scale(1, dpi);
         let bounds = to_canvas(layout.bounds);
         let mut canvas = self.surface.canvas();
-        canvas.fill(bounds, TOOLBAR_EDGE);
-        canvas.fill(bounds.inflate(-thin), TOOLBAR_BACKGROUND);
+        canvas.fill_rounded(bounds, s(7), TOOLBAR_BACKGROUND);
+        for (before, after) in [(Control::Scroll, Control::Width), (Control::Height, Control::Again)] {
+            let x = i32::midpoint(to_canvas(layout.rect(before)).right, to_canvas(layout.rect(after)).left);
+            let y = bounds.center().y;
+            canvas.fill(Rect::new(x, y - s(12), x + thin, y + s(12)), 0xFF60_6267);
+        }
         for control in Control::ALL {
             let r = to_canvas(layout.rect(control));
             let hover = t.hover == Some(control);
@@ -282,13 +287,13 @@ impl Overlay {
                 let entry = t.entry.filter(|e| e.field == field);
                 let shown = entry.map_or_else(|| field.of(t.region).to_string(), |e| e.text());
                 let shown: Vec<u16> = shown.encode_utf16().collect();
-                let (tw, th) = measure(self.surface.dc, text_font, &shown);
+                let (tw, th) = measure(self.surface.dc, number, &shown);
                 let text_left = r.left + (r.width() - tw) / 2;
                 let text_top = r.top + (r.height() - th) / 2;
                 let mut canvas = self.surface.canvas();
                 if let Some(e) = entry {
-                    canvas.fill(r, ACCENT);
-                    canvas.fill(r.inflate(-thin), FIELD_EDITING);
+                    canvas.fill_rounded(r, s(4), ACCENT);
+                    canvas.fill_rounded(r.inflate(-thin), s(3), FIELD_EDITING);
                     if e.fresh && tw > 0 {
                         // The size the next digit replaces, shown selected.
                         let selected = Rect::new(text_left - thin, text_top, text_left + tw + thin, text_top + th);
@@ -299,28 +304,68 @@ impl Overlay {
                         canvas.fill(Rect::new(x, text_top, x + thin, text_top + th), CENTER_LIGHT);
                     }
                 } else {
-                    canvas.fill(r, if hover { ACCENT } else { TOOLBAR_EDGE });
-                    canvas.fill(r.inflate(-thin), FIELD_BACKGROUND);
+                    canvas.fill_rounded(r, s(4), if hover { ACCENT } else { TOOLBAR_EDGE });
+                    canvas.fill_rounded(r.inflate(-thin), s(3), FIELD_BACKGROUND);
                 }
-                draw_text(&mut self.surface, text_font, &shown, r, TEXT_COLOR);
+                draw_text(&mut self.surface, number, &shown, r.inflate(-s(2)), TEXT_COLOR);
             } else {
-                let (icon, background) = match control {
-                    Control::Capture => (ICON_CAPTURE, Some(if hover { ACCENT_HOVER } else { ACCENT })),
-                    Control::Scroll => ("↕", hover.then_some(TOOLBAR_HOVER)),
-                    Control::Edit => (ICON_EDIT, hover.then_some(TOOLBAR_HOVER)),
-                    Control::Again => (ICON_AGAIN, hover.then_some(TOOLBAR_HOVER)),
-                    Control::Cancel | Control::Width | Control::Height => (ICON_CANCEL, hover.then_some(TOOLBAR_HOVER)),
-                };
-                if let Some(b) = background {
-                    self.surface.canvas().fill(r, b);
-                }
-                let color = if control == Control::Capture { ON_ACCENT } else { TEXT_COLOR };
-                let face = if control == Control::Scroll { text_font } else { icon_font };
-                draw_text(&mut self.surface, face, &icon.encode_utf16().collect::<Vec<_>>(), r, color);
+                self.draw_button(control, r, hover, dpi);
             }
         }
         let times: Vec<u16> = "\u{d7}".encode_utf16().collect();
         draw_text(&mut self.surface, text_font, &times, to_canvas(layout.times), DIM_TEXT_COLOR);
+    }
+
+    fn draw_button(&mut self, control: Control, r: Rect, hover: bool, dpi: u32) {
+        let s = |px| scale(px, dpi);
+        let icon_font = self.font_for(dpi, Face::Icons);
+        let caption = self.font_for(dpi, Face::Caption);
+        let number = self.font_for(dpi, Face::Number);
+        let background = match control {
+            Control::Capture if hover => ACCENT_HOVER,
+            Control::Capture => ACCENT,
+            _ if hover => TOOLBAR_HOVER,
+            _ => TOOLBAR_BACKGROUND,
+        };
+        self.surface.canvas().fill_rounded(r, s(4), background);
+        let label = match control {
+            Control::Capture => capta_editor::language::tr("Capture", "캡처"),
+            Control::Edit => capta_editor::language::tr("Edit", "편집"),
+            Control::Scroll => capta_editor::language::tr("Scroll", "스크롤"),
+            Control::Again | Control::Cancel => "",
+            Control::Width | Control::Height => unreachable!(),
+        };
+        let mut icon = r.inflate(-s(3));
+        if !label.is_empty() {
+            icon.bottom = r.top + s(29);
+            let line = Rect::new(r.left + s(2), icon.bottom, r.right - s(2), r.bottom - s(2));
+            let color = if control == Control::Capture { ON_ACCENT } else { TEXT_COLOR };
+            draw_text(&mut self.surface, caption, &label.encode_utf16().collect::<Vec<_>>(), line, color);
+        }
+        let c = icon.center();
+        let centered = |w, h| Rect::new(c.x - s(w), c.y - s(h), c.x + s(w), c.y + s(h));
+        let mut canvas = self.surface.canvas();
+        let (glyph, color) = match control {
+            Control::Capture => {
+                let ink = 0xFF20_1400;
+                canvas.fill_rounded(centered(10, 7), s(2), ink);
+                canvas.fill_rounded(Rect::new(c.x - s(4), c.y - s(9), c.x + s(4), c.y), s(2), ink);
+                canvas.fill_rounded(centered(5, 5), s(5), background);
+                canvas.fill_rounded(centered(3, 3), s(3), ink);
+                return;
+            }
+            Control::Edit => (ICON_EDIT, 0x00FF_C988),
+            Control::Scroll => {
+                canvas.fill_rounded(centered(8, 10), s(3), 0xFF83_DFC8);
+                canvas.fill_rounded(centered(8, 10).inflate(-s(2)), s(1), background);
+                draw_text(&mut self.surface, number, &[0x2195], icon, 0x00C8_DF83);
+                return;
+            }
+            Control::Again => (ICON_AGAIN, TEXT_COLOR),
+            Control::Cancel => (ICON_CANCEL, TEXT_COLOR),
+            Control::Width | Control::Height => unreachable!(),
+        };
+        draw_text(&mut self.surface, icon_font, &glyph.encode_utf16().collect::<Vec<_>>(), icon, color);
     }
 
     fn font_for(&mut self, dpi: u32, face: Face) -> HFONT {
@@ -329,7 +374,9 @@ impl Overlay {
         }
         let font = match face {
             Face::Text => create_font(scale(12, dpi)),
-            Face::Icons => create_font_face(scale(16, dpi), ICON_FONT),
+            Face::Icons => create_font_face(scale(18, dpi), ICON_FONT),
+            Face::Caption => create_font_face(scale(12, dpi), w!("Segoe UI Semibold")),
+            Face::Number => create_font(scale(14, dpi)),
         };
         self.fonts.push((dpi, face, font));
         font
@@ -341,11 +388,12 @@ impl Overlay {
 enum Face {
     Text,
     Icons,
+    Caption,
+    Number,
 }
 
 const ICON_FONT: windows::core::PCWSTR = w!("Segoe Fluent Icons");
-/// Camera, Edit, Refresh and Cancel in Segoe Fluent Icons.
-const ICON_CAPTURE: &str = "\u{E722}";
+/// Edit, Refresh and Cancel in Segoe Fluent Icons.
 const ICON_EDIT: &str = "\u{E70F}";
 const ICON_AGAIN: &str = "\u{E72C}";
 const ICON_CANCEL: &str = "\u{E711}";

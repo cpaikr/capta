@@ -91,6 +91,18 @@ The values live in `crates/capta-editor/src/theme.rs`, and the look of marks in
 `crates/capta-editor/src/marks.rs`. The capture toolbar in
 `crates/capta/src/overlay.rs` draws the look of the window with GDI.
 
+## Capture toolbar
+
+At 100% scale the adjustment toolbar is 372 × 56 px, centred 12 px below
+the region when there is room. Use a 7 px corner radius, 4 px padding and
+2 px gaps between adjacent buttons. The dark grey background (#292B30)
+separates the controls from the dimmed desktop.
+
+Capture has a filled camera on orange. Edit uses a blue pencil and Scroll
+uses a mint page with a vertical arrow. Each icon sits above a 12 px label
+in English or Korean. Keep the width and height fields on one line between
+two dividers. Select again and Cancel use icons alone.
+
 ## Overview
 
 **Creative North Star: "The lit page"**

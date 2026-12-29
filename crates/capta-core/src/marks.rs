@@ -19,10 +19,10 @@ pub const CENTER_LIGHT: u32 = 0xFFFF_FFFF;
 pub const DASH_LIGHT: u32 = 0xFFFF_FFFF;
 pub const HANDLE_FILL: u32 = 0xFFFF_FFFF;
 pub const HANDLE_EDGE: u32 = 0xFF20_2020;
-pub const TOOLBAR_BACKGROUND: u32 = 0xFF20_2020;
+pub const TOOLBAR_BACKGROUND: u32 = 0xFF29_2B30;
 pub const TOOLBAR_EDGE: u32 = 0xFF50_5050;
 pub const TOOLBAR_HOVER: u32 = 0xFF38_3838;
-pub const FIELD_BACKGROUND: u32 = 0xFF33_3333;
+pub const FIELD_BACKGROUND: u32 = 0xFF19_1B20;
 pub const FIELD_EDITING: u32 = 0xFF00_0000;
 /// Behind a size that the next digit replaces.
 pub const FIELD_SELECTED: u32 = 0xFF0A_5FB4;

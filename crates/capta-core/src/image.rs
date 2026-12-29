@@ -133,6 +133,20 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Fill a rounded rectangle, leaving the backdrop outside its corners intact.
+    pub fn fill_rounded(&mut self, r: Rect, radius: i32, color: u32) {
+        let radius = radius.min(r.width() / 2).min(r.height() / 2).max(0);
+        self.fill(Rect::new(r.left, r.top + radius, r.right, r.bottom - radius), color);
+        for i in 0..radius {
+            // Sample the arc at the centre of each pixel row in half-pixel units.
+            let dy = 2 * (radius - i) - 1;
+            let inset = radius - ((4 * radius * radius - dy * dy).isqrt() + 1) / 2;
+            for y in [r.top + i, r.bottom - i - 1] {
+                self.fill(Rect::new(r.left + inset, y, r.right - inset, y + 1), color);
+            }
+        }
+    }
+
     /// Fill `r` with dashes of `a` and `b` in turn, each `dash` pixels long
     /// along any row or column. The pattern is fixed to the canvas, so
     /// repainting part of a dashed line continues it seamlessly.
@@ -264,6 +278,14 @@ pub(crate) mod tests {
         let mut c = Canvas::new(&mut px, 4, 3).expect("sizes match");
         c.fill(Rect::new(-5, 1, 2, 10), 7);
         assert_eq!(px, vec![0, 0, 0, 0, 7, 7, 0, 0, 7, 7, 0, 0]);
+    }
+
+    #[test]
+    fn rounded_fill_leaves_the_corners_and_clips_at_the_canvas_edge() {
+        let mut px = [0; 20];
+        let mut canvas = Canvas::new(&mut px, 4, 5).expect("sizes match");
+        canvas.fill_rounded(Rect::new(-1, 0, 4, 5), 2, 1);
+        assert_eq!(px, [1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0]);
     }
 
     #[test]

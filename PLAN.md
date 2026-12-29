@@ -258,8 +258,9 @@ first. See milestone 8.
   and a click inside are the fast way to finish, and the step stays
   optional. The toolbar is part of the overlay, so it is never in the shot.
   A pencil button that opens the region in the editor came with the editor.
-  Its colours are the four of `DESIGN.md`, with a near-black camera on the orange
-  button (owner, 2026-12-25).
+  The owner chose B Compact on 2026-12-29. Capture, Edit and Scroll have
+  labels below their icons. The camera stays near-black on orange.
+  See `DESIGN.md` for the spacing and colours.
   The scrolling button starts manual stitching (milestone 7). No video button: recording is
   out of scope. The corner preview stays until both have been used.
 - **A forgotten capture ends after 60 s without input,** and any capture after

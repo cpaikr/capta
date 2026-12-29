@@ -393,7 +393,7 @@ try {
   # button.
   Start-Capture
   [Win]::Drag(200, 300, 599, 499)
-  Finish 'the pencil, while the editor is open' { [Win]::Click(400 - 147 + 50, 500 + 28) } `
+  Finish 'the pencil, while the editor is open' { [Win]::Click(400 - 186 + 88, 500 + 40) } `
     (Copy-Of 200 300 400 200) -Covered
   Until 'the editor is in front again' { [Win]::InFront() -eq $editor.Id }
   Start-Sleep 2
